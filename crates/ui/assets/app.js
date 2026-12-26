@@ -106,7 +106,7 @@
     "settings.quickDiscord": "discord · Keep Running",
     "yt.libmpvMissing": "libmpv not found (Download works; Direct Stream needs libmpv).",
     "yt.libmpvNote": "Direct streaming requires <code>libmpv.so.2</code> (not found). Install your distribution's libmpv package, or use <strong>Download &amp; Save</strong> for shorter videos.",
-    "yt.toolMissingDetail": "Install yt-dlp with your package manager or pipx, put it on PATH or in ~/.local/bin, or set FRAME_YTDLP_PATH, then click Recheck Tools. frame-rust does not bundle yt-dlp.",
+    "yt.toolMissingDetail": "Install yt-dlp with your package manager or pipx, put it on PATH or in ~/.local/bin, or set FRAME_YTDLP_PATH, then click Recheck Tools. FRustless-KDE does not bundle yt-dlp.",
     "yt.toolOutdatedDetail": "YouTube changes often and an old yt-dlp stops working. Update it with pipx or your package manager, then click Recheck Tools.",
     "yt.downloadFromGithubTitle": "Open the official yt-dlp GitHub Releases page",
     "music.subtitle": "Wallpaper showing what Spotify or another media player on this computer is playing, with its album art. No web view.",
@@ -670,13 +670,13 @@
   // recent enough graphics driver on Windows (#167).
   const SETUP_TEXT = {
     vulkanOutdated: ["setup.vulkanOutdated", "Your graphics driver is too old for the video engine, so videos play in a basic mode and YouTube streams are off. Update your graphics driver, or install the Vulkan runtime from vulkan.lunarg.com."],
-    notInstalled: ["setup.notInstalled", "Wallpapers need the frame-rust GNOME extension. Install the frame-rust package (or the extension files), then log out and back in."],
+    notInstalled: ["setup.notInstalled", "Wallpapers need the FRustless-KDE GNOME extension. Install the FRustless-KDE package (or the extension files), then log out and back in."],
     needsRelogin: ["setup.needsRelogin", "Log out and back in to finish setup."],
-    outdated: ["setup.outdated", "frame-rust was updated. Log out and back in to load its new GNOME extension. Until then, windows and the lock screen do not pause wallpapers."],
-    disabled: ["setup.disabled", "The frame-rust GNOME extension is turned off."],
+    outdated: ["setup.outdated", "FRustless-KDE was updated. Log out and back in to load its new GNOME extension. Until then, windows and the lock screen do not pause wallpapers."],
+    disabled: ["setup.disabled", "The FRustless-KDE GNOME extension is turned off."],
     allDisabled: ["setup.allDisabled", "All GNOME extensions are switched off. Turn them on in the Extensions app to show wallpapers."],
-    unsupported: ["setup.unsupported", "The frame-rust GNOME extension does not support this GNOME version."],
-    error: ["setup.error", "GNOME could not load the frame-rust extension. Check the Extensions app for details."],
+    unsupported: ["setup.unsupported", "The FRustless-KDE GNOME extension does not support this GNOME version."],
+    error: ["setup.error", "GNOME could not load the FRustless-KDE extension. Check the Extensions app for details."],
   };
   let setupNotice = null;
 
@@ -1336,7 +1336,7 @@
 
   // The source, filters and sort picked in Discover. The window is destroyed when it goes to the
   // tray, so they are kept in the web view's storage (#198). The search text is not.
-  const DISCOVER_KEY = "frame-rust.discover";
+  const DISCOVER_KEY = "FRustless-KDE.discover";
   const DISCOVER_SELECTS = ["ws-sort", "ext-sort", "ext-res"];
 
   function saveDiscoverChoices() {
@@ -1479,7 +1479,7 @@
       case "verifying":
         return t("update.stage.verifying", "Verifying Windows Installer package…");
       case "launching":
-        return t("update.stage.launching", "Closing frame-rust to install update…");
+        return t("update.stage.launching", "Closing FRustless-KDE to install update…");
       default:
         return (prog && prog.message) || t("update.downloading", "Downloading…");
     }
@@ -1623,7 +1623,7 @@
     if (state.weInstalled) {
       text.innerHTML = t(
         "discover.guide.weDetected",
-        "<strong>Wallpaper Engine detected on Steam.</strong> Click <strong>Subscribe in Steam</strong> on any item below and Steam will download it — frame-rust watches your Workshop folder and adds it to <strong>Installed</strong> automatically. You can also browse our 100% free built-in sources without Steam:"
+        "<strong>Wallpaper Engine detected on Steam.</strong> Click <strong>Subscribe in Steam</strong> on any item below and Steam will download it — FRustless-KDE watches your Workshop folder and adds it to <strong>Installed</strong> automatically. You can also browse our 100% free built-in sources without Steam:"
       );
     } else {
       text.innerHTML = t(
@@ -2989,7 +2989,7 @@
       hint.textContent = t("workshop.hintNeedWe", "Requires Wallpaper Engine on Steam to subscribe. Use the other tabs for free downloads.");
     } else {
       subBtn.textContent = t("workshop.subscribe", "Subscribe in Steam");
-      hint.textContent = t("workshop.hintSubscribe", "Opens in your Steam client (or use Browser). Once subscribed, frame-rust detects the Steam download and adds it to Installed automatically.");
+      hint.textContent = t("workshop.hintSubscribe", "Opens in your Steam client (or use Browser). Once subscribed, FRustless-KDE detects the Steam download and adds it to Installed automatically.");
     }
   }
 
@@ -3927,16 +3927,16 @@
           latest: state.updateInfo.latestVersion,
         });
       } else {
-        updDesc.textContent = t("settings.update.upToDate", "frame-rust v{version} · Up to date", {
+        updDesc.textContent = t("settings.update.upToDate", "FRustless-KDE v{version} · Up to date", {
           version: state.appVersion,
         });
       }
     } else if (state.updateInfo && state.updateInfo.error) {
-      updDesc.textContent = t("settings.update.checkFailed", "frame-rust v{version} · Check failed (offline or rate-limited)", {
+      updDesc.textContent = t("settings.update.checkFailed", "FRustless-KDE v{version} · Check failed (offline or rate-limited)", {
         version: state.appVersion,
       });
     } else {
-      updDesc.textContent = `frame-rust v${state.appVersion}`;
+      updDesc.textContent = `FRustless-KDE v${state.appVersion}`;
     }
     const hiddenCard = document.getElementById("hidden-wallpapers-card");
     const hiddenDesc = document.getElementById("hidden-wallpapers-desc");

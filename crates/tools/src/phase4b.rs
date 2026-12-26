@@ -851,7 +851,7 @@ pub(crate) fn cmd_run_scene(args: &[String]) -> Result<(), String> {
     )?;
     let rep = bundle.renderer.report();
 
-    println!("=== frame-rust Phase 4b Scene Runner ===");
+    println!("=== FRustless-KDE Phase 4b Scene Runner ===");
     println!("Scene        : {}", scene_path.display());
     println!("DPI          : {dpi_status:?}");
     println!("Host Mode    : {:?}", host.embed_target().mode);
@@ -932,9 +932,9 @@ pub(crate) fn cmd_run_scene(args: &[String]) -> Result<(), String> {
         .unwrap_or("Scene")
         .to_string();
     let mut tray = if !no_tray {
-        let mut t = SystemTrayIcon::new(&format!("frame-rust — {scene_label}")).ok();
+        let mut t = SystemTrayIcon::new(&format!("FRustless-KDE — {scene_label}")).ok();
         if let Some(ref mut icon) = t {
-            icon.update_status(false, muted, &format!("frame-rust — {scene_label}"));
+            icon.update_status(false, muted, &format!("FRustless-KDE — {scene_label}"));
         }
         t
     } else {
@@ -963,12 +963,12 @@ pub(crate) fn cmd_run_scene(args: &[String]) -> Result<(), String> {
     let mut stalls = PresentStalls::default();
     let mut prev_lbutton_down = false;
     let mut prev_cursor_key: Option<(String, (i32, i32))> = None;
-    // Enable hardware-latched Raw Input button capture on-demand for interactive scenes
-    // (either SceneScript cursor handlers or `g_PointerState` shaders such as `cursorripple`).
+    // On Wayland the same pointer delivers motion for parallax and shader inputs.
     if !synthetic
-        && bundle_opt
-            .as_ref()
-            .is_some_and(|b| b.renderer.needs_pointer_buttons())
+        && bundle_opt.as_ref().is_some_and(|b| {
+            b.renderer.needs_pointer_buttons()
+                || (cfg!(target_os = "linux") && b.renderer.needs_cursor_tracking())
+        })
     {
         let _ = host.enable_raw_mouse_input_now();
     }
@@ -1008,7 +1008,7 @@ pub(crate) fn cmd_run_scene(args: &[String]) -> Result<(), String> {
                                 manual_paused,
                                 muted,
                                 &format!(
-                                    "frame-rust — {scene_label}{}",
+                                    "FRustless-KDE — {scene_label}{}",
                                     if manual_paused { " (Paused)" } else { "" }
                                 ),
                             );
@@ -1022,7 +1022,7 @@ pub(crate) fn cmd_run_scene(args: &[String]) -> Result<(), String> {
                                 manual_paused,
                                 muted,
                                 &format!(
-                                    "frame-rust — {scene_label}{}",
+                                    "FRustless-KDE — {scene_label}{}",
                                     if muted { " (Muted)" } else { "" }
                                 ),
                             );

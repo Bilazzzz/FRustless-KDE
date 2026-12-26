@@ -11,9 +11,9 @@ previous="${2:-}"
 }
 [[ $(id -u) == 0 ]] || { echo "refusing: need container root" >&2; exit 2; }
 
-pkg=frame-rust-git
-app_id=io.github.frame_rust.Manager
-uuid=frame-rust@zamiul-rashid.github.io
+pkg=frustless-kde-git
+app_id=io.github.Bilazzzz.frustless_kde.Manager
+uuid=frustless-kde@bilazzzz.github.io
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
 package_version() {
@@ -36,8 +36,8 @@ pacman -Syu --noconfirm --needed vulkan-swrast
 useradd -m -U frameqa
 home=/home/frameqa
 runtime="$home/runtime"
-settings="$home/.config/frame-rust/settings.json"
-wallpaper="$home/.local/share/frame-rust/downloads/synthetic-scene"
+settings="$home/.config/frustless-kde/settings.json"
+wallpaper="$home/.local/share/frustless-kde/downloads/synthetic-scene"
 install -d -o frameqa -g frameqa -m 700 "$runtime"
 as_user() {
     runuser -u frameqa -- env -u DISPLAY -u WAYLAND_DISPLAY -u WAYLAND_SOCKET \
@@ -54,10 +54,10 @@ install_package() {
 }
 
 verify_programs() {
-    as_user frame-rust --help >/dev/null
-    as_user frame-tools --help >/dev/null
-    for program in frame-rust frame-tools; do
-        [[ "$(readlink -f "/usr/bin/$program")" == "/usr/lib/frame-rust/$program" ]] ||
+    as_user frustless-kde --help >/dev/null
+    as_user frustless-kde-tools --help >/dev/null
+    for program in frustless-kde frustless-kde-tools; do
+        [[ "$(readlink -f "/usr/bin/$program")" == "/usr/lib/frustless-kde/$program" ]] ||
             fail "incorrect launcher: $program"
         linked=$(ldd "/usr/bin/$program")
         ! grep -q 'not found' <<<"$linked" || fail "missing libraries: $linked"
@@ -86,9 +86,9 @@ verify_user_files() {
 
 verify_render() {
     local config output="$home/frame.png" signature
-    config=$(as_user frame-tools show-config)
+    config=$(as_user frustless-kde-tools show-config)
     grep -Eq '"master_volume": *37' <<<"$config" || fail "installed worker could not read saved settings"
-    as_user frame-tools render-scene "$wallpaper" --out "$output" --size 64x64
+    as_user frustless-kde-tools render-scene "$wallpaper" --out "$output" --size 64x64
     [[ -s "$output" ]] || fail "no rendered frame"
     signature=$(od -An -tx1 -N8 "$output" | tr -d ' \n')
     [[ "$signature" == 89504e470d0a1a0a ]] || fail "renderer did not write a PNG"
@@ -115,7 +115,7 @@ verify_render
 # Install diagnostic tools only after verifying the app's declared dependencies.
 pacman -S --noconfirm --needed desktop-file-utils appstream
 for desktop in "/usr/share/applications/$app_id.desktop" \
-    /usr/share/applications/io.github.frame_rust.Wallpaper.desktop; do
+    /usr/share/applications/io.github.Bilazzzz.frustless_kde.Wallpaper.desktop; do
     desktop-file-validate "$desktop" || fail "invalid desktop entry: $desktop"
 done
 appstreamcli validate --no-net "/usr/share/metainfo/$app_id.metainfo.xml"

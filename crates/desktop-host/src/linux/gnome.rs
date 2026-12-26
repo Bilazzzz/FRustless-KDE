@@ -1,6 +1,6 @@
-//! GNOME Shell backend: the D-Bus client of the `frame-rust` Shell extension.
+//! GNOME Shell backend: the D-Bus client of the `frustless-kde` Shell extension.
 //!
-//! The extension owns `io.github.frame_rust.Wallpaper` on the session bus. It places the
+//! The extension owns `io.github.Bilazzzz.frustless_kde.Wallpaper` on the session bus. It places the
 //! wallpaper windows and reports the global cursor, which a Wayland client cannot read itself.
 //! [`connect_gnome_backend`] verifies that the extension is present with a matching protocol
 //! version, then calls `Register()` so the extension adopts only windows of this process and
@@ -32,11 +32,11 @@ use super::threads::join_bounded;
 use crate::{CursorSnapshot, DesktopHostError, MonitorInfo, Result};
 
 /// Well-known bus name owned by the extension.
-const BUS_NAME: &str = "io.github.frame_rust.Wallpaper";
+const BUS_NAME: &str = "io.github.Bilazzzz.frustless_kde.Wallpaper";
 /// Object path of the extension's service object.
-const OBJECT_PATH: &str = "/io/github/frame_rust/Wallpaper";
+const OBJECT_PATH: &str = "/io/github/Bilazzzz/frustless_kde/Wallpaper";
 /// Interface carrying `Version`, `Register`, `GetMonitors`, `CursorMoved` and `MonitorsChanged`.
-const INTERFACE: &str = "io.github.frame_rust.Wallpaper1";
+const INTERFACE: &str = "io.github.Bilazzzz.frustless_kde.Wallpaper1";
 /// Protocol version this client speaks.
 const PROTOCOL_VERSION: u32 = 1;
 
@@ -109,12 +109,12 @@ impl StateSupport {
         match self {
             Self::Current => None,
             Self::Older(_) => Some(
-                "the running GNOME Shell extension is older than frame-rust: log out and in \
+                "the running GNOME Shell extension is older than frustless-kde: log out and in \
                  again (after installing the matching extension). Until then windows and the \
                  shell's lock screen do not pause the wallpaper",
             ),
             Self::Newer(_) => Some(
-                "the running GNOME Shell extension is newer than frame-rust: update frame-rust, \
+                "the running GNOME Shell extension is newer than frustless-kde: update frustless-kde, \
                  or log out and in again. Until then windows and the shell's lock screen do \
                  not pause the wallpaper",
             ),
@@ -823,9 +823,9 @@ mod tests {
         Connection::session()
             .expect("bus")
             .call_method(
-                Some("local.FrameRustMockControl"),
+                Some("local.FRustlessKDEMockControl"),
                 "/control",
-                Some("local.FrameRustMockControl"),
+                Some("local.FRustlessKDEMockControl"),
                 "Do",
                 &action,
             )

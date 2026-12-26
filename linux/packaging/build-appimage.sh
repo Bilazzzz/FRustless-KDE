@@ -29,13 +29,13 @@ done
 
 VERSION="$(workspace_version)"
 build_binaries
-APPDIR="$OUT_DIR/frame-rust.AppDir"
+APPDIR="$OUT_DIR/frustless-kde.AppDir"
 # Only ever removes the directory this script creates.
 rm -rf -- "$APPDIR"
 mkdir -p "$APPDIR"
 install_tree "$APPDIR/usr"
-gzip -9n <"$REPO_DIR/LICENSE" >"$APPDIR/usr/share/doc/frame-rust/LICENSE.gz"
-ln -s usr/bin/frame-rust "$APPDIR/AppRun"
+gzip -9n <"$REPO_DIR/LICENSE" >"$APPDIR/usr/share/doc/frustless-kde/LICENSE.gz"
+ln -s usr/bin/frustless-kde "$APPDIR/AppRun"
 ln -s "usr/share/applications/$APP_ID.desktop" "$APPDIR/$APP_ID.desktop"
 ln -s "usr/share/icons/hicolor/256x256/apps/$APP_ID.png" "$APPDIR/$APP_ID.png"
 ln -s "$APP_ID.png" "$APPDIR/.DirIcon"
@@ -49,4 +49,4 @@ then run this script again.
 MSG
     exit 1
 fi
-ARCH=x86_64 "$TOOL" "$APPDIR" "$OUT_DIR/frame-rust-$VERSION-x86_64.AppImage"
+ARCH=x86_64 "$TOOL" "$APPDIR" "$OUT_DIR/frustless-kde-$VERSION-x86_64.AppImage"

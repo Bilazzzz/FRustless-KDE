@@ -28,7 +28,7 @@ use crate::protocol::{APP_LOGO_PNG, PreviewRegistry, serve_ui_request};
 
 /// Wayland `app_id` of the manager window. It matches the packaged desktop file and deliberately
 /// differs from the wallpaper surfaces' id, so the GNOME extension leaves this window alone.
-pub const APP_ID: &str = "io.github.frame_rust.Manager";
+pub const APP_ID: &str = "io.github.Bilazzzz.frustless_kde.Manager";
 
 const MIN_WINDOW_WIDTH: i32 = 960;
 const MIN_WINDOW_HEIGHT: i32 = 640;

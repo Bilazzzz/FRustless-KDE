@@ -7,5 +7,5 @@ sudo=()
 ((EUID)) && sudo=(sudo)
 "${sudo[@]}" apt-get update
 "${sudo[@]}" env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-    build-essential ca-certificates pkg-config dpkg-dev imagemagick \
+    build-essential qt6-wayland-dev qt6-declarative-dev ca-certificates pkg-config dpkg-dev imagemagick \
     libasound2-dev libwayland-dev libwebkit2gtk-4.1-dev libgtk-3-dev

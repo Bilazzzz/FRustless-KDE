@@ -2,7 +2,7 @@
 //!
 //! Extracts user-selected or drag-and-dropped `.zip` / `.7z` archives (such as
 //! Live2D `.model3.json` packs, Scene folders, Web wallpapers, or video bundles)
-//! into `%LOCALAPPDATA%\frame-rust\downloads\<slug>\` with strict Zip-Slip path
+//! into `%LOCALAPPDATA%\frustless-kde\downloads\<slug>\` with strict Zip-Slip path
 //! traversal protection and total-size limits, then writes a `project.json`
 //! manifest if the archive did not already contain one.
 
@@ -34,7 +34,7 @@ pub fn is_supported_archive(path: &Path) -> bool {
         .is_some_and(|e| e.eq_ignore_ascii_case("zip") || e.eq_ignore_ascii_case("7z"))
 }
 
-/// Extracts `archive_path` (`.zip` or `.7z`) into `%LOCALAPPDATA%\frame-rust\downloads\`
+/// Extracts `archive_path` (`.zip` or `.7z`) into `%LOCALAPPDATA%\frustless-kde\downloads\`
 /// and prepares a ready-to-load wallpaper directory.
 pub fn extract_wallpaper_archive(archive_path: &Path) -> Result<ExtractedArchive, String> {
     let base_dir = downloads_root_dir();
@@ -153,7 +153,7 @@ fn downloads_root_dir() -> PathBuf {
     let base = std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir);
-    base.join("frame-rust").join("downloads")
+    base.join("frustless-kde").join("downloads")
 }
 
 #[cfg(target_os = "linux")]
@@ -634,7 +634,7 @@ mod tests {
     #[test]
     fn extracts_synthetic_live2d_zip_and_writes_project_json() {
         let tmp =
-            std::env::temp_dir().join(format!("frame-rust-archive-test-{}", std::process::id()));
+            std::env::temp_dir().join(format!("frustless-kde-archive-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&tmp);
         fs::create_dir_all(&tmp).unwrap();
 
@@ -666,7 +666,7 @@ mod tests {
     #[test]
     fn zipped_and_7zipped_wallpaper_folders_keep_their_project_json() {
         let tmp = std::env::temp_dir().join(format!(
-            "frame-rust-archive-hoist-test-{}",
+            "frustless-kde-archive-hoist-test-{}",
             std::process::id()
         ));
         let _ = fs::remove_dir_all(&tmp);
@@ -723,8 +723,10 @@ mod tests {
 
     #[test]
     fn a_damaged_archive_keeps_what_an_earlier_import_unpacked() {
-        let tmp =
-            std::env::temp_dir().join(format!("frame-rust-archive-again-{}", std::process::id()));
+        let tmp = std::env::temp_dir().join(format!(
+            "frustless-kde-archive-again-{}",
+            std::process::id()
+        ));
         let _ = fs::remove_dir_all(&tmp);
         fs::create_dir_all(&tmp).unwrap();
         let zip_path = tmp.join("web.zip");
@@ -753,8 +755,10 @@ mod tests {
 
     #[test]
     fn a_broken_project_file_is_replaced_so_that_the_import_shows_up() {
-        let tmp =
-            std::env::temp_dir().join(format!("frame-rust-archive-project-{}", std::process::id()));
+        let tmp = std::env::temp_dir().join(format!(
+            "frustless-kde-archive-project-{}",
+            std::process::id()
+        ));
         let _ = fs::remove_dir_all(&tmp);
         fs::create_dir_all(&tmp).unwrap();
         let zip_path = tmp.join("clip.zip");
@@ -773,8 +777,10 @@ mod tests {
 
     #[test]
     fn every_video_extension_is_accepted_everywhere() {
-        let tmp =
-            std::env::temp_dir().join(format!("frame-rust-video-ext-test-{}", std::process::id()));
+        let tmp = std::env::temp_dir().join(format!(
+            "frustless-kde-video-ext-test-{}",
+            std::process::id()
+        ));
         let dialogs = [include_str!("window.rs"), include_str!("linux/window.rs")];
         for ext in frame_scene::VIDEO_EXTENSIONS {
             let _ = fs::remove_dir_all(&tmp);

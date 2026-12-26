@@ -111,11 +111,34 @@ struct MpvEventLogMessage {
     log_level: c_int,
 }
 
-/// Returns `true` for FFmpeg's TLS messages about a certificate that failed verification.
+/// Recognize FFmpeg and libmpv's curl backend without recording URLs or error text.
 #[cfg(target_os = "linux")]
 fn is_certificate_failure(prefix: &str, text: &str) -> bool {
+    if prefix == "curl" {
+        return text
+            .trim()
+            .eq_ignore_ascii_case("TLS certificate verification failed.");
+    }
     let text = text.to_ascii_lowercase();
     prefix.starts_with("ffmpeg") && text.starts_with("tls:") && text.contains("certificate")
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn recognizes_tls_backends_without_matching_urls() {
+    assert!(is_certificate_failure(
+        "curl",
+        "TLS certificate verification failed.\n"
+    ));
+    assert!(is_certificate_failure(
+        "ffmpeg/tls",
+        "tls: certificate verify failed"
+    ));
+    assert!(!is_certificate_failure(
+        "stream",
+        "https://localhost/certificate"
+    ));
+    assert!(!is_certificate_failure("curl", "error: request timed out"));
 }
 
 /// `struct mpv_event` layout from `include/mpv/client.h`.

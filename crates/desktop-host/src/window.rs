@@ -68,7 +68,7 @@ impl WallpaperWindow {
         let hinstance = HINSTANCE(hmodule.0);
 
         let id = CLASS_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let class_name = format!("FrameRustWallpaperWindow_{id}");
+        let class_name = format!("FRustlessKDEWallpaperWindow_{id}");
         let class_name_wide = to_wide_null(&class_name);
 
         let wc = WNDCLASSW {
@@ -103,7 +103,7 @@ impl WallpaperWindow {
             base_style |= WS_VISIBLE;
         }
 
-        let title_wide = to_wide_null(&format!("frame-rust ({})", monitor.device_name));
+        let title_wide = to_wide_null(&format!("frustless-kde ({})", monitor.device_name));
         let class_name_wide = to_wide_null(&class_name);
         let bounds = monitor.bounds;
         let hwnd = WindowThread::spawn(move || {
@@ -329,7 +329,7 @@ impl Synthetic24h2Host {
         let hinstance = HINSTANCE(hmodule.0);
 
         let id = CLASS_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let class_name_wide = to_wide_null(&format!("FrameRustSynthetic24h2_{id}"));
+        let class_name_wide = to_wide_null(&format!("FRustlessKDESynthetic24h2_{id}"));
 
         let wc = WNDCLASSW {
             style: CS_HREDRAW | CS_VREDRAW,

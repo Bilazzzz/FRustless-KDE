@@ -572,7 +572,7 @@ fn create_observer_window(flags: &ObserverFlags) -> Result<(OwnedHwnd, WindowCla
     let hinstance = HINSTANCE(hmodule.0);
 
     let id = OBSERVER_CLASS_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let class_name_wide = to_wide_null(&format!("FrameRustObserverWindow_{id}"));
+    let class_name_wide = to_wide_null(&format!("FRustlessKDEObserverWindow_{id}"));
     let wc = WNDCLASSW {
         lpfnWndProc: Some(observer_wnd_proc),
         hInstance: hinstance,
@@ -587,7 +587,7 @@ fn create_observer_window(flags: &ObserverFlags) -> Result<(OwnedHwnd, WindowCla
     // SAFETY: `class_name_wide` was just registered against `hinstance`.
     let class_guard = unsafe { WindowClassGuard::new(class_name_wide, hinstance) };
 
-    let title_wide = to_wide_null("frame-rust-observer");
+    let title_wide = to_wide_null("frustless-kde-observer");
     // Hidden top-level window (NOT `HWND_MESSAGE`) so it receives broadcast messages
     // like `WM_DISPLAYCHANGE`, `TaskbarCreated`, and `WM_POWERBROADCAST`.
     // SAFETY: Valid class name, title, and module handle.

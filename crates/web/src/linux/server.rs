@@ -106,7 +106,7 @@ impl AssetServer {
             std::process::id(),
             STARTED.fetch_add(1, Ordering::Relaxed)
         );
-        let peers = runtime.map(|dir| dir.join("frame-rust").join("web").join(&id));
+        let peers = runtime.map(|dir| dir.join("frustless-kde").join("web").join(&id));
         // Held until this server can itself be joined, so that two starting workers agree.
         let lock = peers.as_deref().and_then(|dir| {
             private_dir(dir);

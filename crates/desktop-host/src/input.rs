@@ -239,8 +239,8 @@ pub fn decode_raw_mouse(lparam: LPARAM) -> RawMouse {
 #[cfg(any(windows, test))]
 fn is_desktop_root(cls: &str) -> bool {
     matches!(cls, "Progman" | "WorkerW")
-        || cls.starts_with("FrameRustWallpaperWindow")
-        || cls.starts_with("FrameRustSynthetic24h2")
+        || cls.starts_with("FRustlessKDEWallpaperWindow")
+        || cls.starts_with("FRustlessKDESynthetic24h2")
 }
 
 /// `true` when the pointer is over the desktop. Decided by the top-level window: the list of files
@@ -308,7 +308,7 @@ mod tests {
     fn only_the_desktop_itself_counts_as_desktop() {
         assert!(is_desktop_root("Progman"));
         assert!(is_desktop_root("WorkerW"));
-        assert!(is_desktop_root("FrameRustWallpaperWindow_1"));
+        assert!(is_desktop_root("FRustlessKDEWallpaperWindow_1"));
         // File Explorer, whose list of files has the classes of the desktop icons.
         assert!(!is_desktop_root("CabinetWClass"));
         assert!(!is_desktop_root("Chrome_WidgetWin_1"));

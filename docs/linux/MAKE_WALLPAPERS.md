@@ -1,4 +1,4 @@
-# frame-rust on Linux: making your own wallpapers
+# frustless-kde on Linux: making your own wallpapers
 
 The easiest wallpaper is a single video or picture. A web page is the next step, and a scene is
 the hardest. To add and choose wallpapers, see the [user guide](USER_GUIDE.md). The command
@@ -98,7 +98,7 @@ Make a folder called `my-web` with these two files.
   let angle = 0;
   let last = 0;
 
-  // frame-rust calls this with the values from project.json, and again when you change them.
+  // frustless-kde calls this with the values from project.json, and again when you change them.
   window.wallpaperPropertyListener = {
     applyUserProperties(props) {
       if (props.circlecolor) {

@@ -16,16 +16,19 @@ fn notify(summary: &str, body: &str) -> zbus::Result<()> {
     let connection = zbus::blocking::connection::Builder::session()?
         .method_timeout(Duration::from_secs(3))
         .build()?;
-    let hints = HashMap::from([("desktop-entry", Value::from("io.github.frame_rust.Manager"))]);
+    let hints = HashMap::from([(
+        "desktop-entry",
+        Value::from("io.github.Bilazzzz.frustless_kde.Manager"),
+    )]);
     connection.call_method(
         Some("org.freedesktop.Notifications"),
         "/org/freedesktop/Notifications",
         Some("org.freedesktop.Notifications"),
         "Notify",
         &(
-            "frame-rust",
+            "FRustless-KDE",
             0u32,
-            "io.github.frame_rust.Manager",
+            "io.github.Bilazzzz.frustless_kde.Manager",
             summary,
             body,
             Vec::<&str>::new(),

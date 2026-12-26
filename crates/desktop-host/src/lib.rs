@@ -175,7 +175,7 @@ pub enum SurfaceCompositionHint {
 /// User action triggered from the Windows system tray icon menu.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrayCommand {
-    /// User clicked "Open frame-rust" or double-clicked the tray icon in UI mode.
+    /// User clicked "Open frustless-kde" or double-clicked the tray icon in UI mode.
     OpenUi,
     /// User clicked "Next Wallpaper" in UI mode.
     NextWallpaper,
@@ -187,7 +187,7 @@ pub enum TrayCommand {
     ToggleMute,
     /// User clicked "Reload Wallpaper".
     Reload,
-    /// User clicked "Exit frame-rust".
+    /// User clicked "Exit frustless-kde".
     Exit,
 }
 
@@ -452,7 +452,7 @@ pub fn lower_process_tree_priority_below_normal() {
 #[cfg(windows)]
 #[must_use]
 pub fn replay_event_name(pid: u32) -> String {
-    format!(r"Local\frame-rust-replay-{pid}")
+    format!(r"Local\frustless-kde-replay-{pid}")
 }
 
 /// A named event this process waits on; each signal is seen once.
@@ -543,7 +543,7 @@ pub struct TrayLabels {
 impl Default for TrayLabels {
     fn default() -> Self {
         Self {
-            open_ui: "Open frame-rust".to_string(),
+            open_ui: "Open frustless-kde".to_string(),
             pause: "Pause".to_string(),
             resume: "Resume".to_string(),
             mute: "Mute".to_string(),

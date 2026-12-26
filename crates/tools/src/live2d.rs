@@ -180,7 +180,7 @@ pub(crate) fn cmd_render_live2d(args: &[String]) -> Result<(), String> {
     let render_ms = t1.elapsed().as_secs_f64() * 1000.0;
 
     let r = renderer.report();
-    println!("=== frame-rust Offscreen Live2D Render ===");
+    println!("=== FRustless-KDE Offscreen Live2D Render ===");
     println!("Model      : {}", r.model_path.display());
     #[cfg(target_os = "linux")]
     println!(
@@ -402,13 +402,13 @@ pub(crate) fn cmd_run_live2d(args: &[String]) -> Result<(), String> {
         .filter(|t| !t.is_empty())
         .unwrap_or("Live2D");
     let mut tray = if !no_tray {
-        SystemTrayIcon::new(&format!("frame-rust — {title}")).ok()
+        SystemTrayIcon::new(&format!("FRustless-KDE — {title}")).ok()
     } else {
         None
     };
 
     let rep = bundle.renderer.report();
-    println!("=== frame-rust Native Live2D Runner ===");
+    println!("=== FRustless-KDE Native Live2D Runner ===");
     println!("Model        : {}", rep.model_path.display());
     println!("DPI          : {dpi_status:?}");
     println!("Host Mode    : {:?}", host.embed_target().mode);
@@ -489,7 +489,7 @@ pub(crate) fn cmd_run_live2d(args: &[String]) -> Result<(), String> {
                                 manual_paused,
                                 false,
                                 &format!(
-                                    "frame-rust — {title}{}",
+                                    "FRustless-KDE — {title}{}",
                                     if manual_paused { " (Paused)" } else { "" }
                                 ),
                             );

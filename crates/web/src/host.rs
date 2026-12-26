@@ -134,7 +134,7 @@ fn web_wallpaper_data_dir() -> PathBuf {
     let base = std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir);
-    base.join("frame-rust").join("webview-wallpaper")
+    base.join("frustless-kde").join("webview-wallpaper")
 }
 
 #[cfg(windows)]

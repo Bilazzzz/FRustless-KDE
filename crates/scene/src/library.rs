@@ -78,21 +78,25 @@ impl WallpaperLibraryEntry {
     /// Loads one wallpaper directory containing `project.json` into a [`WallpaperLibraryEntry`].
     pub fn from_dir(dir: &Path, source: WallpaperSource) -> Result<Self, String> {
         let project = WallpaperProject::load_from_dir(dir).map_err(|e| e.to_string())?;
-        let id = project
-            .workshopid
-            .as_ref()
-            .and_then(|v| {
-                v.as_str()
-                    .map(ToString::to_string)
-                    .or_else(|| v.as_u64().map(|n| n.to_string()))
-            })
-            .filter(|s| !s.trim().is_empty())
+        // Re-published projects often carry the author's old ID. Steam resolves
+        // subscriptions and preset dependencies by the installed directory instead.
+        let folder = dir.file_name().and_then(|name| name.to_str());
+        let steam_id = folder.filter(|s| {
+            source == WallpaperSource::SteamWorkshop
+                && !s.is_empty()
+                && s.bytes().all(|b| b.is_ascii_digit())
+        });
+        let id = steam_id
+            .map(str::to_owned)
             .or_else(|| {
-                dir.file_name()
-                    .and_then(|n| n.to_str())
-                    .map(ToString::to_string)
+                let value = project.workshopid.as_ref()?;
+                value
+                    .as_str()
+                    .map(str::to_owned)
+                    .or_else(|| value.as_u64().map(|n| n.to_string()))
+                    .filter(|s| !s.trim().is_empty())
             })
-            .unwrap_or_else(|| "wallpaper".to_string());
+            .unwrap_or_else(|| folder.unwrap_or("wallpaper").to_owned());
 
         let title = if project.title.trim().is_empty() {
             id.clone()
@@ -301,11 +305,11 @@ pub fn scan_wallpaper_library(
         scan_we_install_projects(install_dir, &mut seen_dirs, &mut result);
     }
 
-    // Automatically scan frame-rust's built-in Free Catalog (`catalog`) and external downloads (`downloads`) roots.
+    // Automatically scan frustless-kde's built-in Free Catalog (`catalog`) and external downloads (`downloads`) roots.
     #[cfg(not(target_os = "linux"))]
-    let app_root = std::env::var_os("LOCALAPPDATA").map(|p| PathBuf::from(p).join("frame-rust"));
+    let app_root = std::env::var_os("LOCALAPPDATA").map(|p| PathBuf::from(p).join("frustless-kde"));
     #[cfg(target_os = "linux")]
-    let app_root = crate::linux_paths::data_home().map(|p| p.join("frame-rust"));
+    let app_root = crate::linux_paths::data_home().map(|p| p.join("frustless-kde"));
     if let Some(app_root) = app_root {
         for sub in ["catalog", "downloads"] {
             let dir = app_root.join(sub);
@@ -584,7 +588,7 @@ mod tests {
         let root = loop {
             let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let dir = std::env::temp_dir().join(format!(
-                "frame-rust-library-case-{}-{n}",
+                "frustless-kde-library-case-{}-{n}",
                 std::process::id()
             ));
             match fs::create_dir(&dir) {
@@ -618,8 +622,24 @@ mod tests {
     }
 
     #[test]
+    fn steam_uses_install_id_but_custom_projects_keep_metadata() {
+        let root = std::env::temp_dir().join(format!("frustless-id-{}", std::process::id()));
+        let copy = root.join("1914825396");
+        fs::create_dir_all(&copy).unwrap();
+        fs::write(
+            copy.join("project.json"),
+            r#"{"type":"scene","file":"scene.json","workshopid":"1914822660"}"#,
+        )
+        .unwrap();
+        let entry = |source| WallpaperLibraryEntry::from_dir(&copy, source).unwrap();
+        assert_eq!(entry(WallpaperSource::SteamWorkshop).id, "1914825396");
+        assert_eq!(entry(WallpaperSource::CustomFolder).id, "1914822660");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn scans_custom_library_and_resolves_by_id_or_title() {
-        let root = std::env::temp_dir().join("frame_rust_library_scan_test");
+        let root = std::env::temp_dir().join("frustless_kde_library_scan_test");
         let _ = fs::remove_dir_all(&root);
         let wp_a = root.join("100001");
         let wp_b = root.join("100002");
@@ -658,7 +678,7 @@ mod tests {
 
     #[test]
     fn scans_we_defaultprojects_and_myprojects_from_install_dir() {
-        let root = std::env::temp_dir().join("frame_rust_we_myprojects_test");
+        let root = std::env::temp_dir().join("frustless_kde_we_myprojects_test");
         let _ = fs::remove_dir_all(&root);
         let default_wp = root
             .join("projects")
@@ -705,7 +725,7 @@ mod tests {
     #[test]
     fn custom_folder_scans_standalone_media_files_and_nested_collections() {
         let root = std::env::temp_dir().join(format!(
-            "frame_rust_media_collection_{}",
+            "frustless_kde_media_collection_{}",
             std::process::id()
         ));
         let _ = fs::remove_dir_all(&root);
@@ -760,8 +780,10 @@ mod tests {
             assert!(is_inside_relative(good), "{good}");
         }
 
-        let root =
-            std::env::temp_dir().join(format!("frame_rust_preview_escape_{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!(
+            "frustless_kde_preview_escape_{}",
+            std::process::id()
+        ));
         let _ = fs::remove_dir_all(&root);
         let dir = root.join("wallpaper");
         fs::create_dir_all(&dir).unwrap();

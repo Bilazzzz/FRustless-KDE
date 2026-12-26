@@ -88,7 +88,10 @@ impl WaylandState {
     }
 
     fn attach_pointer(&mut self, qh: &QueueHandle<Self>, excluded: Option<&wl_seat::WlSeat>) {
-        if !self.pointer_requested || self.pointer.is_some() || !self.has_layer_shell() {
+        if !self.pointer_requested
+            || self.pointer.is_some()
+            || !(self.has_layer_shell() || self.private_display.is_some())
+        {
             return;
         }
         let Some(shm) = self.shm.as_ref() else {
@@ -198,7 +201,9 @@ impl PointerHandler for WaylandState {
             match event.kind {
                 PointerEventKind::Enter { .. } => {
                     self.pointer_input.enter(surface, event.position);
-                    if let Err(error) = themed.set_cursor(conn, CursorIcon::Default) {
+                    if self.private_display.is_none()
+                        && let Err(error) = themed.set_cursor(conn, CursorIcon::Default)
+                    {
                         tracing::debug!(%error, "could not set wallpaper cursor icon");
                     }
                 }

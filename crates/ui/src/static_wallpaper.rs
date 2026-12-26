@@ -118,7 +118,7 @@ pub fn static_sync_dir() -> PathBuf {
     let base = std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir);
-    base.join("frame-rust").join("static-sync")
+    base.join("frustless-kde").join("static-sync")
 }
 
 /// Snapshot of the settings fields needed to generate and apply a static still frame.

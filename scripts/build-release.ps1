@@ -55,19 +55,19 @@ if ($needsFetch) {
     }
 }
 
-Copy-Item "$TargetDir\release\frame-ui.exe" "$stage\frame-rust.exe"
+Copy-Item "$TargetDir\release\frame-ui.exe" "$stage\frustless-kde.exe"
 Copy-Item "$TargetDir\release\frame-tools.exe" "$stage\bin\frame-tools.exe"
 Copy-Item $mpvDll "$stage\bin\libmpv-2.dll"
 Copy-Item "LICENSE" "$stage\LICENSE"
 Copy-Item "THIRD_PARTY_NOTICES.txt" "$stage\THIRD_PARTY_NOTICES.txt"
 
 $env:PATH = "$env:USERPROFILE\.dotnet\tools;$env:PATH"
-$msiOut = "dist\frame-rust-$Tag-win64-setup.msi"
-$zipOut = "dist\frame-rust-$Tag-win64-portable.zip"
+$msiOut = "dist\frustless-kde-$Tag-win64-setup.msi"
+$zipOut = "dist\frustless-kde-$Tag-win64-portable.zip"
 if (Test-Path $msiOut) { Remove-Item -Force $msiOut }
 if (Test-Path $zipOut) { Remove-Item -Force $zipOut }
 
-wix build "installer\frame-rust.wxs" `
+wix build "installer\frustless-kde.wxs" `
     -ext WixToolset.UI.wixext `
     -ext WixToolset.Util.wixext `
     -d Version="$ver" `

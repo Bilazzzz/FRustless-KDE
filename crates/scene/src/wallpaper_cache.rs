@@ -21,7 +21,7 @@ pub fn root() -> Option<PathBuf> {
     let base = crate::linux_paths::cache_home()?;
     #[cfg(not(target_os = "linux"))]
     let base = PathBuf::from(std::env::var_os("LOCALAPPDATA")?);
-    Some(base.join("frame-rust").join("wallpaper-cache"))
+    Some(base.join("frustless-kde").join("wallpaper-cache"))
 }
 
 /// Folder of one wallpaper: its own name, to recognize it, and a hash of the whole path.

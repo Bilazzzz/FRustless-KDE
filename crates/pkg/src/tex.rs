@@ -338,13 +338,11 @@ impl TexFile {
             }
         };
 
-        let is_video_mp4 = match container_version {
-            TexContainerVersion::V4 => {
-                let flag = r.read_u32("texb_is_video_mp4")?;
-                flag != 0 && free_image_format == -1
-            }
-            _ => false,
-        };
+        // TEXB0004's flag identifies extended mip headers, not necessarily video.
+        // Conditional PNGs (e.g. Workshop 3448845950) have the same prefix as MP4.
+        let extended_mips =
+            container_version == TexContainerVersion::V4 && r.read_u32("texb_extended_mips")? != 0;
+        let is_video_mp4 = extended_mips && free_image_format == -1;
 
         let total_cap = max_unpacked.min(if image_count > 1 {
             MAX_ATLAS_DECOMPRESSED_BYTES
@@ -368,11 +366,7 @@ impl TexFile {
             }
             let mut mipmaps = Vec::with_capacity(mipmap_count as usize);
             for _ in 0..mipmap_count {
-                // Empirically verified against real Workshop `TEXB0004` files (`PKGV0022`):
-                // when `is_video_mp4 == false`, `TEXB0004` mipmaps use the exact same header
-                // layout as `TEXB0003`; the extra metadata prefix only appears on video streams.
-                let condition_json = if container_version == TexContainerVersion::V4 && is_video_mp4
-                {
+                let condition_json = if extended_mips {
                     let _param1 = r.read_u32("texb4_param1")?;
                     let _param2 = r.read_u32("texb4_param2")?;
                     let cond = r.read_nul_string(MAX_JSON_LEN, "texb4_condition_json")?;
@@ -990,6 +984,37 @@ mod tests {
         assert!(decoded_png.decoded_via_embedded_codec);
         assert_eq!((decoded_png.width, decoded_png.height), (3, 2));
         assert_eq!(&decoded_png.pixels[0..4], &[12, 34, 56, 255]);
+    }
+
+    #[test]
+    fn extended_png_is_not_video_and_plain_v4_still_decodes() {
+        let img = RgbaImage::from_pixel(3, 2, image::Rgba([10, 20, 30, 255]));
+        let mut png = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut png, image::ImageFormat::Png).unwrap();
+        for extended in [false, true] {
+            let mut tex = build_synthetic_tex_v3(0, 0, 3, 2, 3, 2, 13, false, png.get_ref());
+            let offset = tex.windows(8).position(|w| w == b"TEXB0003").unwrap();
+            tex[offset + 7] = b'4';
+            let mut prefix = u32::from(extended).to_le_bytes().to_vec();
+            prefix.extend(1u32.to_le_bytes()); // mip count
+            if extended {
+                prefix.extend([0; 8]);
+                prefix.extend(b"{}\0");
+                prefix.extend(4u32.to_le_bytes());
+            }
+            tex.splice(offset + 17..offset + 21, prefix);
+            let parsed = TexFile::from_bytes(&tex).unwrap();
+            assert_eq!(
+                parsed.images[0].mipmaps[0].condition_json.as_deref(),
+                extended.then_some("{}")
+            );
+            assert!(parsed.video_mp4_bytes().is_none());
+            assert_eq!(
+                parsed.decode_image_to_rgba(0).unwrap().pixels,
+                img.as_raw().as_slice()
+            );
+            assert!(TexFile::from_bytes(&tex[..tex.len() - 1]).is_err());
+        }
     }
 
     #[test]

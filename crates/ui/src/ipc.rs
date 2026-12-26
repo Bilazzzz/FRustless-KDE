@@ -197,7 +197,7 @@ pub enum UiRequest {
         #[serde(default, rename = "intervalMinutes", alias = "interval_minutes")]
         interval_minutes: Option<u32>,
     },
-    /// Safely delete a downloaded external or catalog wallpaper from `%LOCALAPPDATA%\frame-rust\{downloads,catalog}\`.
+    /// Safely delete a downloaded external or catalog wallpaper from `%LOCALAPPDATA%\frustless-kde\{downloads,catalog}\`.
     DeleteDownloadedWallpaper {
         /// Managed wallpaper directory path on disk.
         path: String,
@@ -474,7 +474,7 @@ pub enum UiRequest {
         /// Target URL.
         url: String,
     },
-    /// Open the `%LOCALAPPDATA%\frame-rust\logs` diagnostics directory in File Explorer.
+    /// Open the `%LOCALAPPDATA%\frustless-kde\logs` diagnostics directory in File Explorer.
     OpenLogsFolder,
     /// Check external `yt-dlp` (and optional `ffmpeg`) availability.
     CheckYtdlp,
@@ -586,7 +586,7 @@ pub struct UiStateSnapshot {
     pub accent: WindowsAccentPalette,
     /// Path to `settings.json` on disk.
     pub config_path: String,
-    /// Compiled `frame-rust` semantic version (e.g. `"1.0.0"`).
+    /// Compiled `frustless-kde` semantic version (e.g. `"1.0.0"`).
     pub app_version: String,
     /// Whether a local Steam Wallpaper Engine installation/workshop folder was detected.
     pub we_installed: bool,
@@ -670,7 +670,7 @@ pub struct UiWallpaperItem {
     pub is_favorite: bool,
     /// Whether this wallpaper was manually imported by the user (can be removed from library).
     pub is_imported: bool,
-    /// Whether this wallpaper resides inside `%LOCALAPPDATA%\frame-rust\{downloads,catalog}\`
+    /// Whether this wallpaper resides inside `%LOCALAPPDATA%\frustless-kde\{downloads,catalog}\`
     /// and can be safely deleted from disk.
     pub is_deletable: bool,
     /// Wallpaper `project.json` tags (e.g. `Anime`, `Landscape`, `Relaxing`).
@@ -1405,8 +1405,8 @@ fn wallpaper_entry_to_ui(
     }
 }
 
-/// Returns `true` strictly when `path` is a child inside `frame-rust`'s own managed
-/// `%LOCALAPPDATA%\frame-rust\downloads\` or `%LOCALAPPDATA%\frame-rust\catalog\` directories,
+/// Returns `true` strictly when `path` is a child inside `frustless-kde`'s own managed
+/// `%LOCALAPPDATA%\frustless-kde\downloads\` or `%LOCALAPPDATA%\frustless-kde\catalog\` directories,
 /// or a Workshop item in a copy kept outside Steam (see [`is_standalone_workshop_copy`]). A copy
 /// item must also be a real folder of the Workshop collection the app itself uses, and nothing in
 /// a folder or file the user added to the library.
@@ -1751,7 +1751,7 @@ mod tests {
     #[test]
     fn preview_and_entry_paths_cannot_leave_the_wallpaper_folder() {
         let root =
-            std::env::temp_dir().join(format!("frame_rust_ui_escape_{}", std::process::id()));
+            std::env::temp_dir().join(format!("frustless_kde_ui_escape_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let dir = root.join("wallpaper");
         std::fs::create_dir_all(&dir).unwrap();

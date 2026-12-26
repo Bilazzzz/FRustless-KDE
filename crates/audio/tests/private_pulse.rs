@@ -256,7 +256,7 @@ fn assert_other(label: &str, command: &[&str], other: &OtherAudioMonitor) {
 fn own_and_foreign_streams(capture: &WasapiLoopbackCapture, other: &OtherAudioMonitor) {
     let dir = std::env::temp_dir().join(format!("frame-audio-own-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    // Programs run under frame-rust's executable name, as a second worker would.
+    // Programs run under frustless-kde's executable name, as a second worker would.
     let link = |name: &str, target: &Path| {
         let path = dir.join(name);
         std::os::unix::fs::symlink(target, &path).unwrap();
@@ -308,7 +308,10 @@ fn own_and_foreign_streams(capture: &WasapiLoopbackCapture, other: &OtherAudioMo
     let web = mpv("mpv", 4);
     let mut web: Vec<&str> = web.iter().map(String::as_str).collect();
     web.insert(1, "--ao=pulse");
-    web.insert(1, "--audio-client-name=io.github.frame_rust.Wallpaper");
+    web.insert(
+        1,
+        "--audio-client-name=io.github.Bilazzzz.frustless_kde.Wallpaper",
+    );
     detached(&web, &[]);
     assert_own("web host application id", capture, other);
     settle();

@@ -1,10 +1,10 @@
-// frame-rust GNOME Shell extension.
+// frustless-kde GNOME Shell extension.
 //
-// Pins frame-rust wallpaper windows (ordinary xdg toplevels with app id
-// `io.github.frame_rust.Wallpaper` and title `frame-rust-wallpaper@<connector>`) behind the
+// Pins frustless-kde wallpaper windows (ordinary xdg toplevels with app id
+// `io.github.Bilazzzz.frustless_kde.Wallpaper` and title `frustless-kde-wallpaper@<connector>`) behind the
 // desktop, hides them from Alt-Tab / overview / dash, and exposes the cursor, the monitor
 // layout and the window state used for auto-pause to the wallpaper worker over D-Bus
-// (`io.github.frame_rust.Wallpaper1`).
+// (`io.github.Bilazzzz.frustless_kde.Wallpaper1`).
 //
 // Only windows owned by a process that called `Register()` on the D-Bus interface are adopted, and
 // the cursor, layout and state signals are sent (unicast) to registered workers only.
@@ -39,10 +39,10 @@ import Shell from 'gi://Shell';
 import {Extension, InjectionManager} from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
-const APP_ID = 'io.github.frame_rust.Wallpaper';
-const TITLE_PREFIX = 'frame-rust-wallpaper@';
-const BUS_NAME = 'io.github.frame_rust.Wallpaper';
-const OBJECT_PATH = '/io/github/frame_rust/Wallpaper';
+const APP_ID = 'io.github.Bilazzzz.frustless_kde.Wallpaper';
+const TITLE_PREFIX = 'frustless-kde-wallpaper@';
+const BUS_NAME = 'io.github.Bilazzzz.frustless_kde.Wallpaper';
+const OBJECT_PATH = '/io/github/Bilazzzz/frustless_kde/Wallpaper';
 const PROTOCOL_VERSION = 1;
 // 1: focused window as geometry (development builds only). 2: a "covers the monitor" flag.
 const STATE_VERSION = 2;
@@ -61,10 +61,10 @@ const STATE_WINDOW_SIGNALS = ['notify::minimized', 'notify::fullscreen',
     'notify::maximized-horizontally', 'notify::maximized-vertically',
     'position-changed', 'size-changed', 'workspace-changed'];
 const CURSOR_MIN_INTERVAL_US = 33333; // <= 30 Hz
-const INTERFACE_NAME = 'io.github.frame_rust.Wallpaper1';
+const INTERFACE_NAME = 'io.github.Bilazzzz.frustless_kde.Wallpaper1';
 
 const DBUS_XML = `<node>
-  <interface name="io.github.frame_rust.Wallpaper1">
+  <interface name="io.github.Bilazzzz.frustless_kde.Wallpaper1">
     <property name="Version" type="u" access="read"/>
     <method name="Register"/>
     <method name="GetMonitors">
@@ -98,7 +98,7 @@ function isWallpaperWindow(w) {
     return (w.get_title() ?? '').startsWith(TITLE_PREFIX);
 }
 
-export default class FrameRustWallpaper extends Extension {
+export default class FRustlessKDEWallpaper extends Extension {
     enable() {
         try {
             this._enable();
@@ -340,7 +340,7 @@ export default class FrameRustWallpaper extends Extension {
             try {
                 Gio.DBus.session.emit_signal(worker, OBJECT_PATH, INTERFACE_NAME, name, params);
             } catch (e) {
-                console.warn(`frame-rust: emitting ${name} failed: ${e.message}`);
+                console.warn(`frustless-kde: emitting ${name} failed: ${e.message}`);
             }
         }
     }
@@ -386,7 +386,7 @@ export default class FrameRustWallpaper extends Extension {
             GLib.source_remove(this._connectorSource);
         this._connectorSource = 0;
         this._refreshConnectors().then(() => this._scheduleState()).catch(e => {
-            console.warn(`frame-rust: reading connectors failed: ${e.message}`);
+            console.warn(`frustless-kde: reading connectors failed: ${e.message}`);
             if (retries <= 0 || this._connectorSource || this._stateHandlers.length === 0)
                 return;
             this._connectorSource = GLib.timeout_add(GLib.PRIORITY_DEFAULT, CONNECTOR_RETRY_MS, () => {
@@ -666,7 +666,7 @@ export default class FrameRustWallpaper extends Extension {
             st.origParent.remove_child(actor);
             holder.add_child(actor);
         } else {
-            console.warn('frame-rust: background group unavailable, wallpaper stays in the window stack');
+            console.warn('frustless-kde: background group unavailable, wallpaper stays in the window stack');
         }
         st.ids.push(w.connect('size-changed', () => this._place(st)));
         st.ids.push(w.connect('position-changed', () => this._place(st)));
@@ -722,7 +722,7 @@ export default class FrameRustWallpaper extends Extension {
             else
                 delete w.skip_taskbar;
         } catch (e) {
-            console.warn(`frame-rust: releasing window failed: ${e.message}`);
+            console.warn(`frustless-kde: releasing window failed: ${e.message}`);
         }
     }
 
@@ -787,7 +787,7 @@ export default class FrameRustWallpaper extends Extension {
                 else
                     global.display.unset_input_focus(time);
             } catch (e) {
-                console.warn(`frame-rust: restoring focus failed: ${e.message}`);
+                console.warn(`frustless-kde: restoring focus failed: ${e.message}`);
             }
             return GLib.SOURCE_REMOVE;
         });

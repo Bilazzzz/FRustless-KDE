@@ -1323,7 +1323,7 @@ fn system_font_lookup_accepts_windows_style_virtual_path() {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    let dir = std::env::temp_dir().join(format!("frame_rust_fonts_{unique}"));
+    let dir = std::env::temp_dir().join(format!("frustless_kde_fonts_{unique}"));
     std::fs::create_dir(&dir).unwrap();
     std::fs::write(dir.join("Custom Font.ttf"), b"requested").unwrap();
     let bytes = read_system_font(&[&dir], r"fonts\Custom Font.ttf");

@@ -108,7 +108,7 @@ pub(crate) fn connect() -> Result<(Connection, EventQueue<WaylandState>, Wayland
 }
 
 /// The Plasma plugin hosts a nested compositor. Never fall back to the session display.
-pub(crate) const PLASMA_DISPLAY: &str = "frame-rust-plasma";
+pub(crate) const PLASMA_DISPLAY: &str = "frustless-kde-plasma";
 
 pub(crate) fn connect_plasma(
     target: Option<&str>,
@@ -162,6 +162,13 @@ pub(crate) fn connect_plasma(
             });
         if matches {
             // GTK must open the same nested display for web wallpapers.
+            if !state.gpu_buffers {
+                tracing::warn!(
+                    "Plasma does not advertise DMA-BUF. Check Qt Wayland Compositor and QT_WAYLAND_HARDWARE_INTEGRATION in the plasmashell session; shared memory can require software rendering"
+                );
+            } else {
+                tracing::info!("Plasma supports GPU buffer import");
+            }
             state.private_display = Some(name);
             return Ok((conn, queue, state));
         }
@@ -173,7 +180,7 @@ pub(crate) fn connect_plasma(
         return Err(err);
     }
     Err(DesktopHostError::Wayland(
-        "install the Frame Plasma wallpaper plugin and select Frame in Desktop and Wallpaper settings. If Frame is already selected, log out and back in to reload the Plasma plugin".into(),
+        "install the FRustless-KDE Plasma wallpaper plugin and select FRustless-KDE in Desktop and Wallpaper settings. If FRustless-KDE is already selected, log out and back in to reload the Plasma plugin".into(),
     ))
 }
 
@@ -319,12 +326,12 @@ mod tests {
 
     #[test]
     fn only_plugin_socket_names_are_candidates() {
-        assert!(is_plasma_socket("frame-rust-plasma-12345"));
+        assert!(is_plasma_socket("frustless-kde-plasma-12345"));
         for name in [
             "wayland-0",
-            "frame-rust-plasma-",
-            "frame-rust-plasma-123.lock",
-            "other-frame-rust-plasma-1",
+            "frustless-kde-plasma-",
+            "frustless-kde-plasma-123.lock",
+            "other-frustless-kde-plasma-1",
         ] {
             assert!(!is_plasma_socket(name));
         }

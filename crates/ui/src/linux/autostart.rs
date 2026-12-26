@@ -1,5 +1,5 @@
 //! Login auto-start through an XDG autostart entry:
-//! `$XDG_CONFIG_HOME/autostart/io.github.frame_rust.Manager.desktop` (Desktop Application
+//! `$XDG_CONFIG_HOME/autostart/io.github.Bilazzzz.frustless_kde.Manager.desktop` (Desktop Application
 //! Autostart Specification).
 //!
 //! Nothing is written unless the user toggles **Start at login**, except to repair an existing
@@ -11,7 +11,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-const FILE_NAME: &str = "io.github.frame_rust.Manager.desktop";
+const FILE_NAME: &str = "io.github.Bilazzzz.frustless_kde.Manager.desktop";
 const GROUP: &str = "[Desktop Entry]";
 
 fn entry_path() -> Option<PathBuf> {
@@ -145,7 +145,7 @@ fn is_blocked(text: &str) -> bool {
 /// Renders the entry, keeping the user's disable markers from `previous`.
 fn render_entry(exe: &Path, previous: Option<&str>) -> String {
     let mut text = format!(
-        "{GROUP}\nType=Application\nName=frame-rust\nComment=Animated wallpaper manager\n\
+        "{GROUP}\nType=Application\nName=FRustless-KDE\nComment=Animated wallpaper manager\n\
          TryExec={}\nExec={}\nTerminal=false\nStartupNotify=false\n",
         format_try_exec(exe),
         format_autostart_command(exe)
@@ -229,7 +229,7 @@ pub fn reconcile_autostart_on_launch() -> bool {
 pub fn set_autostart_enabled(enabled: bool) -> Result<(), String> {
     let path = entry_path().ok_or_else(|| "no configuration directory (HOME unset)".to_string())?;
     let exe =
-        current_exe().map_err(|e| format!("Failed to locate the frame-rust executable: {e}"))?;
+        current_exe().map_err(|e| format!("Failed to locate the FRustless-KDE executable: {e}"))?;
     set_enabled_at(&path, enabled, &exe).map_err(|e| format!("{}: {e}", path.display()))
 }
 
@@ -259,7 +259,7 @@ mod tests {
             r#""/a\\"\\$\\\\%%" --minimized"#
         );
         for path in [
-            "/usr/bin/frame-rust",
+            "/usr/bin/frustless-kde",
             "/opt/my apps/it's $HOME `x` 100%\\n/f",
         ] {
             let exec = format_autostart_command(Path::new(path));

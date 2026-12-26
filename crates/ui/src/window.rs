@@ -140,7 +140,7 @@ impl UiWindow {
         let hinstance = HINSTANCE(hmodule.0);
 
         let class_id = NEXT_UI_CLASS_ID.fetch_add(1, Ordering::Relaxed);
-        let class_name_wide = encode_wide(&format!("FrameRustUiWindow_{class_id}"));
+        let class_name_wide = encode_wide(&format!("FRustlessKDEUiWindow_{class_id}"));
         let title_wide = encode_wide(title);
 
         let icon_big = OwnedIcon::from_png(APP_LOGO_PNG, 48);
@@ -387,7 +387,7 @@ pub fn wait_for_ui_messages(timeout_ms: u32) {
 }
 
 /// Sleeps efficiently until a Win32 UI/tray message arrives, `wake_event` is signaled (e.g.
-/// by a duplicate launch of `frame-rust.exe`), or `timeout_ms` elapses. Returns `true` when
+/// by a duplicate launch of `frustless-kde.exe`), or `timeout_ms` elapses. Returns `true` when
 /// `wake_event` was signaled.
 pub fn wait_for_ui_messages_or_event(
     timeout_ms: u32,

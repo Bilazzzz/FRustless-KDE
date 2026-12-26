@@ -1,4 +1,4 @@
-//! Persistent user configuration (`%APPDATA%\frame-rust\settings.json`) with atomic writes.
+//! Persistent user configuration (`%APPDATA%\frustless-kde\settings.json`) with atomic writes.
 //!
 //! Stores global engine preferences (FPS, audio volume/mute, pause policy, GPU preference,
 //! extra library folders) alongside per-monitor wallpaper assignments and per-wallpaper
@@ -350,7 +350,7 @@ fn yes() -> bool {
     true
 }
 
-/// Top-level persistent `frame-rust` configuration.
+/// Top-level persistent `frustless-kde` configuration.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct AppSettings {
@@ -440,7 +440,7 @@ pub struct AppSettings {
     /// (via `Windows.System.UserProfile.LockScreen`, restoring the original when disabled; default `false`).
     #[serde(default)]
     pub sync_windows_lockscreen: bool,
-    /// Automatically check GitHub Releases for newer `frame-rust` versions on startup (default `true`).
+    /// Automatically check GitHub Releases for newer `frustless-kde` versions on startup (default `true`).
     pub check_for_updates: bool,
     /// Whether the user has completed or skipped the first-run setup wizard.
     pub onboarding_completed: bool,
@@ -579,18 +579,18 @@ impl AppSettings {
             && !appdata.trim().is_empty()
         {
             return PathBuf::from(appdata)
-                .join("frame-rust")
+                .join("frustless-kde")
                 .join("settings.json");
         }
-        PathBuf::from("frame-rust-settings.json")
+        PathBuf::from("frustless-kde-settings.json")
     }
 
     #[cfg(target_os = "linux")]
     #[must_use]
     pub fn default_path() -> PathBuf {
         crate::linux_paths::config_home()
-            .map(|p| p.join("frame-rust/settings.json"))
-            .unwrap_or_else(|| PathBuf::from("frame-rust-settings.json"))
+            .map(|p| p.join("frustless-kde/settings.json"))
+            .unwrap_or_else(|| PathBuf::from("frustless-kde-settings.json"))
     }
 
     /// Loads settings from `path`, returning [`Self::default`] if the file does not exist yet.
@@ -1296,7 +1296,7 @@ mod tests {
     #[test]
     fn saving_never_leaves_a_moment_without_a_settings_file() {
         use std::sync::atomic::{AtomicBool, Ordering};
-        let dir = std::env::temp_dir().join(format!("frame_rust_save_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("frustless_kde_save_{}", std::process::id()));
         let path = dir.join("settings.json");
         let cfg = AppSettings::default();
         cfg.save(&path).expect("first save");
@@ -1320,7 +1320,7 @@ mod tests {
 
     #[test]
     fn round_trips_settings_atomically_and_clamps_invalid_values() {
-        let tmp = std::env::temp_dir().join("frame_rust_settings_roundtrip_test.json");
+        let tmp = std::env::temp_dir().join("frustless_kde_settings_roundtrip_test.json");
         let _ = fs::remove_file(&tmp);
 
         let mut cfg = AppSettings {

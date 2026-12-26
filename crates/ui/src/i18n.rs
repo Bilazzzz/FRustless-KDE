@@ -101,7 +101,7 @@ mod tests {
                 "fallback",
                 &[("title", "Aurora")]
             ),
-            "frame-rust — Aurora (En pausa)"
+            "FRustless-KDE — Aurora (En pausa)"
         );
         for key in zh_cn_catalog().keys() {
             assert!(tr("es", key).is_some(), "missing Spanish key: {key}");
@@ -138,19 +138,19 @@ mod tests {
             tr_fmt(
                 "zh-CN",
                 "tray.tooltip",
-                "frame-rust — {title}",
+                "FRustless-KDE — {title}",
                 &[("title", "Aurora")]
             ),
-            "frame-rust — Aurora"
+            "FRustless-KDE — Aurora"
         );
         assert_eq!(
             tr_fmt(
                 "tr",
                 "tray.tooltipPaused",
-                "frame-rust — {title} (Paused)",
+                "FRustless-KDE — {title} (Paused)",
                 &[("title", "Aurora")]
             ),
-            "frame-rust — Aurora (Duraklatıldı)"
+            "FRustless-KDE — Aurora (Duraklatıldı)"
         );
 
         let missing: Vec<&String> = zh_cn_catalog()

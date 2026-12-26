@@ -44,18 +44,18 @@ pub mod window;
 pub mod workshop;
 pub mod youtube;
 
-/// Returns the per-user diagnostics log directory (`%LOCALAPPDATA%\frame-rust\logs`).
+/// Returns the per-user diagnostics log directory (`%LOCALAPPDATA%\frustless-kde\logs`).
 #[cfg(not(target_os = "linux"))]
 #[must_use]
 pub fn logs_dir() -> std::path::PathBuf {
     let base = std::env::var_os("LOCALAPPDATA")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(std::env::temp_dir);
-    base.join("frame-rust").join("logs")
+    base.join("frustless-kde").join("logs")
 }
 
-/// Returns the per-user diagnostics log directory (`$XDG_STATE_HOME/frame-rust/logs`, default
-/// `~/.local/state/frame-rust/logs`).
+/// Returns the per-user diagnostics log directory (`$XDG_STATE_HOME/frustless-kde/logs`, default
+/// `~/.local/state/frustless-kde/logs`).
 #[cfg(target_os = "linux")]
 #[must_use]
 pub fn logs_dir() -> std::path::PathBuf {
@@ -70,7 +70,7 @@ pub fn logs_dir() -> std::path::PathBuf {
             eprintln!("warning: HOME is not set; writing logs under the temporary directory");
             std::env::temp_dir()
         });
-    base.join("frame-rust").join("logs")
+    base.join("frustless-kde").join("logs")
 }
 
 #[cfg(any(windows, target_os = "linux"))]

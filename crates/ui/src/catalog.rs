@@ -1,4 +1,4 @@
-//! Built-in 100% open-source (MIT) Free Live Wallpaper Catalog for `frame-rust`.
+//! Built-in 100% open-source (MIT) Free Live Wallpaper Catalog for `frustless-kde`.
 //!
 //! Enables every user — including users without a Steam Wallpaper Engine license — to browse,
 //! install with one click, customize via `project.json` properties, and apply GPU-efficient
@@ -30,19 +30,19 @@ pub struct CatalogItem {
     pub audio_reactive: bool,
     /// Inline SVG data URI preview card.
     pub preview_data_uri: String,
-    /// True if already installed into `%LOCALAPPDATA%\frame-rust\catalog\<id>`.
+    /// True if already installed into `%LOCALAPPDATA%\frustless-kde\catalog\<id>`.
     pub installed: bool,
 }
 
 /// Returns the local directory where 1-click Free Catalog wallpapers are installed
-/// (`%LOCALAPPDATA%\frame-rust\catalog`).
+/// (`%LOCALAPPDATA%\frustless-kde\catalog`).
 #[must_use]
 #[cfg(windows)]
 pub fn catalog_install_root() -> PathBuf {
     let base = std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir);
-    base.join("frame-rust").join("catalog")
+    base.join("frustless-kde").join("catalog")
 }
 
 /// Returns the local directory where 1-click Free Catalog wallpapers are installed
@@ -52,7 +52,7 @@ pub fn catalog_install_root() -> PathBuf {
 #[must_use]
 pub fn catalog_install_root() -> PathBuf {
     let base = frame_scene::linux_paths::data_home().unwrap_or_else(std::env::temp_dir);
-    base.join("frame-rust").join("catalog")
+    base.join("frustless-kde").join("catalog")
 }
 
 /// Lists all built-in Free Open Catalog wallpapers, marking any already installed locally.
@@ -66,7 +66,7 @@ pub fn list_free_catalog(installed_ids: &BTreeSet<String>) -> Vec<CatalogItem> {
             CatalogItem {
                 id: spec.id.to_string(),
                 title: spec.title.to_string(),
-                author: "frame-rust Open Catalog (MIT)".to_string(),
+                author: "frustless-kde Open Catalog (MIT)".to_string(),
                 description: spec.description.to_string(),
                 wallpaper_type: "Web".to_string(),
                 tags: spec.tags.iter().map(|t| (*t).to_string()).collect(),
@@ -78,7 +78,7 @@ pub fn list_free_catalog(installed_ids: &BTreeSet<String>) -> Vec<CatalogItem> {
         .collect()
 }
 
-/// Installs a Free Open Catalog wallpaper by `id` into `%LOCALAPPDATA%\frame-rust\catalog\<id>`
+/// Installs a Free Open Catalog wallpaper by `id` into `%LOCALAPPDATA%\frustless-kde\catalog\<id>`
 /// and returns the installed folder path (containing `project.json`, `index.html`, `preview.svg`).
 pub fn install_catalog_wallpaper(id: &str) -> Result<(PathBuf, String), String> {
     install_catalog_wallpaper_into(&catalog_install_root(), id)

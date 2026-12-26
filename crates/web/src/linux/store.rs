@@ -35,7 +35,7 @@ pub(super) const PRELOAD_JS: &str = r#"
     request.send();
     if (request.status !== 200) return;
     data = new Map(Object.entries(JSON.parse(request.responseText)));
-  } catch (e) { console.error("frame-rust: localStorage is not shared", e); return; }
+  } catch (e) { console.error("frustless-kde: localStorage is not shared", e); return; }
   var used = 0;
   data.forEach(function(v, k) { used += k.length + v.length; });
   var queue = [];

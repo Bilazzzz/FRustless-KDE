@@ -239,7 +239,7 @@ impl GpuContext {
         }
 
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-            label: Some("frame-rust-device"),
+            label: Some("frustless-kde-device"),
             required_features,
             required_limits: wgpu::Limits {
                 // Effects passing a neighbourhood of UVs (outlines, oscilloscopes) need more
@@ -252,10 +252,13 @@ impl GpuContext {
                 ..wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits())
             },
             default_queue: wgpu::QueueDescriptor {
-                label: Some("frame-rust-queue"),
+                label: Some("frustless-kde-queue"),
             },
             memory_hints: wgpu::MemoryHints::Manual {
-                suballocated_device_memory_block_size: (4 * 1024 * 1024)..(8 * 1024 * 1024),
+                // Keep small allocations in 4 MiB slabs on Vulkan. Larger render targets
+                // get dedicated allocations instead of stranding space in an 8 MiB slab.
+                suballocated_device_memory_block_size: (4 * 1024 * 1024)
+                    ..(if cfg!(target_os = "linux") { 4 } else { 8 } * 1024 * 1024),
             },
             trace: wgpu::Trace::Off,
             experimental_features: wgpu::ExperimentalFeatures::disabled(),

@@ -146,7 +146,7 @@ fn capture_session(shared: &Shared) -> Result<(), String> {
         .monitor_of(&sink, signal)?
         .ok_or("the default output has no monitor source")?;
     let stream = conn.record(
-        c"frame-rust audio visualizer",
+        c"frustless-kde audio visualizer",
         &monitor,
         RecordSpec {
             rate: SAMPLE_RATE,

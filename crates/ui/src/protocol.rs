@@ -111,7 +111,7 @@ pub const AR_JSON: &str = include_str!("../assets/i18n/ar.json");
 /// Embedded Russian translation catalog (served only when `ru` is selected).
 pub const RU_JSON: &str = include_str!("../assets/i18n/ru.json");
 
-/// Embedded `frame-rust` application logo PNG (used in the UI header and taskbar).
+/// Embedded `frustless-kde` application logo PNG (used in the UI header and taskbar).
 pub const APP_LOGO_PNG: &[u8] = include_bytes!("../assets/logo.png");
 
 /// Embedded cropped bold copper-`F` icon PNG for the 16x16 Windows system tray notification area.
@@ -219,16 +219,16 @@ pub fn serve_ui_request(
     }
 }
 
-/// Directory storing on-disk static JPEG grid thumbnails (`%LOCALAPPDATA%\frame-rust\thumbs`).
+/// Directory storing on-disk static JPEG grid thumbnails (`%LOCALAPPDATA%\frustless-kde\thumbs`).
 #[cfg(windows)]
 fn thumbnail_cache_dir() -> PathBuf {
     let base = std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir);
-    base.join("frame-rust").join("thumbs")
+    base.join("frustless-kde").join("thumbs")
 }
 
-/// Directory storing on-disk static JPEG grid thumbnails (`%LOCALAPPDATA%\frame-rust\thumbs`).
+/// Directory storing on-disk static JPEG grid thumbnails (`%LOCALAPPDATA%\frustless-kde\thumbs`).
 ///
 /// Linux sibling: the XDG base directory.
 #[cfg(target_os = "linux")]
@@ -238,7 +238,7 @@ fn thumbnail_cache_dir() -> PathBuf {
     return test_env::cache_dir();
     #[cfg_attr(test, allow(unreachable_code))]
     let base = frame_scene::linux_paths::cache_home().unwrap_or_else(std::env::temp_dir);
-    base.join("frame-rust").join("thumbs")
+    base.join("frustless-kde").join("thumbs")
 }
 
 /// Computes a compact `<len>_<mtime_secs>` fingerprint for an on-disk preview image.

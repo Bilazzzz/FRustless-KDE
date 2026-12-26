@@ -1,9 +1,9 @@
-# frame-rust test helper extension (test only, never shipped)
+# frustless-kde test helper extension (test only, never shipped)
 
 A GNOME Shell extension that only `headless-gnome.sh` loads into its **isolated headless shell**.
 It exists so tests can drive and inspect the shell from outside:
 
-| D-Bus method (`local.FrameRustTestHelper` on `/local/FrameRustTestHelper`) | Purpose |
+| D-Bus method (`local.FRustlessKDETestHelper` on `/local/FRustlessKDETestHelper`) | Purpose |
 |---|---|
 | `Screenshot(s path)` | `Shell.Screenshot` of the whole stage to a PNG |
 | `TabList() -> s` | JSON: every window (title, type, `skip_taskbar`, rect), the Alt-Tab list and the running-app count |

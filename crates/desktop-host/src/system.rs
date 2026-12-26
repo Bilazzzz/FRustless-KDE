@@ -1,4 +1,4 @@
-//! Checks of the Windows libraries frame-rust depends on.
+//! Checks of the Windows libraries frustless-kde depends on.
 
 use windows::Win32::System::Diagnostics::Debug::{
     GetErrorMode, SEM_FAILCRITICALERRORS, SetErrorMode, THREAD_ERROR_MODE,
@@ -51,7 +51,7 @@ mod tests {
         assert!(!system_library_lacks("kernel32.dll", s!("CreateFileW")));
         assert!(system_library_lacks("kernel32.dll", VULKAN_1_1_SYMBOL));
         assert!(system_library_lacks(
-            "frame-rust-no-such.dll",
+            "frustless-kde-no-such.dll",
             s!("CreateFileW")
         ));
     }

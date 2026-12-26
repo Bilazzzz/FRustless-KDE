@@ -324,7 +324,7 @@ fn a_player_whose_object_appears_after_its_name_is_read_again() {
 #[test]
 fn missing_bus_reports_nothing_and_stops_promptly() {
     let mut monitor = SmtcMediaMonitor::start_on(
-        Some("unix:path=/nonexistent/frame-rust-bus".into()),
+        Some("unix:path=/nonexistent/frustless-kde-bus".into()),
         Options::default(),
     );
     std::thread::sleep(Duration::from_millis(100));

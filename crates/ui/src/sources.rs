@@ -10,7 +10,7 @@
 //!    `data-video-src` of a card is a short preview, the full file is handed out only on the site's own
 //!    pages, and `robots.txt` disallows its search (`do=search`).
 //!
-//! Downloads are stored cleanly under `%LOCALAPPDATA%\frame-rust\downloads\<source>-<id>\` with a
+//! Downloads are stored cleanly under `%LOCALAPPDATA%\frustless-kde\downloads\<source>-<id>\` with a
 //! valid `project.json` + `preview.jpg` so they behave identically to installed wallpapers.
 //! Scraped sources are for personal use only: respect each site's terms and do not redistribute.
 
@@ -40,9 +40,9 @@ use windows::Win32::Networking::WinHttp::{
 use windows::core::PCWSTR;
 
 const USER_AGENT: &str = concat!(
-    "frame-rust/",
+    "frustless-kde/",
     env!("CARGO_PKG_VERSION"),
-    " (https://github.com/aliumutidiz/frame-rust)"
+    " (https://github.com/Bilazzzz/FRustless-KDE)"
 );
 const MAX_JSON_BYTES: usize = 8 * 1024 * 1024;
 const MAX_WALLPAPER_DOWNLOAD_BYTES: usize = 150 * 1024 * 1024;
@@ -157,7 +157,7 @@ pub fn external_downloads_dir() -> PathBuf {
     let base = std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir);
-    base.join("frame-rust").join("downloads")
+    base.join("frustless-kde").join("downloads")
 }
 
 /// Base directory storing wallpapers downloaded from free keyless external sources.
@@ -167,7 +167,7 @@ pub fn external_downloads_dir() -> PathBuf {
 #[must_use]
 pub fn external_downloads_dir() -> PathBuf {
     let base = frame_scene::linux_paths::data_home().unwrap_or_else(std::env::temp_dir);
-    base.join("frame-rust").join("downloads")
+    base.join("frustless-kde").join("downloads")
 }
 
 /// Fetches one page from the requested external free wallpaper provider.
@@ -203,7 +203,7 @@ pub fn fetch_external_source_page(
     result
 }
 
-/// Downloads an external free wallpaper into `%LOCALAPPDATA%\frame-rust\downloads\<slug>\`,
+/// Downloads an external free wallpaper into `%LOCALAPPDATA%\frustless-kde\downloads\<slug>\`,
 /// generating a valid `project.json` + local `preview.jpg`, and returns the installed folder path.
 pub fn download_external_wallpaper(item: &ExternalWallpaperItem) -> Result<PathBuf, String> {
     download_external_wallpaper_with_progress(item, |_| {})

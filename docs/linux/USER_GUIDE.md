@@ -1,6 +1,6 @@
-# frame-rust on Linux: user guide
+# frustless-kde on Linux: user guide
 
-frame-rust shows live wallpapers (videos, pictures, web pages, scenes and Live2D models) behind
+frustless-kde shows live wallpapers (videos, pictures, web pages, scenes and Live2D models) behind
 your windows and desktop icons. Linux support is experimental.
 
 If something does not work, see [Troubleshooting](TROUBLESHOOTING.md). To make your own
@@ -18,7 +18,7 @@ wallpapers, see [Making wallpapers](MAKE_WALLPAPERS.md).
 | Ubuntu 26.10, GNOME 51 | Passed tests in a virtual machine without a real graphics card. |
 | GNOME 46 | The lowest supported version. It has [extra limits](GNOME.md#known-limits). The package on the releases page installs on Ubuntu 24.04; one you build on 26.04 does not. |
 | GNOME 47, 48, 49 | Accepted by the extension, not tested. |
-| KDE Plasma 6, Wayland | Experimental [Frame wallpaper plugin](#kde-plasma-6). |
+| KDE Plasma 6, Wayland | Experimental [FRustless-KDE wallpaper plugin](#kde-plasma-6). |
 | Arch Linux, Hyprland | Experimental native layer-shell support. |
 
 Setups with several displays were tested with virtual displays only, not with real monitors.
@@ -27,22 +27,22 @@ Setups with several displays were tested with virtual displays only, not with re
 
 ### Arch Linux
 
-Download `frame-rust-git-*-x86_64.pkg.tar.zst` and `SHA256SUMS-arch.txt` from the same
-[GitHub release](https://github.com/aliumutidiz/frame-rust/releases) into an empty folder.
+Download `frustless-kde-git-*-x86_64.pkg.tar.zst` and `SHA256SUMS-arch.txt` from the same
+[GitHub release](https://github.com/Bilazzzz/FRustless-KDE/releases) into an empty folder.
 On an up-to-date Arch system, open a terminal in that folder and run the following.
 
 ```sh
-sha256sum -c SHA256SUMS-arch.txt && sudo pacman -U ./frame-rust-git-*-x86_64.pkg.tar.zst
+sha256sum -c SHA256SUMS-arch.txt && sudo pacman -U ./frustless-kde-git-*-x86_64.pkg.tar.zst
 ```
 
 If no Arch package is attached to the release, use the [Arch package recipe](../../linux/packaging/arch/README.md)
 to build it locally. The package installs the manager and wallpaper worker with their runtime
-dependencies. Launch **frame-rust** from the app menu or run `frame-rust` in a terminal.
+dependencies. Launch **frustless-kde** from the app menu or run `frustless-kde` in a terminal.
 GNOME users follow the extension setup below.
 
 ### Debian and Ubuntu
 
-Download the `frame-rust_<version>_amd64.deb` file from the project's [releases page](https://github.com/aliumutidiz/frame-rust/releases),
+Download the `frustless-kde_<version>_amd64.deb` file from the project's [releases page](https://github.com/Bilazzzz/FRustless-KDE/releases),
 or [build it yourself](../linux.md#packaging).
 
 1. Put the `.deb` file in your **Downloads** folder.
@@ -52,7 +52,7 @@ or [build it yourself](../linux.md#packaging).
 
    ```sh
    cd ~/Downloads
-   sudo apt install ./frame-rust_*_amd64.deb
+   sudo apt install ./frustless-kde_*_amd64.deb
    ```
 
 4. **Log out and log back in.** This is needed once, after the first install. GNOME only finds a
@@ -63,9 +63,9 @@ or [build it yourself](../linux.md#packaging).
 Hyprland uses layer-shell and skips extension setup. GNOME needs a small extension, installed
 with the package, to keep the wallpaper behind your windows. It is switched off until you turn it on.
 
-1. Press **Super**, type `frame-rust` and open it.
+1. Press **Super**, type `frustless-kde` and open it.
 2. On GNOME, after the first install the extension is installed but still off. The app shows the notice
-   **The frame-rust GNOME extension is turned off.** Press **Enable** in that notice. Wallpapers
+   **The frustless-kde GNOME extension is turned off.** Press **Enable** in that notice. Wallpapers
    do not show until you do.
 3. The **Initial Setup** window opens. It has three steps:
    - **Quality**: a preset from Low to Ultra. High (30 frames per second) is the default.
@@ -78,41 +78,19 @@ You can run it again with **Settings**, then **Run Setup Wizard**.
 You can also turn the extension on from the Terminal:
 
 ```sh
-gnome-extensions enable frame-rust@zamiul-rashid.github.io
+gnome-extensions enable frustless-kde@bilazzzz.github.io
 ```
 
 ## KDE Plasma 6
 
-Plasma draws desktop icons and widgets in the same window as the wallpaper. Frame uses a
-Plasma wallpaper plugin so that icons stay visible and Plasma handles desktop clicks.
+Use [the source installer](../../README.md#install) for this fork. The wallpaper type
+is **FRustless-KDE**, not Frame. The Qt input module is compiled for the system Qt;
+do not install the bare QML directory with kpackagetool6. Keep the original desktop
+plugin installed if you need to switch back. Do not run both managers on login.
 
-1. Install the Qt 6 Wayland Compositor QML module including XdgShell. On Debian-based systems
-   the package is `qml6-module-qtwayland-compositor`. On Arch install `qt6-wayland`.
-   ```sh
-   # Debian and Ubuntu
-   sudo apt install qml6-module-qtwayland-compositor
-   # Arch
-   sudo pacman -S qt6-wayland
-   ```
-2. The Debian and Arch packages include the Frame plugin. For a source build, run this in the
-   repository root:
-   ```sh
-   kpackagetool6 --type Plasma/Wallpaper --install linux/plasma/io.github.frame_rust.wallpaper
-   ```
-
-3. Right-click each desktop you want to use, open **Desktop and Wallpaper** settings, select
-   **Frame** as the wallpaper type and apply. Then start a wallpaper in Frame.
-4. To switch back, choose your previous wallpaper type in Plasma. Restart the wallpaper
-   worker if you restart Plasma or reselect Frame.
-
-The plugin uses a private Wayland display. If it is unavailable, the worker stops before
-creating any windows. Interactive wallpaper input is disabled.
-
-When Plasma only accepts shared-memory buffers, video wallpapers can render on a GPU
-with Mesa surfaceless EGL and OpenGL 4.5. Frame copies the finished frames into shared
-memory for Plasma. If GPU setup fails, Frame logs a warning and uses the regular Wayland
-EGL path, which can increase CPU usage. Vulkan scene wallpapers may still require
-Mesa's software Vulkan driver (lavapipe).
+Check `frustless-kde-tools probe-desktop` for the physical monitor resolution and
+`Backend: Plasma`. Qt Wayland Compositor must expose DMA-BUF in the private socket
+for direct GPU buffers; shared-memory fallback is not evidence of acceleration.
 
 ## The window
 
@@ -190,7 +168,7 @@ already there stays.
 **Download & Apply** saves the wallpaper to your library and shows it. On **Wallsflow**, press
 **Open on Wallsflow**, download the file in your browser, then add it with **Import**.
 
-frame-rust looks for Steam in the usual normal and Flatpak folders. If Wallpaper Engine is not
+frustless-kde looks for Steam in the usual normal and Flatpak folders. If Wallpaper Engine is not
 found, set **Settings**, **Library & System**, **Wallpaper Engine assets folder**.
 
 ### YouTube
@@ -266,7 +244,7 @@ with a visualizer. Press **Apply to Desktop** to use it on the default display.
 - **Default display** is where a wallpaper goes when you do not choose, for example one you
   download and apply at once. **All Displays** and **Clone** always cover every display.
 - **Arrange displays…** opens the GNOME display settings. Move, rotate or scale your displays
-  there; frame-rust follows.
+  there; frustless-kde follows.
 - **Refresh** reads the display list again.
 
 Stretching one wallpaper across several displays is not supported on Linux.
@@ -288,15 +266,15 @@ If the display you chose as default is not connected, the wallpaper covers the d
 - If two displays show the same wallpaper, only one plays its sound.
 - Web wallpapers can be muted, but their volume slider has no effect.
 
-## Interactive web wallpapers on layer-shell desktops
+## Interactive web wallpapers on Plasma and layer-shell desktops
 
 Open **Settings**, **Playback & Rules** and enable **Interactive web wallpapers**, then
 **Save & Apply**. This lets web wallpapers receive mouse clicks and drags on exposed areas of
-a layer-shell desktop such as Hyprland. Windows above the wallpaper still receive their own
+a layer-shell desktop such as Hyprland. Plasma forwards primary clicks even on desktop items, so enable this only for trusted content. Windows above the wallpaper still receive their own
 input. The setting is off by default, and GNOME keeps its existing behavior.
 
-For a single run, use `frame-tools run-web <path> --interactive` (or
-`frame-tools run-wallpaper <path> --interactive`). Use `--no-interactive` to override the
+For a single run, use `frustless-kde-tools run-web <path> --interactive` (or
+`frustless-kde-tools run-wallpaper <path> --interactive`). Use `--no-interactive` to override the
 saved setting for a single run.
 
 ## When the wallpaper pauses
@@ -351,25 +329,25 @@ Inside the app window: **/** searches, **Space** pauses, **Esc** closes menus.
 
 ## Tray icon
 
-The icon sits at the top right of the screen. Its menu has **Open frame-rust**, **Pause**,
+The icon sits at the top right of the screen. Its menu has **Open frustless-kde**, **Pause**,
 **Mute**, **Next Wallpaper**, **Reload** and **Exit**. Ubuntu shows it through its AppIndicator
 extension, which is on by default.
 
 Closing the window keeps the wallpaper running (**Minimize to system tray on close**). Without a
-tray icon, open frame-rust again to get the window back. To quit: **Settings**, **Library &
-System**, **Quit frame-rust**.
+tray icon, open frustless-kde again to get the window back. To quit: **Settings**, **Library &
+System**, **Quit frustless-kde**.
 
 ## Start at login
 
-Turn on **Settings**, **Library & System**, **Start at login**. frame-rust then starts hidden in
+Turn on **Settings**, **Library & System**, **Start at login**. frustless-kde then starts hidden in
 the tray and shows your saved wallpaper.
 
 ## Update
 
-frame-rust does not update itself on Linux. When a newer release is found, the app can open the
+frustless-kde does not update itself on Linux. When a newer release is found, the app can open the
 releases page. To install a newer package:
 
-1. Quit frame-rust (tray icon, **Exit**).
+1. Quit frustless-kde (tray icon, **Exit**).
 2. Download the newer package and follow the commands for your distribution in [Install](#install).
 3. On GNOME, log out and back in so GNOME loads the new extension.
 
@@ -377,19 +355,19 @@ You can turn the check off with **Check for updates automatically**.
 
 ## Uninstall
 
-1. Turn off **Start at login**, then quit frame-rust.
+1. Turn off **Start at login**, then quit frustless-kde.
 2. Remove the package with the command for your distribution.
 
    Arch Linux
 
    ```sh
-   sudo pacman -R frame-rust-git
+   sudo pacman -R frustless-kde-git
    ```
 
    Debian and Ubuntu
 
    ```sh
-   sudo apt remove frame-rust
+   sudo apt remove frustless-kde
    ```
 
 3. On GNOME, log out and back in.
@@ -399,10 +377,10 @@ Your own files are not removed. These folders stay behind (the leading `.` hides
 
 | Folder | Holds |
 |---|---|
-| `~/.config/frame-rust` | Settings |
-| `~/.local/share/frame-rust` | Downloaded wallpapers, unpacked archives, web wallpaper data |
-| `~/.cache/frame-rust` | Thumbnails and other temporary data |
-| `~/.local/state/frame-rust` | Log files |
+| `~/.config/frustless-kde` | Settings |
+| `~/.local/share/frustless-kde` | Downloaded wallpapers, unpacked archives, web wallpaper data |
+| `~/.cache/frustless-kde` | Thumbnails and other temporary data |
+| `~/.local/state/frustless-kde` | Log files |
 
-Delete them if you want no trace. Deleting `~/.local/share/frame-rust` also deletes the
+Delete them if you want no trace. Deleting `~/.local/share/frustless-kde` also deletes the
 wallpapers you downloaded in the app.

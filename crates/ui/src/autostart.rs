@@ -17,7 +17,7 @@ use windows::core::PCWSTR;
 const RUN_SUBKEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const STARTUP_APPROVED_SUBKEY: &str =
     r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
-const VALUE_NAME: &str = "frame-rust";
+const VALUE_NAME: &str = "FRustless-KDE";
 
 /// RAII wrapper around an opened Win32 `HKEY`.
 struct OwnedRegKey(HKEY);
@@ -101,7 +101,7 @@ fn read_registry_run_command() -> Option<String> {
 }
 
 /// Extracts the executable path from a Windows `Run` command line such as
-/// `"C:\Users\Alice\AppData\Local\frame-rust\frame-rust.exe" --minimized`.
+/// `"C:\Users\Alice\AppData\Local\frustless-kde\FRustless-KDE.exe" --minimized`.
 fn extract_exe_path_from_run_command(cmd: &str) -> Option<PathBuf> {
     let trimmed = cmd.trim();
     if let Some(rest) = trimmed.strip_prefix('"') {
@@ -219,7 +219,7 @@ fn set_registry_run_enabled(enabled: bool, exe_path: Option<&Path>) -> Result<()
     Ok(())
 }
 
-/// Returns `true` if `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\frame-rust` is present,
+/// Returns `true` if `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\frustless-kde` is present,
 /// points to an existing executable, and is not disabled in Windows Task Manager Startup apps.
 #[must_use]
 pub fn is_autostart_enabled() -> bool {
@@ -246,11 +246,11 @@ pub fn reconcile_autostart_on_launch() -> bool {
     existing_ok
 }
 
-/// Enables or disables automatic startup for the current `frame-rust` executable via `HKCU\...\Run`.
+/// Enables or disables automatic startup for the current `frustless-kde` executable via `HKCU\...\Run`.
 pub fn set_autostart_enabled(enabled: bool) -> Result<(), String> {
     if enabled {
         let exe = std::env::current_exe()
-            .map_err(|e| format!("Failed to locate frame-rust executable path: {e}"))?;
+            .map_err(|e| format!("Failed to locate FRustless-KDE executable path: {e}"))?;
         set_registry_run_enabled(true, Some(&exe))
     } else {
         set_registry_run_enabled(false, None)
@@ -263,17 +263,18 @@ mod tests {
 
     #[test]
     fn formats_quoted_minimized_autostart_command() {
-        let cmd = format_autostart_command(Path::new(r"C:\Program Files\frame-rust\frame-ui.exe"));
+        let cmd =
+            format_autostart_command(Path::new(r"C:\Program Files\frustless-kde\frame-ui.exe"));
         assert_eq!(
             cmd,
-            r#""C:\Program Files\frame-rust\frame-ui.exe" --minimized"#
+            r#""C:\Program Files\frustless-kde\frame-ui.exe" --minimized"#
         );
         let verbatim = format_autostart_command(Path::new(
-            r"\\?\C:\Users\Test\AppData\Local\Programs\frame-rust\frame-rust.exe",
+            r"\\?\C:\Users\Test\AppData\Local\Programs\frustless-kde\FRustless-KDE.exe",
         ));
         assert_eq!(
             verbatim,
-            r#""C:\Users\Test\AppData\Local\Programs\frame-rust\frame-rust.exe" --minimized"#
+            r#""C:\Users\Test\AppData\Local\Programs\frustless-kde\FRustless-KDE.exe" --minimized"#
         );
     }
 
@@ -286,10 +287,10 @@ mod tests {
     fn parses_quoted_run_command_and_startup_approved_flags() {
         assert_eq!(
             extract_exe_path_from_run_command(
-                r#""C:\Users\Alice\AppData\Local\frame-rust\frame-rust.exe" --minimized"#
+                r#""C:\Users\Alice\AppData\Local\frustless-kde\FRustless-KDE.exe" --minimized"#
             ),
             Some(PathBuf::from(
-                r"C:\Users\Alice\AppData\Local\frame-rust\frame-rust.exe"
+                r"C:\Users\Alice\AppData\Local\frustless-kde\FRustless-KDE.exe"
             ))
         );
         assert!(!is_startup_approved_bytes_disabled(&[2, 0, 0, 0]));

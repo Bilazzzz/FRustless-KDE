@@ -1,7 +1,7 @@
 //! Named one-shot events between the UI and its wallpaper workers, over Unix datagram sockets.
 //!
 //! Linux counterpart of the Win32 `CreateEventW` / `SetEvent` pair behind `--ready-event`: the
-//! owner binds `$XDG_RUNTIME_DIR/frame-rust/events/<name>.sock` and [`signal_named_event`] sends
+//! owner binds `$XDG_RUNTIME_DIR/frustless-kde/events/<name>.sock` and [`signal_named_event`] sends
 //! one datagram to it.
 
 use std::cell::Cell;
@@ -83,11 +83,11 @@ fn events_dir() -> io::Result<PathBuf> {
     std::env::var_os("XDG_RUNTIME_DIR")
         .map(PathBuf::from)
         .filter(|dir| dir.is_absolute())
-        .map(|dir| dir.join("frame-rust/events"))
+        .map(|dir| dir.join("frustless-kde/events"))
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "XDG_RUNTIME_DIR is not set"))
 }
 
-/// Maps a Win32-style name (`Local\\frame-rust-ready-1-2`) to one file name inside `dir`.
+/// Maps a Win32-style name (`Local\\frustless-kde-ready-1-2`) to one file name inside `dir`.
 fn socket_path(dir: &Path, name: &str) -> io::Result<PathBuf> {
     if name.is_empty() {
         return Err(io::Error::new(

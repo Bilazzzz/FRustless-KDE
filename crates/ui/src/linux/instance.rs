@@ -1,5 +1,5 @@
 //! Single-instance enforcement: a held `flock` on a lock file plus a Unix datagram socket in
-//! `$XDG_RUNTIME_DIR/frame-rust`. A second launch sends its `XDG_ACTIVATION_TOKEN` (possibly
+//! `$XDG_RUNTIME_DIR/frustless-kde`. A second launch sends its `XDG_ACTIVATION_TOKEN` (possibly
 //! empty) to the socket and exits, and the first instance restores its window. The wakeup flag
 //! is cleared each time it is consumed, so every later launch is noticed again.
 
@@ -40,7 +40,7 @@ pub struct SingleInstanceGuard {
 }
 
 impl SingleInstanceGuard {
-    /// Attempts to claim the `frame-rust` UI instance lock.
+    /// Attempts to claim the `frustless-kde` UI instance lock.
     ///
     /// Returns `Ok(Some(guard))` for the first instance and `Ok(None)` after signaling an
     /// already running one.
@@ -49,7 +49,7 @@ impl SingleInstanceGuard {
             .map(PathBuf::from)
             .filter(|dir| dir.is_absolute())
             .ok_or_else(|| "XDG_RUNTIME_DIR is not set".to_string())?
-            .join("frame-rust");
+            .join("frustless-kde");
         let token = ["XDG_ACTIVATION_TOKEN", "DESKTOP_STARTUP_ID"]
             .iter()
             .find_map(|name| std::env::var(name).ok())
@@ -142,7 +142,7 @@ fn signal_primary(socket_path: &Path, token: &[u8]) {
             Err(_) => std::thread::sleep(Duration::from_millis(50)),
         }
     }
-    tracing::warn!("the running frame-rust instance did not accept the activation request");
+    tracing::warn!("the running frustless-kde instance did not accept the activation request");
 }
 
 #[cfg(test)]

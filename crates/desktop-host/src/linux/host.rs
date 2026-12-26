@@ -231,10 +231,9 @@ impl DesktopHost {
         self.last_cursor.as_ref()
     }
 
-    /// Enables pointer input on exposed layer-shell wallpaper surfaces.
+    /// Enables pointer input on Plasma and exposed layer-shell wallpaper surfaces.
     pub fn enable_raw_mouse_input_now(&self) -> Result<()> {
-        if self.backend.kind() == BackendKind::WlrLayerShell && !self.pointer_enabled.replace(true)
-        {
+        if self.backend.kind() != BackendKind::GnomeShell && !self.pointer_enabled.replace(true) {
             for window in &self.windows {
                 window.enable_pointer_input();
             }
@@ -676,7 +675,7 @@ impl DesktopHost {
 
     /// Projects the backend's latest cursor report; returns the snapshot only when it changed.
     fn refresh_cursor(&mut self) -> Option<CursorSnapshot> {
-        if self.backend.kind() == BackendKind::WlrLayerShell {
+        if self.backend.kind() != BackendKind::GnomeShell {
             let snapshot = self.focused_pointer_cursor().or_else(|| {
                 self.cursor_watch
                     .as_ref()
@@ -1152,7 +1151,10 @@ mod tests {
             ..DesktopHostConfig::default()
         })
         .expect("host");
-        assert_eq!(host.embed_target().mode, EmbeddingMode::WlrLayerShell);
+        assert!(matches!(
+            host.embed_target().mode,
+            EmbeddingMode::WlrLayerShell | EmbeddingMode::Plasma
+        ));
         let window = &host.windows()[0];
         let (width, height) = window.physical_size();
         let mut pool = SlotPool::new(

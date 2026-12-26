@@ -11,6 +11,6 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 for image in ubuntu:24.04 ubuntu:26.04; do
     echo "== $image"
     "${CONTAINER_ENGINE:-docker}" run --rm \
-        -v "$deb:/tmp/frame-rust.deb:ro" -v "$here/test-deb.sh:/tmp/test-deb.sh:ro" \
-        "docker.io/library/$image" bash /tmp/test-deb.sh /tmp/frame-rust.deb
+        -v "$deb:/tmp/frustless-kde.deb:ro" -v "$here/test-deb.sh:/tmp/test-deb.sh:ro" \
+        "docker.io/library/$image" bash /tmp/test-deb.sh /tmp/frustless-kde.deb
 done

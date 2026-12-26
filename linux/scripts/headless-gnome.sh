@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Isolated headless GNOME Shell for frame-rust tests.
+# Isolated headless GNOME Shell for frustless-kde tests.
 #
 # Starts a private `gnome-shell --headless` on its own session bus, runtime dir and Wayland display so
 # the real extension (and, optionally, a test-only helper extension) can be exercised without
@@ -8,7 +8,7 @@
 #
 #   headless-gnome.sh start NAME [--monitor WxH]... [--no-extension] [--no-helper]
 #                     [--enable UUID]... [--enable-first UUID]...   # also enable installed
-#                                          # extensions, after (or before) frame-rust's
+#                                          # extensions, after (or before) frustless-kde's
 #   headless-gnome.sh env    NAME        # print VAR=value lines for the isolated session
 #   headless-gnome.sh run    NAME -- CMD...   # run CMD with the isolated bus, display and runtime dir
 #   headless-gnome.sh helper NAME METHOD [ARG...]   # call a test-helper method (gdbus syntax for ARGs)
@@ -50,9 +50,9 @@ if [[ "$ROOT" != /* ]]; then
 fi
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 LINUX_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
-EXT_UUID="frame-rust@zamiul-rashid.github.io"
+EXT_UUID="frustless-kde@bilazzzz.github.io"
 EXT_SRC="$LINUX_DIR/gnome-shell-extension/$EXT_UUID"
-HELPER_UUID="frame-rust-test-helper@local"
+HELPER_UUID="frustless-kde-test-helper@local"
 HELPER_SRC="$SCRIPT_DIR/test-helper-extension/$HELPER_UUID"
 
 die() { echo "headless-gnome: $*" >&2; exit 1; }
@@ -201,7 +201,7 @@ cmd_start() {
     for i in $(seq 1 60); do
         if bus_address >/dev/null 2>&1 && grep -q true < <(in_session gdbus call --session \
             --dest org.freedesktop.DBus --object-path /org/freedesktop/DBus \
-            --method org.freedesktop.DBus.NameHasOwner local.FrameRustTestHelper 2>/dev/null); then
+            --method org.freedesktop.DBus.NameHasOwner local.FRustlessKDETestHelper 2>/dev/null); then
             break
         fi
         if ((!with_helper)) && bus_address >/dev/null 2>&1 && ((i > 12)); then break; fi
@@ -209,8 +209,8 @@ cmd_start() {
     done
     if ((with_helper)); then
         # The headless shell starts in the overview.
-        in_session gdbus call --session --dest local.FrameRustTestHelper \
-            --object-path /local/FrameRustTestHelper --method local.FrameRustTestHelper.HideOverview >/dev/null
+        in_session gdbus call --session --dest local.FRustlessKDETestHelper \
+            --object-path /local/FRustlessKDETestHelper --method local.FRustlessKDETestHelper.HideOverview >/dev/null
     fi
     echo "started $NAME (session pid $(cat "$PIDFILE"))"
     cmd_env "$NAME"
@@ -242,8 +242,8 @@ cmd_helper() {
     paths "$1"
     local method="${2:?helper METHOD}"
     shift 2
-    in_session gdbus call --session --dest local.FrameRustTestHelper \
-        --object-path /local/FrameRustTestHelper --method "local.FrameRustTestHelper.$method" "$@"
+    in_session gdbus call --session --dest local.FRustlessKDETestHelper \
+        --object-path /local/FRustlessKDETestHelper --method "local.FRustlessKDETestHelper.$method" "$@"
 }
 
 cmd_stop() {

@@ -15,7 +15,7 @@ This page is for people who build or change the code. To use the app, read:
 
 | Piece | Source | Job |
 | --- | --- | --- |
-| `frame-rust` (manager) | `crates/ui` | Window, tray icon, settings, library, downloads. Starts and stops workers. |
+| `frustless-kde` (manager) | `crates/ui` | Window, tray icon, settings, library, downloads. Starts and stops workers. |
 | `frame-tools run-wallpaper` (worker) | `crates/tools` | One process per wallpaper assignment. Draws the wallpaper. |
 | Desktop host | `crates/desktop-host` | Wallpaper windows, monitors and auto-pause on Wayland |
 | GNOME Shell extension | `linux/gnome-shell-extension` | Keeps worker windows behind everything; reports windows, lock and cursor over D-Bus |
@@ -147,11 +147,11 @@ Do not distribute proprietary Wallpaper Engine assets or Workshop content.
 
 | Purpose | XDG base directory | Default path |
 | --- | --- | --- |
-| Settings | `XDG_CONFIG_HOME` | `$HOME/.config/frame-rust/settings.json` |
-| Catalog and downloads | `XDG_DATA_HOME` | `$HOME/.local/share/frame-rust/{catalog,downloads}` |
-| Caches | `XDG_CACHE_HOME` | `$HOME/.cache/frame-rust/{thumbs,shader-cache,ui-webview,animated-webp}` |
-| Logs | `XDG_STATE_HOME` | `$HOME/.local/state/frame-rust/logs` |
-| Start at login | `XDG_CONFIG_HOME` | `$HOME/.config/autostart/io.github.frame_rust.Manager.desktop` |
+| Settings | `XDG_CONFIG_HOME` | `$HOME/.config/frustless-kde/settings.json` |
+| Catalog and downloads | `XDG_DATA_HOME` | `$HOME/.local/share/frustless-kde/{catalog,downloads}` |
+| Caches | `XDG_CACHE_HOME` | `$HOME/.cache/frustless-kde/{thumbs,shader-cache,ui-webview,animated-webp}` |
+| Logs | `XDG_STATE_HOME` | `$HOME/.local/state/frustless-kde/logs` |
+| Start at login | `XDG_CONFIG_HOME` | `$HOME/.config/autostart/io.github.Bilazzzz.frustless_kde.Manager.desktop` |
 
 Linux uses the default when the corresponding XDG variable is unset, empty
 or relative.
@@ -202,7 +202,7 @@ signalling the event.
 Animated WebP is shown through the web view, because `libmpv` cannot decode it.
 It therefore needs WebKitGTK and uses more memory than other media, ignores
 `--speed` and `--fps`, and keeps a copy of the file under
-`$XDG_CACHE_HOME/frame-rust/animated-webp/` that is not removed automatically.
+`$XDG_CACHE_HOME/frustless-kde/animated-webp/` that is not removed automatically.
 
 `--span` shows one copy of the wallpaper per monitor and logs a warning; one
 picture stretched over all monitors is not implemented on Linux.
@@ -264,17 +264,17 @@ both programs for installation with `pacman`. The container builder packages
 the checked-out commit in a disposable Arch environment.
 
 ```sh
-linux/packaging/build-arch-in-container.sh  # dist/frame-rust-git-*.pkg.tar.zst
-linux/packaging/build-deb.sh                # dist/frame-rust_<version>_amd64.deb
+linux/packaging/build-arch-in-container.sh  # dist/frustless-kde-git-*.pkg.tar.zst
+linux/packaging/build-deb.sh                # dist/frustless-kde_<version>_amd64.deb
 linux/packaging/build-appimage.sh           # AppDir, plus an AppImage if appimagetool is installed
 ```
 
 `--profile dev` builds a quick unoptimized package for testing. The `.deb`
-installs both programs in `/usr/lib/frame-rust/` with links in `/usr/bin`, the
+installs both programs in `/usr/lib/frustless-kde/` with links in `/usr/bin`, the
 GNOME Shell extension, desktop entries, icons and AppStream metadata. It has no
 maintainer scripts: after installing, log out and back in. The extension is then
 installed but off; press **Enable** in the app's notice, or run
-`gnome-extensions enable frame-rust@zamiul-rashid.github.io`. Its library
+`gnome-extensions enable frustless-kde@bilazzzz.github.io`. Its library
 dependencies come from the machine that builds it (`dpkg-shlibdeps`), so build
 on the oldest release you want to support. In particular, packages built on
 Ubuntu 26.04 do not install on 24.04, because they require its newer `libc6`.
@@ -297,8 +297,8 @@ On every push and pull request to `main`, `.github/workflows/ci.yml` runs:
 | Linux .deb build + install test | builds the `.deb` on Ubuntu 24.04, then in clean 24.04 and 26.04 containers installs it without recommended packages, checks it and removes it |
 | Arch Linux package build + install test | builds the `.pkg.tar.zst` in an Arch container, then checks installation, wallpaper rendering and removal in a clean Arch container |
 
-The packaging jobs keep the Debian package as the `frame-rust-deb` workflow
-artifact and the Arch package as `frame-rust-arch` for seven days, so reviewers
+The packaging jobs keep the Debian package as the `frustless-kde-deb` workflow
+artifact and the Arch package as `frustless-kde-arch` for seven days, so reviewers
 can try a pull request without building it. To run the packaging checks locally
 with Podman, use the following commands with an empty `dist` directory. If it
 contains older packages, pass the exact new archive path to each test.
@@ -307,7 +307,7 @@ contains older packages, pass the exact new archive path to each test.
 linux/packaging/build-deb.sh
 CONTAINER_ENGINE=podman linux/packaging/test-deb-in-containers.sh dist/*.deb
 CONTAINER_ENGINE=podman linux/packaging/build-arch-in-container.sh
-CONTAINER_ENGINE=podman linux/packaging/test-arch-in-container.sh dist/frame-rust-git-*.pkg.tar.zst
+CONTAINER_ENGINE=podman linux/packaging/test-arch-in-container.sh dist/frustless-kde-git-*.pkg.tar.zst
 ```
 
 A locally built package depends on the libraries of the machine that built it, so the 24.04 check
@@ -351,7 +351,7 @@ target/debug/frame-tools run-video /path/to/video.mp4 --monitor eDP-1 --seconds 
 ```
 
 The scene example in the headless section also works as a minimal desktop smoke
-fixture. Stop any other wallpaper daemon if its background obscures frame-rust.
+fixture. Stop any other wallpaper daemon if its background obscures frustless-kde.
 Press Ctrl+C to stop the worker. No screen space is reserved. Wallpaper surfaces never request
 keyboard focus. Non-interactive wallpapers are click-through; scenes with interactive cursor
 handlers, Live2D hit areas and Music controls can receive primary-button input when exposed.

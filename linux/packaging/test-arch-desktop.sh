@@ -11,10 +11,10 @@ prefix=""
 if [[ -n "${1:-}" ]]; then
     prefix=$(realpath -e -- "$1")
 else
-    pacman -Q frame-rust-git >/dev/null
+    pacman -Q frustless-kde-git >/dev/null
 fi
-tools="$prefix/usr/bin/frame-tools"
-manager="$prefix/usr/bin/frame-rust"
+tools="$prefix/usr/bin/frustless-kde-tools"
+manager="$prefix/usr/bin/frustless-kde"
 [[ -x "$tools" && -x "$manager" ]] || { echo "Missing installed program" >&2; exit 1; }
 command -v ffmpeg >/dev/null || { echo "Install ffmpeg to generate test media." >&2; exit 2; }
 
@@ -30,7 +30,7 @@ cat > "$scratch/scene/scene.json" <<'JSON'
 {"general":{"orthogonalprojection":{"width":64,"height":64},"clearcolor":"0.1 0.2 0.3"},"objects":[]}
 JSON
 cat > "$scratch/index.html" <<'HTML'
-<!doctype html><meta charset="utf-8"><body style="background:#246;color:white"><h1>frame-rust web smoke test</h1></body>
+<!doctype html><meta charset="utf-8"><body style="background:#246;color:white"><h1>frustless-kde web smoke test</h1></body>
 HTML
 ffmpeg -nostdin -v error -f lavfi -i 'testsrc2=size=320x180:rate=30:duration=2' \
     -an -c:v libx264 -pix_fmt yuv420p "$scratch/video.mp4"
@@ -66,7 +66,7 @@ check_paint web "$tools" run-wallpaper "$scratch/index.html" --seconds 5 --no-pa
 check_paint manager "$manager" --seconds 8
 grep -Eq 'xdg_surface[^ ]*\.get_toplevel\(' "$scratch/manager.log" ||
     { echo "FAIL: manager did not create a desktop window" >&2; exit 1; }
-log="$XDG_STATE_HOME/frame-rust/logs/frame-rust.log"
+log="$XDG_STATE_HOME/frustless-kde/logs/frustless-kde.log"
 grep -Eq 'had_assignments=true.*resumed_ok=true' "$log" ||
     { echo "FAIL: manager did not resume saved wallpaper" >&2; tail -80 "$log" >&2; exit 1; }
 echo "ok: packaged manager and scene, video, picture, GIF and web workers"

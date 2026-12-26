@@ -168,7 +168,7 @@ pub fn cmd_run_web(args: &[String]) -> Result<(), String> {
     }
 
     println!(
-        "frame-rust Phase 3 web wallpaper running ({} monitor(s), root=`{}`, entry=`{}`, title={:?}, mode={:?}). Press Ctrl-C to stop.",
+        "FRustless-KDE Phase 3 web wallpaper running ({} monitor(s), root=`{}`, entry=`{}`, title={:?}, mode={:?}). Press Ctrl-C to stop.",
         views.len(),
         root_dir.display(),
         entry_file,
@@ -252,7 +252,7 @@ pub fn cmd_test_web_shim(args: &[String]) -> Result<(), String> {
     }
     let seconds = parse_u64_flag(args, "--seconds", 3);
     #[cfg(windows)]
-    let tmp = std::env::temp_dir().join("frame_rust_web_shim_smoke");
+    let tmp = std::env::temp_dir().join("frustless_kde_web_shim_smoke");
     #[cfg(windows)]
     let _ = fs::remove_dir_all(&tmp);
     #[cfg(windows)]
@@ -371,7 +371,7 @@ body { margin: 0; background: #101828; color: #e2e8f0; font-family: sans-serif; 
             let _ = view.push_media_playback(MediaPlaybackState::Playing);
             let _ = view.push_media_properties(&MediaPropertiesEvent {
                 title: "Smoke Track".to_string(),
-                artist: "frame-rust".to_string(),
+                artist: "frustless-kde".to_string(),
                 ..MediaPropertiesEvent::default()
             });
             let _ = view.forward_mouse_move(100, 120);
@@ -420,7 +420,7 @@ impl PrivateTempDir {
             .filter(|p| p.is_absolute())
             .unwrap_or_else(std::env::temp_dir);
         let path = base.join(format!(
-            "frame_rust_web_shim_{:016x}",
+            "frustless_kde_web_shim_{:016x}",
             u64::from_ne_bytes(random)
         ));
         fs::DirBuilder::new()

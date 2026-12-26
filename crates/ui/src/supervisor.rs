@@ -73,7 +73,7 @@ pub struct SupervisorStatus {
     pub music_active: bool,
     /// Live network & playback telemetry from the active stream worker (if streaming).
     pub stream_telemetry: Option<StreamTelemetry>,
-    /// Total stream bytes downloaded across the entire `frame-rust` app session.
+    /// Total stream bytes downloaded across the entire `frustless-kde` app session.
     pub session_network_bytes: u64,
     /// Whether playback is manually paused.
     pub paused: bool,
@@ -508,7 +508,7 @@ impl WallpaperSupervisor {
                 update_lockscreen,
             );
         }
-        self.restore_audio(settings);
+        self.restore_audio_on(settings, Some(connected));
         Ok(())
     }
 
@@ -691,12 +691,18 @@ impl WallpaperSupervisor {
                 update_lockscreen,
             );
         }
-        self.restore_audio(settings);
+        self.restore_audio_on(settings, Some(connected));
         Ok(())
     }
 
     /// Restarts one muted duplicate with sound if the worker that played its wallpaper is gone.
     pub fn restore_audio(&mut self, settings: &AppSettings) {
+        self.restore_audio_on(settings, None);
+    }
+
+    // Keep one monitor snapshot through the entire hand-off, including any muted
+    // copy that needs to take over audio. Probing KWin again can race a hotplug.
+    fn restore_audio_on(&mut self, settings: &AppSettings, snapshot: Option<&BTreeSet<String>>) {
         if self.paused {
             return;
         }
@@ -707,7 +713,7 @@ impl WallpaperSupervisor {
             return;
         };
         let (key, path, title) = (key.clone(), slot.wallpaper_path.clone(), slot.title.clone());
-        let connected = connected_monitors();
+        let connected = snapshot.cloned().unwrap_or_else(connected_monitors);
         let connected = if connected.is_empty() {
             self.workers.keys().cloned().collect()
         } else {
@@ -731,7 +737,7 @@ impl WallpaperSupervisor {
     fn new_ready_event(&mut self) -> (Option<String>, Option<OwnedNamedEvent>) {
         let seq = self.next_event_seq;
         self.next_event_seq = self.next_event_seq.wrapping_add(1);
-        let name = format!("Local\\frame-rust-ready-{}-{seq}", std::process::id());
+        let name = format!("Local\\frustless-kde-ready-{}-{seq}", std::process::id());
         let ev = OwnedNamedEvent::create(&name);
         (ev.as_ref().map(|_| name), ev)
     }
@@ -2040,7 +2046,7 @@ impl WorkerSlot {
 /// returns their folder. `None` when there is nothing to show.
 #[cfg(windows)]
 fn keep_pictures<'a>(slots: impl Iterator<Item = &'a WorkerSlot>) -> Option<PathBuf> {
-    let dir = std::env::temp_dir().join(format!("frame-rust-transition-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("frustless-kde-transition-{}", std::process::id()));
     let mut kept = false;
     for child in slots.filter_map(|slot| slot.child.as_ref()) {
         for picture in frame_desktop_host::transition::capture_wallpaper_windows(child.id()) {

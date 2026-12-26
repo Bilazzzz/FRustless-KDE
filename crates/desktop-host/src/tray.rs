@@ -1,6 +1,6 @@
 //! Native Windows system tray icon (`Shell_NotifyIconW`) with RAII cleanup,
 //! left-click and right-click activation, and a matte-dark custom owner-drawn
-//! Win32 popup menu (`Open frame-rust`, `Pause/Resume`, `Mute/Unmute`, `Reload`, `Exit`).
+//! Win32 popup menu (`Open frustless-kde`, `Pause/Resume`, `Mute/Unmute`, `Reload`, `Exit`).
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -252,7 +252,7 @@ impl SystemTrayIcon {
         let hinstance = HINSTANCE(hmodule.0);
 
         let class_id = NEXT_TRAY_CLASS_ID.fetch_add(1, Ordering::Relaxed);
-        let class_name_wide = encode_wide(&format!("FrameRustTrayMsgWin_{class_id}"));
+        let class_name_wide = encode_wide(&format!("FRustlessKDETrayMsgWin_{class_id}"));
 
         let wc = WNDCLASSW {
             lpfnWndProc: Some(tray_wnd_proc),
@@ -901,8 +901,8 @@ mod tests {
     fn tray_icon_registers_updates_polls_and_removes_cleanly() {
         // On interactive Windows desktops `Shell_NotifyIconW` succeeds; tolerate headless sessions
         // where explorer taskbar is absent while still exercising the full lifecycle when present.
-        if let Ok(mut tray) = SystemTrayIcon::new("frame-rust test") {
-            tray.update_status(true, false, "frame-rust paused");
+        if let Ok(mut tray) = SystemTrayIcon::new("FRustless-KDE test") {
+            tray.update_status(true, false, "FRustless-KDE paused");
             assert!(tray.poll_commands().is_empty());
         }
     }
@@ -910,7 +910,7 @@ mod tests {
     #[test]
     fn a_left_click_asks_for_the_window_once_even_when_doubled() {
         use windows::Win32::UI::WindowsAndMessaging::SendMessageW;
-        let Ok(mut tray) = SystemTrayIcon::new_with_ui("frame-rust click test") else {
+        let Ok(mut tray) = SystemTrayIcon::new_with_ui("FRustless-KDE click test") else {
             return;
         };
         for event in [WM_LBUTTONUP, WM_LBUTTONDBLCLK, WM_LBUTTONUP] {
@@ -948,7 +948,7 @@ mod tests {
     #[test]
     fn tray_labels_default_to_english_and_accept_localized_overrides() {
         let defaults = TrayLabels::default();
-        assert_eq!(defaults.open_ui, "Open frame-rust");
+        assert_eq!(defaults.open_ui, "Open FRustless-KDE");
         assert_eq!(defaults.pause, "Pause");
         assert_eq!(defaults.resume, "Resume");
         assert_eq!(defaults.mute, "Mute");
@@ -958,7 +958,7 @@ mod tests {
         assert_eq!(defaults.exit, "Exit");
 
         let localized = TrayLabels {
-            open_ui: "打开 frame-rust".to_string(),
+            open_ui: "打开 FRustless-KDE".to_string(),
             pause: "暂停".to_string(),
             resume: "继续".to_string(),
             mute: "静音".to_string(),
@@ -969,7 +969,7 @@ mod tests {
             exit: "退出".to_string(),
         };
         let items = build_menu_items(true, false, false, false, &localized);
-        assert_eq!(items[0].label, encode_wide("打开 frame-rust"));
+        assert_eq!(items[0].label, encode_wide("打开 FRustless-KDE"));
         assert_eq!(items[2].label, encode_wide("暂停"));
         assert_eq!(items[3].label, encode_wide("静音"));
         assert_eq!(items[4].label, encode_wide("下一张壁纸"));

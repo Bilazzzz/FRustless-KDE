@@ -28,7 +28,7 @@ pub(crate) fn music_layer(flags: &[String]) -> Option<SoundLayerSpec> {
                 bytes.len() / 1024
             );
             Some(SoundLayerSpec {
-                name: "frame-rust:own-music".to_string(),
+                name: "frustless-kde:own-music".to_string(),
                 tracks: vec![bytes],
                 volume,
                 mode: SoundPlaybackMode::Loop,
@@ -74,7 +74,7 @@ mod tests {
     #[test]
     fn the_added_music_is_one_looping_layer_at_the_given_volume() {
         let path =
-            std::env::temp_dir().join(format!("frame-rust-music-{}.wav", std::process::id()));
+            std::env::temp_dir().join(format!("frustless-kde-music-{}.wav", std::process::id()));
         std::fs::write(&path, b"not decoded here").unwrap();
         let file = path.to_str().unwrap();
         let layer = music_layer(&flags(&["--music", file, "--music-volume", "40"])).unwrap();

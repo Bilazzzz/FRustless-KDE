@@ -2,7 +2,7 @@
 //! waits for the manager to close, runs Windows Installer and starts the program again.
 //!
 //! It is a copy because the installer replaces the installed program, and it has a file name of
-//! its own because the installer closes every running `frame-rust.exe`.
+//! its own because the installer closes every running `frustless-kde.exe`.
 
 use std::ffi::OsString;
 use std::io::Write;
@@ -20,7 +20,7 @@ const APPLY_UPDATE_FLAG: &str = "--apply-update";
 /// Installs an `.msi` that is already on disk, the way the update button does.
 pub const INSTALL_UPDATE_FLAG: &str = "--install-update";
 /// File name of the copy. It must differ from the names the installer closes.
-const HELPER_STEM: &str = "frame-rust-updater";
+const HELPER_STEM: &str = "frustless-kde-updater";
 /// How long the manager is given to close before the installer starts anyway.
 const MANAGER_EXIT_TIMEOUT: Duration = Duration::from_secs(15);
 /// `CREATE_NEW_PROCESS_GROUP`: the helper outlives the manager and its console.
@@ -145,8 +145,8 @@ pub fn run(request: &HelperRequest) {
     let installed = std::env::var_os("LOCALAPPDATA").map(|base| {
         PathBuf::from(base)
             .join("Programs")
-            .join("frame-rust")
-            .join("frame-rust.exe")
+            .join("frustless-kde")
+            .join("frustless-kde.exe")
     });
     let target = [installed, request.relaunch.clone()]
         .into_iter()
@@ -232,9 +232,9 @@ mod tests {
     #[test]
     fn the_helper_reads_back_what_the_manager_passes() {
         let request = HelperRequest {
-            msi: PathBuf::from(r"C:\Users\A B\Temp\frame-rust-updates\new.msi"),
+            msi: PathBuf::from(r"C:\Users\A B\Temp\frustless-kde-updates\new.msi"),
             wait_pid: 4321,
-            relaunch: Some(PathBuf::from(r"C:\Program Files\x\frame-rust.exe")),
+            relaunch: Some(PathBuf::from(r"C:\Program Files\x\frustless-kde.exe")),
         };
         assert_eq!(HelperRequest::from_args(&request.to_args()), Some(request));
         let normal: Vec<OsString> = vec!["--hidden".into()];
@@ -252,12 +252,12 @@ mod tests {
 
     #[test]
     fn the_helper_is_not_named_like_a_program_the_installer_closes() {
-        let dir = std::env::temp_dir().join(format!("frame-rust-helper-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("frustless-kde-helper-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let program = std::env::current_exe().unwrap();
         let helper = copy_helper(&program, &dir).unwrap();
         let name = helper.file_name().unwrap().to_string_lossy().into_owned();
-        assert!(name.starts_with(HELPER_STEM) && name != "frame-rust.exe");
+        assert!(name.starts_with(HELPER_STEM) && name != "frustless-kde.exe");
         assert!(helper.is_file());
         let _ = std::fs::remove_dir_all(&dir);
     }

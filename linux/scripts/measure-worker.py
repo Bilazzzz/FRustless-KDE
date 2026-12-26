@@ -1,0 +1,55 @@
+#!/usr/bin/env python3
+"""Sample a single Linux wallpaper process; do not include KWin or the manager."""
+from pathlib import Path
+import os, sys, subprocess, time, statistics, json
+
+
+def sample(pid):
+    root = Path('/proc') / str(pid)
+    stat = (root / 'stat').read_text().rsplit(')', 1)[1].split()
+    cpu = (int(stat[11]) + int(stat[12])) / os.sysconf('SC_CLK_TCK')
+    pss = next(int(x.split()[1]) for x in (root / 'smaps_rollup').read_text().splitlines() if x.startswith('Pss:'))
+    clients = {}
+    for fd in (root / 'fdinfo').iterdir():
+        try:
+            lines = fd.read_text().splitlines()
+        except FileNotFoundError:
+            continue
+        info = {k: v.strip() for k, _, v in (s.partition(':') for s in lines) if k.startswith('drm-')}
+        if 'drm-client-id' in info:
+            clients[info.get('drm-pdev'), info['drm-client-id']] = info
+    def total(key):
+        return sum(int(c[key].split()[0]) for c in clients.values() if key in c)
+    if not clients:
+        raise RuntimeError('No DRM client')
+    return (time.monotonic(), cpu, pss / 1024, total('drm-resident-vram') / 1024,
+            total('drm-engine-gfx'), total('drm-engine-dec'))
+
+
+def measure(pid):
+    points = [sample(pid)]
+    for _ in range(20):
+        time.sleep(.5)
+        points.append(sample(pid))
+    elapsed = points[-1][0] - points[0][0]
+    def pct(i, scale=1):
+        return round((points[-1][i] - points[0][i]) / elapsed * 100 / scale, 2)
+    def mean(i):
+        return round(statistics.mean(s[i] for s in points), 1)
+    return dict(cpu_pct=pct(1), pss_mib=mean(2), resident_vram_mib=mean(3),
+                gfx_pct=pct(4, 1e9), dec_pct=pct(5, 1e9))
+
+
+if __name__ == '__main__':
+    with subprocess.Popen(sys.argv[1:], stdout=sys.stderr) as worker:
+        try:
+            time.sleep(5)
+            if worker.poll() is not None:
+                raise RuntimeError('Worker exited before sampling')
+            metrics = measure(worker.pid)
+            if worker.wait(timeout=15) != 0:
+                raise RuntimeError('Worker failed')
+            print(json.dumps(metrics), flush=True)
+        finally:
+            if worker.poll() is None:
+                worker.kill()

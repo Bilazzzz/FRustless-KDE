@@ -528,6 +528,8 @@ server.serve_forever()
         let child = Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "stream_options::tests::proxy_child", "--ignored"])
             .env("http_proxy", format!("http://127.0.0.1:{}", proxy.port))
+            // libmpv with libcurl uses https_proxy for CONNECT rather than http_proxy.
+            .env("https_proxy", format!("http://127.0.0.1:{}", proxy.port))
             .env_remove("no_proxy")
             .env_remove("NO_PROXY")
             .env("FRAME_TEST_CA", dir.join("ca.pem"))

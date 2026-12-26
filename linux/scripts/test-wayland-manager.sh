@@ -45,7 +45,7 @@ cleanup() {
         wait "$compositor_pid" 2>/dev/null || true
     fi
     if (( status != 0 )); then
-        tail -80 "$scratch"/{seed,manager,compositor}.log "$scratch/state/frame-rust/logs/"*.log >&2 || true
+        tail -80 "$scratch"/{seed,manager,compositor}.log "$scratch/state/frustless-kde/logs/"*.log >&2 || true
         echo "Diagnostics retained in $scratch" >&2
     else
         rm -rf -- "$scratch"
@@ -90,13 +90,13 @@ swaymsg -t get_outputs | jq -e 'length == 1 and .[0].name == "HEADLESS-1"' >/dev
 cat > "$scratch/scene/scene.json" <<'JSON'
 {"general":{"orthogonalprojection":{"width":64,"height":64},"clearcolor":"0.1 0.2 0.3"},"objects":[]}
 JSON
-config="$XDG_CONFIG_HOME/frame-rust/settings.json"
+config="$XDG_CONFIG_HOME/frustless-kde/settings.json"
 timeout --kill-after=5s 30s "$tools" run-wallpaper "$scratch/scene" --seconds 2 --no-pause --no-tray --mute --save --config "$config" >"$scratch/seed.log" 2>&1
 jq '.global_hotkeys_enabled = false | .check_for_updates = false | .start_with_windows = false | .close_to_tray = true' "$config" > "$scratch/settings.json"
 mv "$scratch/settings.json" "$config"
 
-log="$XDG_STATE_HOME/frame-rust/logs/frame-rust.log"
-worker_log="$XDG_STATE_HOME/frame-rust/logs/worker-last.log"
+log="$XDG_STATE_HOME/frustless-kde/logs/frustless-kde.log"
+worker_log="$XDG_STATE_HOME/frustless-kde/logs/worker-last.log"
 worker_child() {
     worker_pid=$(pgrep -P "$manager_pid" -x frame-tools) && [[ "$worker_pid" =~ ^[0-9]+$ ]]
 }
@@ -104,7 +104,7 @@ worker_painted() {
     worker_child && grep -Eq 'wl_surface[^ ]*\.attach\(wl_buffer' "$worker_log"
 }
 window_count() {
-    swaymsg -t get_tree | jq -er --argjson pid "$manager_pid"         '[.. | objects | select(.pid == $pid and .app_id == "io.github.frame_rust.Manager")] | length'
+    swaymsg -t get_tree | jq -er --argjson pid "$manager_pid"         '[.. | objects | select(.pid == $pid and .app_id == "io.github.Bilazzzz.frustless_kde.Manager")] | length'
 }
 window_visible() { [[ $(window_count) == 1 ]]; }
 window_hidden() { [[ $(window_count) == 0 ]]; }
@@ -125,7 +125,7 @@ window_hidden
 echo "Minimized startup: restored wallpaper without manager window"
 launch_duplicate
 wait_until "existing manager window opened" window_visible
-grep -Fq 'duplicate frame-rust launch detected' "$log"
+grep -Fq 'duplicate frustless-kde launch detected' "$log"
 swaymsg "[pid=$manager_pid]" kill >/dev/null
 wait_until "manager window closed" window_hidden
 grep -Fq "closing UI window to system tray" "$log"

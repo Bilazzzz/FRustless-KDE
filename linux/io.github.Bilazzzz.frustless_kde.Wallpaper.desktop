@@ -1,0 +1,5 @@
+[Desktop Entry]
+Type=Application
+Name=FRustless-KDE wallpaper
+NoDisplay=true
+Exec=frustless-kde-tools

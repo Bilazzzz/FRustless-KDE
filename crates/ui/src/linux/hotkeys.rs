@@ -17,7 +17,7 @@ const PATH: &str = "/org/freedesktop/portal/desktop";
 const SHORTCUTS: &str = "org.freedesktop.portal.GlobalShortcuts";
 const REQUEST: &str = "org.freedesktop.portal.Request";
 const PORTAL_SESSION: &str = "org.freedesktop.portal.Session";
-const SESSION_TOKEN: &str = "frame_rust";
+const SESSION_TOKEN: &str = "frustless_kde";
 
 static LOGGED_UNAVAILABLE: AtomicBool = AtomicBool::new(false);
 
@@ -355,7 +355,7 @@ mod tests {
         refuse: bool,
     }
 
-    const MOCK_SESSION: &str = "/org/freedesktop/portal/desktop/session/mock/frame_rust";
+    const MOCK_SESSION: &str = "/org/freedesktop/portal/desktop/session/mock/frustless_kde";
 
     #[zbus::interface(name = "org.freedesktop.portal.GlobalShortcuts")]
     impl MockShortcuts {

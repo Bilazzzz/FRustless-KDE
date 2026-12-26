@@ -6,11 +6,11 @@
 # `headless-gnome.sh run NAME -- dbus-mock-system.py`). It refuses to start otherwise.
 # `FRAME_MOCK_STUCK=1` makes UPower never answer a property read.
 #
-# Change values through `local.FrameRustMockSystem.Set(s name, b on)` on `/mock`, with name
+# Change values through `local.FRustlessKDEMockSystem.Set(s name, b on)` on `/mock`, with name
 # `locked`, `battery` or `saver`, for example:
 #
-#   gdbus call --system --dest local.FrameRustMockSystem --object-path /mock \
-#       --method local.FrameRustMockSystem.Set battery true
+#   gdbus call --system --dest local.FRustlessKDEMockSystem --object-path /mock \
+#       --method local.FRustlessKDEMockSystem.Set battery true
 #
 # Test-only.
 import os
@@ -39,7 +39,7 @@ XML = """
   </interface>
   <interface name="org.freedesktop.UPower"><property name="OnBattery" type="b" access="read"/></interface>
   <interface name="org.freedesktop.UPower.PowerProfiles"><property name="ActiveProfile" type="s" access="read"/></interface>
-  <interface name="local.FrameRustMockSystem">
+  <interface name="local.FRustlessKDEMockSystem">
     <method name="Set"><arg type="s" direction="in"/><arg type="b" direction="in"/></method>
   </interface>
 </node>"""
@@ -51,10 +51,10 @@ OBJECTS = {
     TTY_SESSION: "org.freedesktop.login1.Session",
     "/org/freedesktop/UPower": "org.freedesktop.UPower",
     "/org/freedesktop/UPower/PowerProfiles": "org.freedesktop.UPower.PowerProfiles",
-    "/mock": "local.FrameRustMockSystem",
+    "/mock": "local.FRustlessKDEMockSystem",
 }
 NAMES = ["org.freedesktop.login1", "org.freedesktop.UPower",
-         "org.freedesktop.UPower.PowerProfiles", "local.FrameRustMockSystem"]
+         "org.freedesktop.UPower.PowerProfiles", "local.FRustlessKDEMockSystem"]
 # name -> (object path, interface, property)
 PROPERTIES = {
     "locked": (SESSION, "org.freedesktop.login1.Session", "LockedHint"),

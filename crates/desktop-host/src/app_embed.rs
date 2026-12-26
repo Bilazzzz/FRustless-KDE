@@ -103,8 +103,8 @@ impl Drop for JobObjectGuard {
 
 // Cooperative pause protocol: the child owns the capability property and polls the host state.
 // Values are scalar markers, never dereferenced or closed as handles.
-const COOPERATIVE_PAUSE: PCWSTR = windows::core::w!("FrameRust.CooperativePause.v1");
-const PAUSE_STATE: PCWSTR = windows::core::w!("FrameRust.PauseState.v1");
+const COOPERATIVE_PAUSE: PCWSTR = windows::core::w!("FRustlessKDE.CooperativePause.v1");
+const PAUSE_STATE: PCWSTR = windows::core::w!("FRustlessKDE.PauseState.v1");
 
 fn try_cooperative_pause(hwnd: HWND, paused: bool) -> bool {
     // SAFETY: hwnd is a discovered window; OS validates it. The property value is a marker.

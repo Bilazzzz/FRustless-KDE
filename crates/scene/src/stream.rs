@@ -287,7 +287,7 @@ mod tests {
 
     #[test]
     fn validates_and_round_trips_stream_manifest() {
-        let dir = std::env::temp_dir().join("frame_rust_stream_manifest_test");
+        let dir = std::env::temp_dir().join("frustless_kde_stream_manifest_test");
         let _ = fs::remove_dir_all(&dir);
         let m = StreamManifest {
             schema_version: 1,

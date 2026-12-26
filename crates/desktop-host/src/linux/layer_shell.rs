@@ -89,7 +89,7 @@ pub(crate) fn create_surface(
         qh,
         surface,
         Layer::Background,
-        Some("frame-rust-wallpaper"),
+        Some("frustless-kde-wallpaper"),
         Some(&output),
     );
     layer.set_anchor(Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT);

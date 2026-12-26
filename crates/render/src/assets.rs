@@ -617,7 +617,7 @@ mod tests {
         let unique = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos());
-        let dir = std::env::temp_dir().join(format!("frame_rust_gifscene_{unique}"));
+        let dir = std::env::temp_dir().join(format!("frustless_kde_gifscene_{unique}"));
         fs::create_dir_all(&dir).unwrap();
         fs::write(
             dir.join("project.json"),
@@ -662,7 +662,7 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let dir = std::env::temp_dir().join(format!("frame_rust_case_{unique}"));
+        let dir = std::env::temp_dir().join(format!("frustless_kde_case_{unique}"));
         fs::create_dir(&dir).unwrap();
         fs::create_dir(dir.join("Materials")).unwrap();
         fs::create_dir(dir.join("Shaders")).unwrap();

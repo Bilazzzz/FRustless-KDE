@@ -420,9 +420,9 @@ mod tests {
             Connection::system()
                 .expect("bus")
                 .call_method(
-                    Some("local.FrameRustMockSystem"),
+                    Some("local.FRustlessKDEMockSystem"),
                     "/mock",
-                    Some("local.FrameRustMockSystem"),
+                    Some("local.FRustlessKDEMockSystem"),
                     "Set",
                     &(name, on),
                 )
@@ -458,9 +458,9 @@ mod tests {
         Connection::system()
             .expect("bus")
             .call_method(
-                Some("local.FrameRustMockSystem"),
+                Some("local.FRustlessKDEMockSystem"),
                 "/mock",
-                Some("local.FrameRustMockSystem"),
+                Some("local.FRustlessKDEMockSystem"),
                 "Set",
                 &("locked", true),
             )

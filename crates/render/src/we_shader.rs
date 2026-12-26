@@ -15,7 +15,7 @@ use naga::valid::{Capabilities, ValidationFlags, Validator};
 use serde::{Deserialize, Serialize};
 
 /// Bump whenever `we_shader.rs` translation/reflection semantics change so stale disk entries invalidate.
-const SHADER_CACHE_VERSION: &str = "v3";
+const SHADER_CACHE_VERSION: &str = "v4";
 
 /// wgpu passes the module label to DXC as a source filename. Non-ASCII names
 /// can fail to compile, so escape them here and keep the original scene names.
@@ -306,7 +306,8 @@ where
 
     // 2. Evaluate `#if` / `#ifdef` / `#ifndef` / `#elif` / `#else` / `#endif` conditionals
     //    so only active declarations get rewritten into UBOs / inputs / outputs.
-    let active_src = preprocess_conditionals(&expanded, &mut defines);
+    let mut active_src = preprocess_conditionals(&expanded, &mut defines);
+    remove_unused_empty_helpers(&mut active_src);
 
     // 3. Rewrite legacy WE declarations (`uniform`, `attribute`, `varying`, `gl_FragColor`)
     //    into Vulkan GLSL 450 layout qualifiers.
@@ -424,7 +425,7 @@ fn shader_cache_dir() -> Option<&'static PathBuf> {
             .unwrap_or_else(std::env::temp_dir);
         #[cfg(target_os = "linux")]
         let base = frame_scene::linux_paths::cache_home()?;
-        Some(base.join("frame-rust").join("shader-cache"))
+        Some(base.join("frustless-kde").join("shader-cache"))
     })
     .as_ref()
 }
@@ -622,6 +623,53 @@ struct CondFrame {
 fn strip_directive<'a>(line: &'a str, directive: &str) -> Option<&'a str> {
     line.strip_prefix(directive)
         .filter(|rest| rest.starts_with([' ', '\t', '(', '!']))
+}
+
+/// Some effects disable both a helper's body and all calls with the same COMBO.
+/// GLSL frontends may discard such a helper, but naga validates it as a function
+/// returning void. Blank only a whole, unreferenced declaration, keeping line
+/// numbers intact. Never invent a return value for a function the shader uses.
+fn remove_unused_empty_helpers(src: &mut String) {
+    let mut start = 0;
+    while let Some(offset) = src[start..].find('{') {
+        let open = start + offset;
+        start = open + 1;
+        let rest = src[start..].trim_start();
+        if !rest.starts_with('}') {
+            continue;
+        }
+        let end = src.len() - rest.len() + 1;
+        let line = src[..open].rfind('\n').map_or(0, |n| n + 1);
+        let Some((signature, args)) = src[line..open].trim().split_once('(') else {
+            continue;
+        };
+        if !args.ends_with(')') {
+            continue;
+        }
+        let mut parts = signature.split_whitespace();
+        let (Some(ty), Some(name), None) = (parts.next(), parts.next(), parts.next()) else {
+            continue;
+        };
+        if !matches!(ty, "float" | "int" | "vec2" | "vec3" | "vec4" | "bool")
+            || !name.bytes().all(is_ident_byte)
+        {
+            continue;
+        }
+        if src
+            .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .filter(|&word| word == name)
+            .take(2)
+            .count()
+            == 1
+        {
+            let blank: String = src[line..end]
+                .chars()
+                .map(|c| if c == '\n' { '\n' } else { ' ' })
+                .collect();
+            start = line + blank.len();
+            src.replace_range(line..end, &blank);
+        }
+    }
 }
 
 fn preprocess_conditionals(source: &str, defines: &mut HashMap<String, i64>) -> String {
@@ -3159,6 +3207,23 @@ fn patch_wgsl_uniform_scalar_arrays(wgsl: &str, uniforms: &[ReflectedUniform]) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn empty_combo_helper_must_be_unreferenced() {
+        let src = "vec3 mask(vec2 p){\n#if ENABLED\nreturn vec3(p,0.);\n#endif\n}\nvoid main() {}";
+        let mut disabled =
+            preprocess_conditionals(src, &mut HashMap::from([("ENABLED".into(), 0)]));
+        let lines = disabled.lines().count();
+        let mut called = format!("{disabled}\nvec3 useIt() {{return mask(vec2(0.));}}");
+        remove_unused_empty_helpers(&mut called);
+        assert!(called.starts_with("vec3 mask"));
+        remove_unused_empty_helpers(&mut disabled);
+        assert_eq!(disabled.lines().count(), lines);
+        assert_eq!(disabled.trim(), "void main() {}");
+        let mut enabled = preprocess_conditionals(src, &mut HashMap::from([("ENABLED".into(), 1)]));
+        remove_unused_empty_helpers(&mut enabled);
+        assert!(enabled.contains("return vec3"));
+    }
 
     #[test]
     fn shader_module_labels_keep_ascii_names() {

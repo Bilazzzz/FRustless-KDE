@@ -53,7 +53,7 @@ impl fmt::Display for DesktopHostError {
             // At most 160 bytes: the manager shortens longer worker errors.
             Self::GnomeExtensionMissing => write!(
                 f,
-                "frame-rust GNOME Shell extension is not ready: missing, switched off, waiting for \
+                "frustless-kde GNOME Shell extension is not ready: missing, switched off, waiting for \
                  a new login, or not made for this GNOME version"
             ),
             Self::Wayland(reason) => write!(f, "Wayland error: {reason}"),
@@ -104,7 +104,7 @@ mod tests {
         let text = DesktopHostError::GnomeExtensionMissing.to_string();
         assert_eq!(
             text,
-            "frame-rust GNOME Shell extension is not ready: missing, switched off, waiting for a \
+            "frustless-kde GNOME Shell extension is not ready: missing, switched off, waiting for a \
              new login, or not made for this GNOME version"
         );
         assert!(text.len() <= 160, "{} bytes", text.len());

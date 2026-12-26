@@ -1,6 +1,7 @@
 import QtQuick
 import QtWayland.Compositor
 import "bridge"
+import "input"
 
 Item {
     id: root
@@ -15,8 +16,9 @@ Item {
         inputEventsEnabled: false
         touchEventsEnabled: false
         focusOnClick: false
+        WallpaperPointer {}
         surface: {
-            const title = "frame-rust-wallpaper@" + root.connector
+            const title = "frustless-kde-wallpaper@" + root.connector
             const clients = Desktop.clientsByTitle
             let pending = null
             for (let i = clients.length - 1; i >= 0; --i) {
@@ -37,7 +39,7 @@ Item {
         id: wallpaperOutput
         compositor: Desktop
         window: root.Window.window
-        manufacturer: "frame-rust-plasma"
+        manufacturer: "frustless-kde-plasma"
         model: root.connector
         sizeFollowsWindow: true
     }

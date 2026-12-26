@@ -12,8 +12,8 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 Gio._promisify(Shell.Screenshot.prototype, 'screenshot');
 
-const NAME = 'local.FrameRustTestHelper';
-const PATH = '/local/FrameRustTestHelper';
+const NAME = 'local.FRustlessKDETestHelper';
+const PATH = '/local/FRustlessKDETestHelper';
 const XML = `<node><interface name="${NAME}">
   <method name="Screenshot"><arg type="s" direction="in" name="path"/></method>
   <method name="TabList"><arg type="s" direction="out" name="json"/></method>
@@ -32,11 +32,11 @@ const XML = `<node><interface name="${NAME}">
 </interface></node>`;
 const STATE_TYPE = '(ua((ssss)a(siiddada{sv})a{sv})a(iiduba(ssss)a{sv})a{sv})';
 
-export default class FrameRustTestHelper extends Extension {
+export default class FRustlessKDETestHelper extends Extension {
     enable() {
         // Defence in depth: unsafe mode only inside the isolated sessions of headless-gnome.sh.
         if (!Main.sessionMode.currentMode.startsWith('frame-headless-')) {
-            console.warn('frame-rust test helper: not a frame-headless-* session, staying disabled');
+            console.warn('frustless-kde test helper: not a frame-headless-* session, staying disabled');
             return;
         }
         global.context.unsafe_mode = true;

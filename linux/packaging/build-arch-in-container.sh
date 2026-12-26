@@ -31,15 +31,15 @@ mkdir "$work/output"
 
 # A single local ref and all its ancestors also work for detached CI/tag checkouts.
 # Materialise the recipe from the same commit, excluding uncommitted edits.
-git init --bare -q "$work/frame-rust"
-git -C "$work/frame-rust" fetch --quiet --no-tags "$repo" "$commit:refs/heads/build"
-git -C "$work/frame-rust" symbolic-ref HEAD refs/heads/build
+git init --bare -q "$work/frustless-kde"
+git -C "$work/frustless-kde" fetch --quiet --no-tags "$repo" "$commit:refs/heads/build"
+git -C "$work/frustless-kde" symbolic-ref HEAD refs/heads/build
 git -C "$repo" show "$commit:linux/packaging/arch/PKGBUILD" > "$work/PKGBUILD"
 git -C "$repo" show "$commit:linux/packaging/arch/.SRCINFO" > "$work/.SRCINFO"
-short_commit=$(git -C "$work/frame-rust" rev-parse --short=12 HEAD)
+short_commit=$(git -C "$work/frustless-kde" rev-parse --short=12 HEAD)
 pkgrel=$(sed -n 's/^[[:space:]]*pkgrel = //p' "$work/.SRCINFO")
 [[ "$pkgrel" =~ ^[0-9]+([.][0-9]+)?$ ]] || fail 'invalid package release in .SRCINFO'
-package="frame-rust-git-$version.r$revision.g$short_commit-$pkgrel-x86_64.pkg.tar.zst"
+package="frustless-kde-git-$version.r$revision.g$short_commit-$pkgrel-x86_64.pkg.tar.zst"
 
 cache_mount=()
 if [[ -n "${ARCH_PACMAN_CACHE:-}" ]]; then
@@ -57,18 +57,18 @@ fi
         # makepkg installs the declared dependencies as container root, then builds as framebuild.
         printf "framebuild ALL=(root) NOPASSWD: /usr/bin/pacman\n" > /etc/sudoers.d/framebuild
         chmod 0440 /etc/sudoers.d/framebuild
-        cp -a /input/PKGBUILD /input/.SRCINFO /input/frame-rust /home/framebuild/
+        cp -a /input/PKGBUILD /input/.SRCINFO /input/frustless-kde /home/framebuild/
         chown -R framebuild:framebuild /home/framebuild
         cd /home/framebuild
         runuser -u framebuild -- makepkg --printsrcinfo | diff -u .SRCINFO -
         runuser -u framebuild -- env SRCDEST=/home/framebuild SOURCE_DATE_EPOCH="$2" \
             makepkg --holdver --syncdeps --noconfirm
         shopt -s nullglob
-        packages=(frame-rust-git-*.pkg.tar.zst)
+        packages=(frustless-kde-git-*.pkg.tar.zst)
         [[ ${#packages[@]} == 1 && ${packages[0]} == "$1" ]]
         # Validate archive metadata using the filename without the architecture/extension.
-        expected=${1#frame-rust-git-}
-        [[ $(pacman -Qp "$1") == "frame-rust-git ${expected%-x86_64.pkg.tar.zst}" ]]
+        expected=${1#frustless-kde-git-}
+        [[ $(pacman -Qp "$1") == "frustless-kde-git ${expected%-x86_64.pkg.tar.zst}" ]]
         install -m 644 "$1" /output/
         chown "$(stat -c %u:%g /output)" "/output/$1"
     ' -- "$package" "$commit_epoch"

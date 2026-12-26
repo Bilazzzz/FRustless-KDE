@@ -96,8 +96,11 @@ fn installs_and_imports_are_found_by_the_library_scanner() {
 #[ignore = "helper: needs the private XDG environment set by its parent test"]
 fn isolated_install_and_scan() {
     let data = PathBuf::from(std::env::var_os("XDG_DATA_HOME").unwrap());
-    assert_eq!(catalog_install_root(), data.join("frame-rust/catalog"));
-    assert_eq!(external_downloads_dir(), data.join("frame-rust/downloads"));
+    assert_eq!(catalog_install_root(), data.join("frustless-kde/catalog"));
+    assert_eq!(
+        external_downloads_dir(),
+        data.join("frustless-kde/downloads")
+    );
 
     let id = list_free_catalog(&BTreeSet::new())[0].id.clone();
     let (installed, _) = install_catalog_wallpaper(&id).unwrap();

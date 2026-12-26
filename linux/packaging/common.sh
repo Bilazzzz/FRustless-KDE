@@ -11,8 +11,8 @@
 PACKAGING_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_DIR="$(cd "$PACKAGING_DIR/../.." && pwd)"
 TARGET_DIR="${CARGO_TARGET_DIR:-$REPO_DIR/target}"
-EXT_UUID="frame-rust@zamiul-rashid.github.io"
-APP_ID="io.github.frame_rust.Manager"
+EXT_UUID="frustless-kde@bilazzzz.github.io"
+APP_ID="io.github.Bilazzzz.frustless_kde.Manager"
 PROFILE=release
 umask 022
 
@@ -33,7 +33,7 @@ build_binaries() {
     if ((${#packages[@]})); then
         # Panic messages name source files: keep the builder's home and checkout folders out.
         local cargo_home="${CARGO_HOME:-$HOME/.cargo}" rust="${RUSTFLAGS:-}" c="" map
-        for map in "$cargo_home=/cargo" "$REPO_DIR=/frame-rust" "$TARGET_DIR=/target"; do
+        for map in "$cargo_home=/cargo" "$REPO_DIR=/frustless-kde" "$TARGET_DIR=/target"; do
             rust+=" --remap-path-prefix=$map"
             c+=" -ffile-prefix-map=$map"
         done
@@ -77,49 +77,50 @@ install_tree() {
     local usr="$1" version date lib ext
     version="$(workspace_version)"
     date="$(date -u -d "@${SOURCE_DATE_EPOCH:-$(date +%s)}" +%Y-%m-%d)"
-    lib="$usr/lib/frame-rust"
+    lib="$usr/lib/frustless-kde"
     ext="$usr/share/gnome-shell/extensions/$EXT_UUID"
 
-    install -Dm755 "$UI_BIN" "$lib/frame-rust"
-    install -Dm755 "$TOOLS_BIN" "$lib/frame-tools"
+    install -Dm755 "$UI_BIN" "$lib/frustless-kde"
+    install -Dm755 "$TOOLS_BIN" "$lib/frustless-kde-tools"
     if command -v strip >/dev/null; then
         local bin
-        for bin in "$lib/frame-rust" "$lib/frame-tools"; do
+        for bin in "$lib/frustless-kde" "$lib/frustless-kde-tools"; do
             [[ "$(head -c4 "$bin" | tail -c3)" == ELF ]] && strip --strip-unneeded "$bin"
         done
     fi
-    if grep -aqF "$HOME/" "$lib/frame-rust" "$lib/frame-tools"; then
+    if grep -aqF "$HOME/" "$lib/frustless-kde" "$lib/frustless-kde-tools"; then
         echo "packaging: the programs contain paths below $HOME" >&2
     fi
     mkdir -p "$usr/bin"
-    ln -s ../lib/frame-rust/frame-rust "$usr/bin/frame-rust"
-    ln -s ../lib/frame-rust/frame-tools "$usr/bin/frame-tools"
+    ln -s ../lib/frustless-kde/frustless-kde "$usr/bin/frustless-kde"
+    ln -s ../lib/frustless-kde/frustless-kde-tools "$usr/bin/frustless-kde-tools"
 
     local file
-    local plugin="io.github.frame_rust.wallpaper"
+    local plugin="io.github.Bilazzzz.frustless_kde.wallpaper"
     for file in metadata.json contents/ui/{main,Display}.qml contents/ui/bridge/{Desktop.qml,qmldir}; do
         install -Dm644 "$REPO_DIR/linux/plasma/$plugin/$file" "$usr/share/plasma/wallpapers/$plugin/$file"
     done
+    "$REPO_DIR/linux/plasma/build-input.sh" "$usr/share/plasma/wallpapers/$plugin/contents/ui"
     for file in "$REPO_DIR/linux/gnome-shell-extension/$EXT_UUID"/*; do
         install -Dm644 "$file" "$ext/$(basename "$file")"
     done
     install -Dm644 "$PACKAGING_DIR/$APP_ID.desktop" "$usr/share/applications/$APP_ID.desktop"
-    install -Dm644 "$REPO_DIR/linux/io.github.frame_rust.Wallpaper.desktop" \
-        "$usr/share/applications/io.github.frame_rust.Wallpaper.desktop"
+    install -Dm644 "$REPO_DIR/linux/io.github.Bilazzzz.frustless_kde.Wallpaper.desktop" \
+        "$usr/share/applications/io.github.Bilazzzz.frustless_kde.Wallpaper.desktop"
     mkdir -p "$usr/share/metainfo"
     sed -e "s/@VERSION@/$version/" -e "s/@DATE@/$date/" \
         "$PACKAGING_DIR/$APP_ID.metainfo.xml" >"$usr/share/metainfo/$APP_ID.metainfo.xml"
     install_icons "$usr"
 
-    local doc="$usr/share/doc/frame-rust"
+    local doc="$usr/share/doc/frustless-kde"
     mkdir -p "$doc"
     cat >"$doc/copyright" <<COPYRIGHT
-Upstream-Name: frame-rust
-Source: https://github.com/aliumutidiz/frame-rust
-Copyright: 2026 frame-rust contributors
+Upstream-Name: frustless-kde
+Source: https://github.com/Bilazzzz/FRustless-KDE
+Copyright: 2026 frame-rust and FRustless-KDE contributors
 License: GPL-3.0-only
 
-frame-rust is free software: you can redistribute it and/or modify it under the terms of
+frustless-kde is free software: you can redistribute it and/or modify it under the terms of
 version 3 of the GNU General Public License as published by the Free Software Foundation. It
 comes without any warranty. The full license text is distributed with this package or
 in the distribution's common license directory.

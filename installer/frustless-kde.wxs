@@ -3,10 +3,10 @@
      xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui"
      xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">
   <Package
-    Name="frame-rust"
-    Manufacturer="frame-rust Contributors"
+    Name="frustless-kde"
+    Manufacturer="frustless-kde Contributors"
     Version="$(var.Version)"
-    UpgradeCode="A8F4D6C1-3B92-4E75-9D1C-5E2A7F8B4109"
+    UpgradeCode="CFD8EBAF-2D4A-448D-B347-10913ACD9E8B"
     Scope="perUser">
 
     <MajorUpgrade
@@ -16,10 +16,10 @@
     <!-- Suppress Windows Restart Manager's redundant "Files in Use" OK dialogs; CloseApplication handles clean shutdown silently -->
     <Property Id="MSIRESTARTMANAGERCONTROL" Value="Disable" />
 
-    <!-- Cleanly close running frame-rust UI and wallpaper workers without nagging prompts -->
+    <!-- Cleanly close running frustless-kde UI and wallpaper workers without nagging prompts -->
     <util:CloseApplication
-      Id="CloseFrameRust"
-      Target="frame-rust.exe"
+      Id="CloseFRustlessKDE"
+      Target="frustless-kde.exe"
       CloseMessage="yes"
       EndSessionMessage="yes"
       TerminateProcess="1"
@@ -40,68 +40,68 @@
 
     <Icon Id="AppIcon.ico" SourceFile="$(var.IconPath)" />
     <Property Id="ARPPRODUCTICON" Value="AppIcon.ico" />
-    <Property Id="ARPURLINFOABOUT" Value="https://github.com/aliumutidiz/frame-rust" />
-    <Property Id="ARPHELPLINK" Value="https://github.com/aliumutidiz/frame-rust/issues" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/Bilazzzz/FRustless-KDE" />
+    <Property Id="ARPHELPLINK" Value="https://github.com/Bilazzzz/FRustless-KDE/issues" />
 
     <StandardDirectory Id="LocalAppDataFolder">
       <Directory Id="ProgramsDir" Name="Programs">
-        <Directory Id="INSTALLFOLDER" Name="frame-rust">
+        <Directory Id="INSTALLFOLDER" Name="frustless-kde">
           <Directory Id="BINFOLDER" Name="bin" />
         </Directory>
       </Directory>
     </StandardDirectory>
 
     <StandardDirectory Id="ProgramMenuFolder">
-      <Directory Id="ApplicationProgramsFolder" Name="frame-rust" />
+      <Directory Id="ApplicationProgramsFolder" Name="frustless-kde" />
     </StandardDirectory>
 
     <StandardDirectory Id="DesktopFolder" />
 
     <ComponentGroup Id="ProductFiles" Directory="INSTALLFOLDER">
-      <Component Id="MainExecutable" Guid="B91C8D32-5A40-4F62-8C21-7D3F9E4A1B02">
-        <File Id="FrameRustExe" Source="$(var.StageDir)\frame-rust.exe" KeyPath="yes" />
+      <Component Id="MainExecutable" Guid="ABC16DC7-AAF9-430D-BEBC-6CC54853EDFA">
+        <File Id="FRustlessKDEExe" Source="$(var.StageDir)\frustless-kde.exe" KeyPath="yes" />
       </Component>
-      <Component Id="LicenseFiles" Guid="D84F1E29-6C3A-4B91-8F52-9B6C2D7E3F18">
+      <Component Id="LicenseFiles" Guid="956FA9BE-FBE8-4E3D-B80D-2B122DBF31EE">
         <File Id="LicenseGpl3" Source="$(var.StageDir)\LICENSE" KeyPath="yes" />
         <File Id="ThirdPartyNotices" Source="$(var.StageDir)\THIRD_PARTY_NOTICES.txt" />
       </Component>
     </ComponentGroup>
 
     <ComponentGroup Id="WorkerFiles" Directory="BINFOLDER">
-      <Component Id="WorkerExecutable" Guid="D53F1A25-8C62-4B94-AF43-9B5C2D6E3F04">
+      <Component Id="WorkerExecutable" Guid="46830C90-B1C1-4489-B53E-07640FCD84EA">
         <File Id="FrameToolsExe" Source="$(var.StageDir)\bin\frame-tools.exe" KeyPath="yes" />
       </Component>
-      <Component Id="LibMpvRuntime" Guid="E14A7C39-2B85-4D6E-91F2-7C8A3E5B4D09">
+      <Component Id="LibMpvRuntime" Guid="1A7889EF-EE21-4815-8C4A-FAFD7C2EF2AA">
         <File Id="LibMpvDll" Source="$(var.StageDir)\bin\libmpv-2.dll" KeyPath="yes" />
       </Component>
     </ComponentGroup>
 
     <ComponentGroup Id="Shortcuts">
-      <Component Id="StartMenuShortcut" Directory="ApplicationProgramsFolder" Guid="E64A2B36-9D73-4CA5-B054-AC6D3E7F4A05">
+      <Component Id="StartMenuShortcut" Directory="ApplicationProgramsFolder" Guid="5AB44BC7-6B2E-40A0-9C88-EDD62B2BE848">
         <Shortcut
           Id="StartMenuAppShortcut"
-          Name="frame-rust"
+          Name="frustless-kde"
           Description="High-efficiency Windows live wallpaper engine"
-          Target="[INSTALLFOLDER]frame-rust.exe"
+          Target="[INSTALLFOLDER]frustless-kde.exe"
           WorkingDirectory="INSTALLFOLDER"
           Icon="AppIcon.ico" />
         <RemoveFolder Id="CleanStartMenuFolder" Directory="ApplicationProgramsFolder" On="uninstall" />
-        <RegistryValue Root="HKCU" Key="Software\frame-rust" Name="StartMenuShortcut" Type="integer" Value="1" KeyPath="yes" />
+        <RegistryValue Root="HKCU" Key="Software\frustless-kde" Name="StartMenuShortcut" Type="integer" Value="1" KeyPath="yes" />
       </Component>
 
-      <Component Id="DesktopShortcut" Directory="DesktopFolder" Guid="F75B3C47-AE84-4DB6-C165-BD7E4F8A5B06">
+      <Component Id="DesktopShortcut" Directory="DesktopFolder" Guid="03E77DC2-B28F-4CFB-A750-BAB24B25C89E">
         <Shortcut
           Id="DesktopAppShortcut"
-          Name="frame-rust"
+          Name="frustless-kde"
           Description="High-efficiency Windows live wallpaper engine"
-          Target="[INSTALLFOLDER]frame-rust.exe"
+          Target="[INSTALLFOLDER]frustless-kde.exe"
           WorkingDirectory="INSTALLFOLDER"
           Icon="AppIcon.ico" />
-        <RegistryValue Root="HKCU" Key="Software\frame-rust" Name="DesktopShortcut" Type="integer" Value="1" KeyPath="yes" />
+        <RegistryValue Root="HKCU" Key="Software\frustless-kde" Name="DesktopShortcut" Type="integer" Value="1" KeyPath="yes" />
       </Component>
     </ComponentGroup>
 
-    <Feature Id="MainFeature" Title="frame-rust" Level="1">
+    <Feature Id="MainFeature" Title="frustless-kde" Level="1">
       <ComponentGroupRef Id="ProductFiles" />
       <ComponentGroupRef Id="WorkerFiles" />
       <ComponentGroupRef Id="Shortcuts" />
@@ -111,10 +111,10 @@
     <ui:WixUI Id="WixUI_Minimal" />
     <WixVariable Id="WixUILicenseRtf" Value="installer\license.rtf" />
 
-    <!-- Optional "Launch frame-rust" checkbox on the Finish dialog -->
+    <!-- Optional "Launch frustless-kde" checkbox on the Finish dialog -->
     <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOX" Value="1" />
-    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT" Value="Launch frame-rust" />
-    <Property Id="WixShellExecTarget" Value="[#FrameRustExe]" />
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT" Value="Launch frustless-kde" />
+    <Property Id="WixShellExecTarget" Value="[#FRustlessKDEExe]" />
     <CustomAction
       Id="LaunchApplication"
       BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)"

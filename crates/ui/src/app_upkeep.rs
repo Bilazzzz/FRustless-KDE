@@ -104,7 +104,7 @@ impl UiApp {
             if self.session.is_none()
                 && let Some(tray) = &self.tray
             {
-                tray.notify("frame-rust", &message);
+                tray.notify("frustless-kde", &message);
             }
             toast = Some(UiToast {
                 kind: "info".into(),

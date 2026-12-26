@@ -1,7 +1,7 @@
 //! Detects whether another application is audibly playing, by listing PulseAudio sink inputs and
 //! metering each candidate with a peak-detect record stream (the mechanism volume meters use).
 //!
-//! A stream counts when it is not corked, not muted, not an event sound, not from frame-rust, not
+//! A stream counts when it is not corked, not muted, not an event sound, not from frustless-kde, not
 //! from a program with a "Keep Running" rule and its peak exceeds the Windows threshold (`0.002`, about -54 dB) within a 750 ms window. A
 //! stream that cannot be metered counts as playing.
 
@@ -20,12 +20,12 @@ const AUDIBLE_PEAK: f32 = 0.002;
 const MAX_BACKOFF: Duration = Duration::from_secs(10);
 /// Peak values delivered per second by each meter stream.
 const PEAK_RATE: u32 = 25;
-/// Executable names belonging to frame-rust (the kernel truncates them to 15 bytes).
-const OWN_NAMES: [&str; 3] = ["frame-rust", "frame-tools", "frame-ui"];
+/// Executable names belonging to frustless-kde (the kernel truncates them to 15 bytes).
+const OWN_NAMES: [&str; 3] = ["frustless-kde", "frame-tools", "frame-ui"];
 /// Executable names of sound servers (`pipewire`, `pipewire-pulse`, `pulseaudio`).
 const SOUND_SERVERS: [&str; 2] = ["pipewire", "pulseaudio"];
-/// Application ids of frame-rust's GTK processes; WebKit names its audio streams after them.
-const OWN_APP_ID_PREFIX: &str = "io.github.frame_rust.";
+/// Application ids of frustless-kde's GTK processes; WebKit names its audio streams after them.
+const OWN_APP_ID_PREFIX: &str = "io.github.Bilazzzz.frustless_kde.";
 
 /// Lightweight background monitor that detects whether any other application is actively
 /// outputting sound (for "Mute wallpaper when another app plays audio").
@@ -47,7 +47,7 @@ impl OtherAudioMonitor {
     /// counts as another app playing. Names are matched like the pause rules: ignoring case and
     /// a `.exe` suffix, against the program's file name, `argv[0]`, `comm` or Flatpak id.
     ///
-    /// frame-rust's own workers are always left out.
+    /// frustless-kde's own workers are always left out.
     #[must_use]
     pub fn start_ignoring(ignored: Vec<String>) -> Self {
         let ignored: Vec<String> = ignored.iter().map(|name| stem(name)).collect();
@@ -165,7 +165,7 @@ fn session(
                 .monitor_of_index(input.sink, signal)?
                 .and_then(|monitor| {
                     conn.record(
-                        c"frame-rust peak detect",
+                        c"frustless-kde peak detect",
                         &monitor,
                         RecordSpec {
                             rate: PEAK_RATE,
@@ -227,7 +227,7 @@ fn is_candidate(input: &SinkInput) -> bool {
     !input.corked && !input.muted && !input.zero_volume && input.role != "event"
 }
 
-/// Returns `true` when `input`, owned by `client`, is played by frame-rust itself.
+/// Returns `true` when `input`, owned by `client`, is played by frustless-kde itself.
 ///
 /// Native PipeWire streams (rodio through `pipewire-alsa`, libmpv `ao=pipewire`) name their
 /// process only on the client object. WebKit's sandboxed web process reports a namespaced pid,
@@ -313,7 +313,7 @@ fn process_names(pid: u32) -> Vec<String> {
     ]
 }
 
-/// Walks `pid` and its ancestors looking for this process or any frame-rust executable (which
+/// Walks `pid` and its ancestors looking for this process or any frustless-kde executable (which
 /// covers WebKit helper processes). `stat` maps a pid to its name and parent pid.
 ///
 /// A sound server on the way ends the walk: PipeWire records `pipewire-pulse` as the peer of
@@ -428,7 +428,7 @@ mod tests {
             ..Identity::default()
         };
         let own = |pid| pid == 500;
-        let ours = webkit("io.github.frame_rust.Wallpaper");
+        let ours = webkit("io.github.Bilazzzz.frustless_kde.Wallpaper");
         assert!(is_own_stream(&input(), Some(&ours), |_| false));
         let other = webkit("org.example.Player");
         let stream = SinkInput {
@@ -439,7 +439,7 @@ mod tests {
     }
 
     #[test]
-    fn ancestry_finds_own_process_and_frame_rust_parents() {
+    fn ancestry_finds_own_process_and_frustless_kde_parents() {
         let table = |pid: u32| match pid {
             30 => Some(("WebKitWebProces".to_string(), 20)),
             20 => Some(("frame-tools".to_string(), 10)),

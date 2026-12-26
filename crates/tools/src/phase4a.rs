@@ -596,7 +596,7 @@ mod tests {
 
     #[test]
     fn end_to_end_pkg_extract_tex_to_png_and_scene_dump_on_synthetic_pkg() {
-        let tmp = std::env::temp_dir().join("frame_rust_phase4a_e2e");
+        let tmp = std::env::temp_dir().join("frustless_kde_phase4a_e2e");
         let _ = fs::remove_dir_all(&tmp);
         fs::create_dir_all(&tmp).unwrap();
 

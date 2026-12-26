@@ -28,12 +28,12 @@ fn attach_parent_console_if_cli(args: &[String]) {
 fn init_logging() {
     let dir = frame_ui::logs_dir();
     let _ = std::fs::create_dir_all(&dir);
-    let log_path = dir.join("frame-rust.log");
+    let log_path = dir.join("frustless-kde.log");
     // Cap log file growth on startup so disk usage never exceeds ~2 MiB.
     if let Ok(meta) = std::fs::metadata(&log_path)
         && meta.len() > 2 * 1024 * 1024
     {
-        let backup = dir.join("frame-rust.prev.log");
+        let backup = dir.join("frustless-kde.prev.log");
         let _ = std::fs::rename(&log_path, &backup);
     }
 
@@ -190,8 +190,8 @@ fn main() {
             "Enable web developer tools"
         };
         println!(
-            "frame-ui — Live Wallpaper Engine Desktop Manager\n\
-             Usage: frame-ui [--minimized] [--devtools] [--no-resume] [--seconds N] [--config <path>]\n\n\
+            "FRustless-KDE — Live Wallpaper Manager\n\
+             Usage: frustless-kde [--minimized] [--devtools] [--no-resume] [--seconds N] [--config <path>]\n\n\
              Flags:\n\
                --minimized      Start directly in the system tray (0 MB UI RAM)\n\
                --devtools       {devtools}\n\
@@ -210,14 +210,14 @@ fn main() {
         config_path: parse_str_flag(&args, "--config").map(PathBuf::from),
     };
 
-    // Enforce single-instance for normal desktop launches: if another frame-rust is already
+    // Enforce single-instance for normal desktop launches: if another FRustless-KDE is already
     // running (even minimized to tray), wake & focus it and exit this duplicate process cleanly.
     let instance_guard = if config.max_seconds.is_none() {
         match frame_ui::instance::SingleInstanceGuard::acquire() {
             Ok(Some(guard)) => Some(guard),
             Ok(None) => {
                 tracing::info!(
-                    "frame-rust is already running; signaled existing instance to focus"
+                    "FRustless-KDE is already running; signaled existing instance to focus"
                 );
                 return;
             }
@@ -251,9 +251,9 @@ fn show_fatal_error_dialog(err: &str) {
     use windows::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
     use windows::core::PCWSTR;
 
-    let title: Vec<u16> = "frame-rust\0".encode_utf16().collect();
+    let title: Vec<u16> = "frustless-kde\0".encode_utf16().collect();
     let body_text = format!(
-        "frame-rust could not open its window:\n\n{err}\n\nMake sure Microsoft Edge WebView2 Runtime is installed and check %LOCALAPPDATA%\\frame-rust\\logs\\frame-rust.log."
+        "FRustless-KDE could not open its window:\n\n{err}\n\nMake sure Microsoft Edge WebView2 Runtime is installed and check %LOCALAPPDATA%\\frustless-kde\\logs\\frustless-kde.log."
     );
     let body: Vec<u16> = body_text.encode_utf16().chain(std::iter::once(0)).collect();
     // SAFETY: Both UTF-16 slices are NUL-terminated for the synchronous `MessageBoxW` call.

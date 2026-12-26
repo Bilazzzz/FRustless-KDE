@@ -45,10 +45,10 @@ use crate::{
 };
 
 /// Wayland `app_id` every wallpaper toplevel carries; the shell extension matches on it.
-pub(crate) const WALLPAPER_APP_ID: &str = "io.github.frame_rust.Wallpaper";
+pub(crate) const WALLPAPER_APP_ID: &str = "io.github.Bilazzzz.frustless_kde.Wallpaper";
 
 /// Prefix of every wallpaper window title; the connector name follows the `@`.
-const TITLE_PREFIX: &str = "frame-rust-wallpaper@";
+const TITLE_PREFIX: &str = "frustless-kde-wallpaper@";
 
 /// Scale denominator of `wp_fractional_scale_v1`.
 const SCALE_UNIT: u32 = 120;
@@ -342,8 +342,9 @@ impl WallpaperWindow {
             // The next renderer present applies this pending state. Committing a
             // Vulkan-owned surface here would violate its explicit-sync state.
             self.window.wl_surface().set_input_region(None);
-            self.shared.lock().pointer_enabled = true;
         }
+        // Plasma xdg surfaces already have the default full input region.
+        self.shared.lock().pointer_enabled = true;
     }
 
     #[cfg(test)]
@@ -626,17 +627,17 @@ mod tests {
 
     #[test]
     fn title_carries_the_connector_name() {
-        assert_eq!(wallpaper_title("DP-1"), "frame-rust-wallpaper@DP-1");
+        assert_eq!(wallpaper_title("DP-1"), "frustless-kde-wallpaper@DP-1");
     }
 
     #[test]
     fn connector_is_parsed_back_from_the_title() {
         assert_eq!(
-            connector_from_title("frame-rust-wallpaper@HDMI-A-1"),
+            connector_from_title("frustless-kde-wallpaper@HDMI-A-1"),
             Some("HDMI-A-1")
         );
         assert_eq!(connector_from_title("other"), None);
-        assert_eq!(connector_from_title("frame-rust-wallpaper@"), None);
+        assert_eq!(connector_from_title("frustless-kde-wallpaper@"), None);
     }
 
     #[test]

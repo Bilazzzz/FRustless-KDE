@@ -489,7 +489,7 @@ impl WebWallpaperView {
 
         let dpi_scale = config.dpi_scale.max(0.5);
         let window = gtk::Window::new(gtk::WindowType::Toplevel);
-        window.set_title(&format!("frame-rust-wallpaper@{}", target.connector));
+        window.set_title(&format!("frustless-kde-wallpaper@{}", target.connector));
         window.set_decorated(false);
         window.set_accept_focus(false);
         window.set_focus_on_map(false);
@@ -559,7 +559,8 @@ impl WebWallpaperView {
             .load_url(&assets.entry_url(&config.entry_file))
             .map_err(|e| WebError::WebView(e.to_string()))?;
 
-        let native_pointer_input = target.layer_shell && target.interactive;
+        let native_pointer_input =
+            (target.layer_shell || target.private_display.is_some()) && target.interactive;
         let native_pointer_down = Rc::new(Cell::new(false));
         if native_pointer_input {
             let button_state = Rc::clone(&native_pointer_down);
@@ -587,7 +588,7 @@ impl WebWallpaperView {
             });
         }
         window.show_all();
-        // Opt-in layer-shell views and DevTools receive native input.
+        // Opt-in Plasma and layer-shell views and DevTools receive native input.
         if !native_pointer_input && !config.devtools {
             window.input_shape_combine_region(Some(&gtk::cairo::Region::create()));
         }

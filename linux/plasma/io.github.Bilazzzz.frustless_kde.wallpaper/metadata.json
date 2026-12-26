@@ -1,9 +1,9 @@
 {
     "KPackageStructure": "Plasma/Wallpaper",
     "KPlugin": {
-        "Id": "io.github.frame_rust.wallpaper",
-        "Name": "Frame",
-        "Description": "Display a running frame-rust wallpaper",
+        "Id": "io.github.Bilazzzz.frustless_kde.wallpaper",
+        "Name": "FRustless-KDE",
+        "Description": "Live wallpapers for KDE Plasma on Wayland",
         "Icon": "preferences-desktop-wallpaper",
         "License": "GPL-3.0"
     },

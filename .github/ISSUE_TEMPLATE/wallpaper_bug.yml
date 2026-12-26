@@ -30,7 +30,7 @@ body:
   - type: input
     id: version
     attributes:
-      label: frame-rust version
+      label: frustless-kde version
       placeholder: e.g. v2.3.1
     validations:
       required: true

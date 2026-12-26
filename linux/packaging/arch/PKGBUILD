@@ -1,45 +1,44 @@
 # VCS package tracking the upstream default branch.
-pkgname=frame-rust-git
-pkgver=3.1.0.r708.g8eedb7be63a9
+pkgname=frustless-kde-git
+pkgver=3.4.0.r0
 pkgrel=1
-pkgdesc='Animated desktop wallpapers for Wayland (experimental)'
+pkgdesc='Live wallpapers for KDE Plasma 6 on Wayland'
 arch=('x86_64')
-url='https://github.com/aliumutidiz/frame-rust'
+url='https://github.com/Bilazzzz/FRustless-KDE'
 license=('GPL-3.0-only')
 depends=('alsa-lib' 'bubblewrap' 'ca-certificates' 'cairo' 'gdk-pixbuf2' 'glib2'
          'glibc' 'gtk3' 'gtk-layer-shell' 'hicolor-icon-theme' 'libgcc' 'libglvnd'
-         'libpulse' 'libsoup3' 'mpv' 'pango' 'ttf-dejavu' 'vulkan-driver'
+         'libpulse' 'libsoup3' 'mpv' 'pango' 'qt6-wayland' 'qt6-declarative' 'ttf-dejavu' 'vulkan-driver'
          'vulkan-icd-loader' 'wayland' 'webkit2gtk-4.1' 'xdg-dbus-proxy' 'xdg-utils')
 makedepends=('git' 'imagemagick' 'rust')
 optdepends=('ffmpeg: merge YouTube video and audio tracks'
-            'qt6-wayland: Plasma wallpaper compositor'
             'yt-dlp: YouTube wallpapers'
             'gst-plugins-good: media playback in web wallpapers'
             'gst-plugins-bad: additional web wallpaper codecs'
             'gst-libav: additional web wallpaper codecs'
             'xdg-desktop-portal: global shortcuts on supported desktops')
-provides=('frame-rust')
-conflicts=('frame-rust')
+provides=('frustless-kde')
+conflicts=('frustless-kde')
 # Cargo already strips the release binaries and uses thin LTO. GCC LTO objects
 # in native dependencies (such as aws-lc-sys) cannot be linked by rust-lld.
 options=('!debug' '!lto')
-source=("frame-rust::git+${url}.git")
+source=("frustless-kde::git+${url}.git")
 sha256sums=('SKIP')
 
 pkgver() {
-    cd "$srcdir/frame-rust"
+    cd "$srcdir/frustless-kde"
     local version
     version=$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version *= *"\([^"]*\)".*/\1/p' Cargo.toml)
     printf '%s.r%s.g%s\n' "$version" "$(git rev-list --count HEAD)" "$(git rev-parse --short=12 HEAD)"
 }
 
 prepare() {
-    cd "$srcdir/frame-rust"
+    cd "$srcdir/frustless-kde"
     cargo fetch --locked --target "$CARCH-unknown-linux-gnu"
 }
 
 build() {
-    cd "$srcdir/frame-rust"
+    cd "$srcdir/frustless-kde"
     export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$srcdir/target}"
     unset FRAME_UI_BIN FRAME_TOOLS_BIN
     source linux/packaging/common.sh
@@ -47,7 +46,7 @@ build() {
 }
 
 package() {
-    cd "$srcdir/frame-rust"
+    cd "$srcdir/frustless-kde"
     export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$srcdir/target}"
     source linux/packaging/common.sh
     FRAME_UI_BIN="$TARGET_DIR/release/frame-ui" \

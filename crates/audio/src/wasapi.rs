@@ -833,7 +833,7 @@ mod tests {
     #[test]
     fn sound_from_a_workers_own_browser_is_not_another_app() {
         let processes = [
-            (10, 1, "frame-rust.exe".to_string()),
+            (10, 1, "frustless-kde.exe".to_string()),
             (20, 10, "frame-tools.exe".to_string()),
             (30, 20, "msedgewebview2.exe".to_string()),
             (31, 30, "msedgewebview2.exe".to_string()),

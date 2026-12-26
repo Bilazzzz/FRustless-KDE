@@ -39,7 +39,7 @@
     if (typeof st.musicActive === "boolean") return st.musicActive;
     if (!st.activePath) return false;
     const norm = String(st.activePath).replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
-    return norm.endsWith("/frame-rust/music") || norm.endsWith("/music.json");
+    return norm.endsWith("/frustless-kde/music") || norm.endsWith("/music.json");
   }
 
   function buildVisualizerBars() {

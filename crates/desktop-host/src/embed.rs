@@ -732,7 +732,7 @@ mod tests {
         assert!(!is_out_of_place(&classes(&["SHELLDLL_DefView"])));
         // Another display's wallpaper window may sit between.
         assert!(!is_out_of_place(&classes(&[
-            "FrameRustWallpaperWindow_1",
+            "FRustlessKDEWallpaperWindow_1",
             "SHELLDLL_DefView"
         ])));
     }

@@ -458,7 +458,7 @@ pub(crate) fn animated_webp_page(media: &Path, scale: &str) -> Result<PathBuf, S
     media.hash(&mut hasher);
     scale.hash(&mut hasher);
     let dir = cache
-        .join("frame-rust/animated-webp")
+        .join("frustless-kde/animated-webp")
         .join(format!("{:016x}", hasher.finish()));
     std::fs::create_dir_all(&dir).map_err(|e| fail("cannot create the page", &e))?;
     let page = ANIMATED_PAGE.replace("FIT", object_fit(scale));

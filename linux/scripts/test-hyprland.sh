@@ -71,9 +71,9 @@ check_wallpaper scene 1 run-scene "$scratch/scene" --monitor "$monitor" --second
 check_wallpaper video 1 run-video "$scratch/video.mp4" --monitor "$monitor" --seconds 3 --no-pause --no-tray --mute
 
 status=0
-timeout --kill-after=5s 30s "$tools" run-color --monitor frame-rust-regression-nonexistent --seconds 1 \
+timeout --kill-after=5s 30s "$tools" run-color --monitor frustless-kde-regression-nonexistent --seconds 1 \
     >"$scratch/unknown.out" 2>&1 || status=$?
-if (( status != 1 )) || ! grep -Fq "unknown monitor \`frame-rust-regression-nonexistent\`" "$scratch/unknown.out"; then
+if (( status != 1 )) || ! grep -Fq "unknown monitor \`frustless-kde-regression-nonexistent\`" "$scratch/unknown.out"; then
     cat "$scratch/unknown.out" >&2
     echo "Unknown monitor: expected a named error and exit 1, got $status" >&2
     exit 1

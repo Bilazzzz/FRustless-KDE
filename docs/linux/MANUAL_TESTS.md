@@ -197,7 +197,7 @@ Use synthetic or locally owned interactive wallpapers for these manual checks.
 | Tray menu; close window; quit | Wallpaper keeps running after close; quit stops it |
 | Start at login, reboot | App starts in the tray with the saved wallpaper |
 | Upgrade the `.deb`, log out and in | Settings kept; extension still on |
-| `sudo apt remove frame-rust` | Programs and extension gone; user folders stay |
+| `sudo apt remove frustless-kde` | Programs and extension gone; user folders stay |
 
 ## Try on desktop
 

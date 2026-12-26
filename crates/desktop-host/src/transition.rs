@@ -109,13 +109,13 @@ fn wallpaper_windows(pid: u32) -> Vec<(HWND, String)> {
         let mut class = [0u16; 64];
         // SAFETY: As above.
         let len = unsafe { GetClassNameW(hwnd, &mut class) }.max(0) as usize;
-        if !String::from_utf16_lossy(&class[..len]).starts_with("FrameRustWallpaperWindow") {
+        if !String::from_utf16_lossy(&class[..len]).starts_with("FRustlessKDEWallpaperWindow") {
             return BOOL(1);
         }
         let mut title = [0u16; 96];
         // SAFETY: As above. The title of a window of another process is read without messages.
         let len = unsafe { GetWindowTextW(hwnd, &mut title) }.max(0) as usize;
-        // The window is called "frame-rust (<monitor>)".
+        // The window is called "frustless-kde (<monitor>)".
         if let Some(monitor) = String::from_utf16_lossy(&title[..len])
             .split_once('(')
             .and_then(|(_, rest)| rest.strip_suffix(')'))

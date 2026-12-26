@@ -1,11 +1,11 @@
-# frame-rust on GNOME (Wayland)
+# frustless-kde on GNOME (Wayland)
 
-frame-rust renders live wallpapers behind all windows on every monitor of a GNOME Shell session
-on Wayland. GNOME's compositor (Mutter) has no `wlr-layer-shell`, so frame-rust uses two parts:
+frustless-kde renders live wallpapers behind all windows on every monitor of a GNOME Shell session
+on Wayland. GNOME's compositor (Mutter) has no `wlr-layer-shell`, so frustless-kde uses two parts:
 
 - the **worker** (`frame-tools run-color`, `run-scene`, `run-live2d`), which opens one ordinary
   Wayland window per monitor and draws into it with Vulkan;
-- a small **GNOME Shell extension** (`linux/gnome-shell-extension/frame-rust@zamiul-rashid.github.io`)
+- a small **GNOME Shell extension** (`linux/gnome-shell-extension/frustless-kde@bilazzzz.github.io`)
   that moves those windows behind everything, hides them from Alt-Tab, the overview and the dash,
   and tells the worker where the cursor and the monitors are and which windows cover them.
 
@@ -30,16 +30,16 @@ press **Enable** in the app's notice (or use `gnome-extensions enable` below). S
 To install it by hand from a source checkout instead, run from the repository root:
 
 ```bash
-gnome-extensions pack --extra-source=LICENSE linux/gnome-shell-extension/frame-rust@zamiul-rashid.github.io
-gnome-extensions install --force frame-rust@zamiul-rashid.github.io.shell-extension.zip
+gnome-extensions pack --extra-source=LICENSE linux/gnome-shell-extension/frustless-kde@bilazzzz.github.io
+gnome-extensions install --force frustless-kde@bilazzzz.github.io.shell-extension.zip
 ```
 
 Then **log out and log back in**. On Wayland the shell cannot load a newly installed extension
 into a running session. After logging in:
 
 ```bash
-gnome-extensions enable frame-rust@zamiul-rashid.github.io
-gnome-extensions info frame-rust@zamiul-rashid.github.io   # State: ACTIVE
+gnome-extensions enable frustless-kde@bilazzzz.github.io
+gnome-extensions info frustless-kde@bilazzzz.github.io   # State: ACTIVE
 ```
 
 The extension is enabled in the `user` and `unlock-dialog` session modes (see "Owner questions").
@@ -56,10 +56,10 @@ Ctrl-C. Press Ctrl-C (or close the terminal) to remove the wallpaper.
 
 ### What the worker and the extension do (and why they register)
 
-1. The worker checks that the extension owns `io.github.frame_rust.Wallpaper` on the session bus
+1. The worker checks that the extension owns `io.github.Bilazzzz.frustless_kde.Wallpaper` on the session bus
    and speaks protocol version 1. If not, it exits with `GnomeExtensionMissing` **before** creating
    any window.
-2. It calls `Register()` on `io.github.frame_rust.Wallpaper1`. The extension then adopts only
+2. It calls `Register()` on `io.github.Bilazzzz.frustless_kde.Wallpaper1`. The extension then adopts only
    windows that belong to a registered worker process (it binds the window's process ID to the
    caller). **Why:** any other program can set the same app id and title, and without this check it
    could make the extension pin, resize or hide an arbitrary window.
@@ -76,7 +76,7 @@ Ctrl-C. Press Ctrl-C (or close the terminal) to remove the wallpaper.
 5. **Extension restarts are handled.** The registration lives only as long as the extension
    instance. If you disable and enable the extension (or the shell restarts), the extension
    releases the wallpaper windows and forgets the worker; the worker watches the owner of
-   `io.github.frame_rust.Wallpaper`, and when the extension returns it checks `Version` and calls
+   `io.github.Bilazzzz.frustless_kde.Wallpaper`, and when the extension returns it checks `Version` and calls
    `Register()` again. The extension re-scans existing windows on enable, so the same windows are
    adopted again without restarting the worker. Without the extension a wallpaper window is an
    ordinary window that covers the desktop and applications, so after one second the worker removes
@@ -110,7 +110,7 @@ FRAME_PAUSE_SECONDS=30 cargo test -p frame-desktop-host --lib \
 ```
 
 Windows hidden by "Show Desktop" (Super+D on Ubuntu) do not count. The extension side can be
-checked in an isolated shell, without building frame-rust:
+checked in an isolated shell, without building frustless-kde:
 
 ```bash
 linux/scripts/headless-gnome.sh start wstate
@@ -157,12 +157,12 @@ cargo run -p frame-tools --release -- run-video path/to/picture.png --seconds 30
 
 ## Uninstall
 
-A packaged install is removed with `sudo apt remove frame-rust`. A copy installed by hand is in
+A packaged install is removed with `sudo apt remove frustless-kde`. A copy installed by hand is in
 your home folder and takes precedence over the package's copy. Remove a hand-installed copy with:
 
 ```bash
-gnome-extensions disable frame-rust@zamiul-rashid.github.io
-gnome-extensions uninstall frame-rust@zamiul-rashid.github.io
+gnome-extensions disable frustless-kde@bilazzzz.github.io
+gnome-extensions uninstall frustless-kde@bilazzzz.github.io
 ```
 
 Log out and in to unload it from a running session.
@@ -171,9 +171,9 @@ Log out and in to unload it from a running session.
 
 | Symptom | Cause and fix |
 |---|---|
-| `frame-rust GNOME Shell extension is not ready: missing, switched off, waiting for a new login, or not made for this GNOME version` (`GnomeExtensionMissing`) | The extension is not installed, not enabled, does not support this GNOME version (46 to 51 are supported), was installed after the session started (log out and in), runs a different protocol version, or the worker could not call `Register()`. Check `gnome-extensions info frame-rust@zamiul-rashid.github.io` and `journalctl --user -b /usr/bin/gnome-shell`. |
-| A normal window titled `frame-rust-wallpaper@<monitor>` is visible, in Alt-Tab or on the dash | The extension is off, was restarted and the worker has not re-registered yet, or it did not adopt the window (for example, it is not registered). Check `gnome-extensions info`, stop the worker, enable the extension, and run it again. |
-| `Wayland error: ...` on start | No reachable Wayland display. frame-rust needs `WAYLAND_DISPLAY` from a GNOME Wayland session; X11 sessions are not supported. |
+| `frustless-kde GNOME Shell extension is not ready: missing, switched off, waiting for a new login, or not made for this GNOME version` (`GnomeExtensionMissing`) | The extension is not installed, not enabled, does not support this GNOME version (46 to 51 are supported), was installed after the session started (log out and in), runs a different protocol version, or the worker could not call `Register()`. Check `gnome-extensions info frustless-kde@bilazzzz.github.io` and `journalctl --user -b /usr/bin/gnome-shell`. |
+| A normal window titled `frustless-kde-wallpaper@<monitor>` is visible, in Alt-Tab or on the dash | The extension is off, was restarted and the worker has not re-registered yet, or it did not adopt the window (for example, it is not registered). Check `gnome-extensions info`, stop the worker, enable the extension, and run it again. |
+| `Wayland error: ...` on start | No reachable Wayland display. frustless-kde needs `WAYLAND_DISPLAY` from a GNOME Wayland session; X11 sessions are not supported. |
 | `this Wayland compositor is not supported on Linux yet` | The compositor has no `wlr-layer-shell` and `XDG_CURRENT_DESKTOP` does not contain `GNOME`. |
 | `--span` shows one copy of the wallpaper per monitor | Span is not implemented on Linux yet; the worker logs a warning and uses one window per monitor. |
 

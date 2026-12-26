@@ -1,6 +1,6 @@
 //! Single-instance Windows enforcement (`CreateMutexW` + named auto-reset `CreateEventW`).
 //!
-//! Prevents launching duplicate `frame-rust.exe` processes: when a second instance starts,
+//! Prevents launching duplicate `frustless-kde.exe` processes: when a second instance starts,
 //! it grants foreground activation rights (`AllowSetForegroundWindow(ASFW_ANY)`), signals the
 //! already-running instance's wake event, and exits immediately with code `0`.
 
@@ -11,8 +11,8 @@ use windows::Win32::System::Threading::{
 use windows::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow};
 use windows::core::PCWSTR;
 
-const DEFAULT_MUTEX_NAME: &str = "Local\\frame-rust-ui-single-instance-v1";
-const DEFAULT_ACTIVATE_EVENT_NAME: &str = "Local\\frame-rust-ui-activate-v1";
+const DEFAULT_MUTEX_NAME: &str = "Local\\frustless-kde-ui-single-instance-v1";
+const DEFAULT_ACTIVATE_EVENT_NAME: &str = "Local\\frustless-kde-ui-activate-v1";
 
 /// RAII guard holding the per-user single-instance mutex and window-activation event.
 pub struct SingleInstanceGuard {
@@ -21,7 +21,7 @@ pub struct SingleInstanceGuard {
 }
 
 impl SingleInstanceGuard {
-    /// Attempts to claim the default `frame-rust` UI single-instance lock.
+    /// Attempts to claim the default `frustless-kde` UI single-instance lock.
     ///
     /// - Returns `Ok(Some(guard))` if this process is the primary instance.
     /// - Returns `Ok(None)` if another instance is already running (after signaling it to
@@ -46,7 +46,7 @@ impl SingleInstanceGuard {
             unsafe {
                 let _ = CloseHandle(mutex);
             }
-            // SAFETY: Permit the existing `frame-rust` process to bring its window to the foreground.
+            // SAFETY: Permit the existing `frustless-kde` process to bring its window to the foreground.
             unsafe {
                 let _ = AllowSetForegroundWindow(ASFW_ANY);
             }
@@ -128,8 +128,8 @@ mod tests {
         let unique = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos());
-        let mtx = format!("Local\\frame-rust-test-mtx-{unique}");
-        let evt = format!("Local\\frame-rust-test-evt-{unique}");
+        let mtx = format!("Local\\frustless-kde-test-mtx-{unique}");
+        let evt = format!("Local\\frustless-kde-test-evt-{unique}");
 
         let primary = SingleInstanceGuard::acquire_named(&mtx, &evt)
             .expect("first acquire succeeds")

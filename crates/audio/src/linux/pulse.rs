@@ -383,7 +383,7 @@ pub(super) struct Connection {
 
 impl Connection {
     /// Connects to the server named by `PULSE_SERVER` / `XDG_RUNTIME_DIR` as client
-    /// "frame-rust", without ever spawning one.
+    /// "frustless-kde", without ever spawning one.
     pub(super) fn open(signal: &Signal) -> Result<Self, String> {
         let api = api().ok_or("libpulse is unavailable")?;
         // SAFETY: creating a mainloop has no preconditions.
@@ -404,15 +404,15 @@ impl Connection {
                 return Err("pa_proplist_new failed".into());
             }
             for (key, value) in [
-                (c"application.name", c"frame-rust"),
-                (c"application.id", c"frame-rust"),
-                (c"application.icon_name", c"frame-rust"),
+                (c"application.name", c"frustless-kde"),
+                (c"application.id", c"frustless-kde"),
+                (c"application.icon_name", c"frustless-kde"),
             ] {
                 (conn.api.proplist_sets)(props, key.as_ptr(), value.as_ptr());
             }
             conn.context = (conn.api.context_new_with_proplist)(
                 (conn.api.mainloop_get_api)(conn.mainloop),
-                c"frame-rust".as_ptr(),
+                c"frustless-kde".as_ptr(),
                 props,
             );
             (conn.api.proplist_free)(props);

@@ -665,7 +665,7 @@ fn winhttp_https_get(host: &str, path: &str) -> Result<String, String> {
 
     let options = http::Options {
         user_agent: concat!(
-            "frame-rust/",
+            "frustless-kde/",
             env!("CARGO_PKG_VERSION"),
             " (X11; Linux x86_64)"
         ),
@@ -692,7 +692,7 @@ fn winhttp_https_post_form(host: &str, path: &str, form_body: &str) -> Result<St
     use crate::linux::http::{self, HttpError};
 
     let user_agent = concat!(
-        "frame-rust/",
+        "frustless-kde/",
         env!("CARGO_PKG_VERSION"),
         " (X11; Linux x86_64)"
     );
@@ -718,7 +718,7 @@ fn checked_redirect(url: &str) -> Result<(String, String), String> {
 #[cfg(windows)]
 fn winhttp_https_get(host: &str, path: &str) -> Result<String, String> {
     let ua = encode_wide(concat!(
-        "frame-rust/",
+        "frustless-kde/",
         env!("CARGO_PKG_VERSION"),
         " (Windows NT 10.0; Win64; x64)"
     ));
@@ -806,7 +806,7 @@ fn winhttp_https_get(host: &str, path: &str) -> Result<String, String> {
 #[cfg(windows)]
 fn winhttp_https_post_form(host: &str, path: &str, form_body: &str) -> Result<String, String> {
     let ua = encode_wide(concat!(
-        "frame-rust/",
+        "frustless-kde/",
         env!("CARGO_PKG_VERSION"),
         " (Windows NT 10.0; Win64; x64)"
     ));
@@ -1244,7 +1244,7 @@ mod tests {
         let unique = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos());
-        let base = std::env::temp_dir().join(format!("frame_rust_ws_acf_{unique}"));
+        let base = std::env::temp_dir().join(format!("frustless_kde_ws_acf_{unique}"));
         let content_dir = base.join("content").join("431960");
         let acf_path = base.join("appworkshop_431960.acf");
         fs::create_dir_all(&content_dir).unwrap();

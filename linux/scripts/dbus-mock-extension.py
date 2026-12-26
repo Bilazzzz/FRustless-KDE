@@ -1,9 +1,9 @@
 #!/usr/bin/python3
-# Mock of the frame-rust GNOME extension's D-Bus service, for the `#[ignore]`d tests of
+# Mock of the frustless-kde GNOME extension's D-Bus service, for the `#[ignore]`d tests of
 # `crates/desktop-host/src/linux/gnome.rs` (names in the `tests` module that need a bus).
 #
-# It owns `io.github.frame_rust.Wallpaper`, serves `Version`, `Register()` and `GetMonitors()`
-# on `/io/github/frame_rust/Wallpaper`, and, once a client registered, emits `CursorMoved(1920,
+# It owns `io.github.Bilazzzz.frustless_kde.Wallpaper`, serves `Version`, `Register()` and `GetMonitors()`
+# on `/io/github/Bilazzzz/frustless_kde/Wallpaper`, and, once a client registered, emits `CursorMoved(1920,
 # 540, 1)` every 100 ms **unicast to the registered sender only** (like the real extension).
 #
 #   dbus-mock-extension.py [VERSION] [failregister|state [STATE_VERSION]|flaky|mute]
@@ -13,7 +13,7 @@
 #                   `StateChanged` signal (unlocked, one maximized window)
 #     mute          never answer a property read
 #     flaky         like `state` (locked, without the later signal), and misbehave on request:
-#                   `local.FrameRustMockControl.Do(s)` on `/control` takes `mute`, `unmute`,
+#                   `local.FRustlessKDEMockControl.Do(s)` on `/control` takes `mute`, `unmute`,
 #                   `flap` (release the name and take it back, five times at once), `gone`,
 #                   `back` and `vanish` (flap, and release the name without answering the next
 #                   property read, then take it back)
@@ -38,7 +38,7 @@ STATE_SIGNATURE = "(ba(sbb)(sbbbu))"
 NO_FOCUS = ("", False, False, False, 0)
 registered = []
 XML = """
-<node><interface name="io.github.frame_rust.Wallpaper1">
+<node><interface name="io.github.Bilazzzz.frustless_kde.Wallpaper1">
   <property name="Version" type="u" access="read"/>
   <method name="Register"/>
   <method name="GetMonitors"><arg type="a(siiiidb)" direction="out" name="monitors"/></method>
@@ -81,8 +81,8 @@ def on_method(conn, sender, path, iface, method, params, inv):
 def on_get(conn, sender, path, iface, prop):
     return GLib.Variant("u", STATE_VERSION if prop == "StateVersion" else VERSION)
 
-BUS_NAME = "io.github.frame_rust.Wallpaper"
-CONTROL_XML = """<node><interface name="local.FrameRustMockControl">
+BUS_NAME = "io.github.Bilazzzz.frustless_kde.Wallpaper"
+CONTROL_XML = """<node><interface name="local.FRustlessKDEMockControl">
   <method name="Do"><arg type="s" direction="in"/></method></interface></node>"""
 faults = {"mute": MODE == "mute", "vanish": False}
 
@@ -140,13 +140,13 @@ def on_bus(conn, name):
     conn.add_filter(lose_replies)
     control = Gio.DBusNodeInfo.new_for_xml(CONTROL_XML).interfaces[0]
     conn.register_object("/control", control, on_control, None, None)
-    Gio.bus_own_name_on_connection(conn, "local.FrameRustMockControl",
+    Gio.bus_own_name_on_connection(conn, "local.FRustlessKDEMockControl",
                                    Gio.BusNameOwnerFlags.NONE, None, None)
-    conn.register_object("/io/github/frame_rust/Wallpaper", info, on_method, on_get, None)
+    conn.register_object("/io/github/Bilazzzz/frustless_kde/Wallpaper", info, on_method, on_get, None)
     def emit():
         # unicast only: no broadcast, one signal per registered worker
         for dest in registered:
-            conn.emit_signal(dest, "/io/github/frame_rust/Wallpaper", "io.github.frame_rust.Wallpaper1",
+            conn.emit_signal(dest, "/io/github/Bilazzzz/frustless_kde/Wallpaper", "io.github.Bilazzzz.frustless_kde.Wallpaper1",
                              "CursorMoved", GLib.Variant("(iii)", (1920, 540, 1)))
         return True
     GLib.timeout_add(100, emit)

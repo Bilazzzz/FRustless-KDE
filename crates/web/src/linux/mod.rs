@@ -1,7 +1,7 @@
 //! Linux web wallpapers: WebKitGTK 4.1 (through `wry`) in one GTK3 Wayland window per monitor.
 //!
 //! A Wayland surface cannot parent a widget of another connection, so each view owns a GTK
-//! toplevel (adopted by the `frame-rust` GNOME Shell extension through its app id and title) or a
+//! toplevel (adopted by the `frustless-kde` GNOME Shell extension through its app id and title) or a
 //! `gtk-layer-shell` background surface. The desktop host's own surface is never mapped.
 
 mod context;
@@ -22,7 +22,7 @@ use gtk::glib;
 use crate::error::{Result, WebError};
 
 /// Wayland `app_id` of the wallpaper toplevels; must match the desktop host and the extension.
-const APP_ID: &str = "io.github.frame_rust.Wallpaper";
+const APP_ID: &str = "io.github.Bilazzzz.frustless_kde.Wallpaper";
 
 /// Most pending events handled by one zero-duration [`pump_events_for`] call.
 const MAX_DRAIN_ITERATIONS: u32 = 256;
@@ -129,7 +129,9 @@ mod tests {
     #[test]
     fn stream_properties_extend_what_the_user_set() {
         let pulse = pulse_properties("a=1");
-        assert!(pulse.starts_with("a=1 application.id=io.github.frame_rust.Wallpaper "));
+        assert!(
+            pulse.starts_with("a=1 application.id=io.github.Bilazzzz.frustless_kde.Wallpaper ")
+        );
         assert!(pulse.contains(" state.restore-props=false"));
         assert!(pulse_properties("").starts_with("application.id="));
         let pipewire = pipewire_properties("{ a = 1 }");

@@ -80,7 +80,7 @@ pub(crate) fn make_background(
     // SAFETY: `win` is a live, unrealised `GtkWindow` and the namespace is NUL-terminated.
     unsafe {
         init(win);
-        set_namespace(win, c"frame-rust-wallpaper".as_ptr());
+        set_namespace(win, c"frustless-kde-wallpaper".as_ptr());
         set_layer(win, LAYER_BACKGROUND);
         for edge in EDGES {
             set_anchor(win, edge, 1);

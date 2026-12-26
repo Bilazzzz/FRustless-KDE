@@ -1,6 +1,6 @@
 //! First-run setup state of the GNOME Shell extension, read from `org.gnome.Shell.Extensions`
 //! (`GetExtensionInfo`, `EnableExtension`, `UserExtensionsEnabled`) and the version of the
-//! `io.github.frame_rust.Wallpaper1` service, plus the bookkeeping that keeps a wallpaper
+//! `io.github.Bilazzzz.frustless_kde.Wallpaper1` service, plus the bookkeeping that keeps a wallpaper
 //! assignment waiting for the extension and rolls back one that failed for another reason.
 
 use std::collections::{BTreeMap, HashMap};
@@ -14,13 +14,13 @@ use serde::Serialize;
 use zbus::blocking::Connection;
 use zbus::zvariant::OwnedValue;
 
-const UUID: &str = "frame-rust@zamiul-rashid.github.io";
+const UUID: &str = "frustless-kde@bilazzzz.github.io";
 const SHELL: &str = "org.gnome.Shell";
 const SHELL_PATH: &str = "/org/gnome/Shell";
 const EXTENSIONS: &str = "org.gnome.Shell.Extensions";
-const SERVICE: &str = "io.github.frame_rust.Wallpaper";
-const SERVICE_PATH: &str = "/io/github/frame_rust/Wallpaper";
-const SERVICE_INTERFACE: &str = "io.github.frame_rust.Wallpaper1";
+const SERVICE: &str = "io.github.Bilazzzz.frustless_kde.Wallpaper";
+const SERVICE_PATH: &str = "/io/github/Bilazzzz/frustless_kde/Wallpaper";
+const SERVICE_INTERFACE: &str = "io.github.Bilazzzz.frustless_kde.Wallpaper1";
 const PROTOCOL_VERSION: u32 = 1;
 /// `StateVersion` of the extension that belongs to this build (`STATE_VERSION` in `extension.js`).
 const STATE_VERSION: u32 = 2;
@@ -34,7 +34,7 @@ const ROLLBACK_WINDOW: Duration = Duration::from_secs(30);
 pub(crate) enum SetupState {
     /// Nothing; no notice is shown.
     Ready,
-    /// Wallpapers work, but the running shell still has the extension of another frame-rust
+    /// Wallpapers work, but the running shell still has the extension of another frustless-kde
     /// version (packages are upgraded without logging out), so windows and the lock screen do
     /// not pause them.
     Outdated,
@@ -94,19 +94,19 @@ pub(crate) const fn failure_text(state: SetupState) -> Option<(&'static str, &'s
         SetupState::Ready | SetupState::Outdated => return None,
         SetupState::Starting => (
             "setup.failStarting",
-            "The frame-rust GNOME extension is still starting. The wallpaper will show when it is ready.",
+            "The FRustless-KDE GNOME extension is still starting. The wallpaper will show when it is ready.",
         ),
         SetupState::NotInstalled => (
             "setup.notInstalled",
-            "Wallpapers need the frame-rust GNOME extension. Install the frame-rust package (or the extension files), then log out and back in.",
+            "Wallpapers need the FRustless-KDE GNOME extension. Install the FRustless-KDE package (or the extension files), then log out and back in.",
         ),
         SetupState::NeedsRelogin => (
             "setup.failNeedsRelogin",
-            "GNOME has not loaded the frame-rust extension yet. Log out and back in.",
+            "GNOME has not loaded the FRustless-KDE extension yet. Log out and back in.",
         ),
         SetupState::Disabled => (
             "setup.failDisabled",
-            "The frame-rust GNOME extension is turned off. Press Enable in the notice.",
+            "The FRustless-KDE GNOME extension is turned off. Press Enable in the notice.",
         ),
         SetupState::AllDisabled => (
             "setup.allDisabled",
@@ -114,11 +114,11 @@ pub(crate) const fn failure_text(state: SetupState) -> Option<(&'static str, &'s
         ),
         SetupState::Unsupported => (
             "setup.failUnsupported",
-            "The frame-rust GNOME extension does not support this GNOME version. Look for a newer frame-rust release.",
+            "The FRustless-KDE GNOME extension does not support this GNOME version. Look for a newer FRustless-KDE release.",
         ),
         SetupState::Error => (
             "setup.error",
-            "GNOME could not load the frame-rust extension. Check the Extensions app for details.",
+            "GNOME could not load the FRustless-KDE extension. Check the Extensions app for details.",
         ),
     })
 }
@@ -447,7 +447,7 @@ mod tests {
         }
         assert!(include_str!("../../assets/app.js").contains("outdated: [\"setup.outdated\""));
         let extension = include_str!(
-            "../../../../linux/gnome-shell-extension/frame-rust@zamiul-rashid.github.io/extension.js"
+            "../../../../linux/gnome-shell-extension/frustless-kde@bilazzzz.github.io/extension.js"
         );
         assert!(extension.contains(&format!("const STATE_VERSION = {STATE_VERSION};")));
         assert!(extension.contains(&format!("const PROTOCOL_VERSION = {PROTOCOL_VERSION};")));

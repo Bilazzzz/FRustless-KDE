@@ -29,9 +29,9 @@ impl Drop for Owned {
 
 fn set_mock(name: &str, on: bool) -> bool {
     Command::new("gdbus")
-        .args(["call", "--system", "--dest", "local.FrameRustMockSystem"])
+        .args(["call", "--system", "--dest", "local.FRustlessKDEMockSystem"])
         .args(["--object-path", "/mock", "--method"])
-        .args(["local.FrameRustMockSystem.Set", name, &on.to_string()])
+        .args(["local.FRustlessKDEMockSystem.Set", name, &on.to_string()])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status()

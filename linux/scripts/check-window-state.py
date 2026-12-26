@@ -1,6 +1,6 @@
 #!/usr/bin/python3
 # Live check of the extension's window state (`Register`, `GetState`, `StateChanged`) with real
-# client windows, over D-Bus only (no frame-rust binary needed).
+# client windows, over D-Bus only (no frustless-kde binary needed).
 #
 # Run it ONLY inside the isolated shell of headless-gnome.sh, started with a single monitor or more:
 #
@@ -33,8 +33,8 @@ from gi.repository import Gio, GLib
 if "frame-headless" not in os.environ.get("XDG_RUNTIME_DIR", ""):
     sys.exit("refusing: run through headless-gnome.sh run")
 
-NAME = "io.github.frame_rust.Wallpaper"
-PATH = "/io/github/frame_rust/Wallpaper"
+NAME = "io.github.Bilazzzz.frustless_kde.Wallpaper"
+PATH = "/io/github/Bilazzzz/frustless_kde/Wallpaper"
 bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
 context = GLib.MainContext.default()
 last_signal = [None]
@@ -54,8 +54,8 @@ def call(method, args=None, name=NAME, path=PATH, interface=NAME + "1"):
 
 
 def helper(method, args=None):
-    name = "local.FrameRustTestHelper"
-    call(method, args, name, "/local/FrameRustTestHelper", name)
+    name = "local.FRustlessKDETestHelper"
+    call(method, args, name, "/local/FRustlessKDETestHelper", name)
 
 
 def window(title, action):
@@ -90,13 +90,13 @@ except GLib.Error:
     print("ok   GetState refused before Register()")
 # The lock screen only keeps extensions that the settings (in memory here) enable.
 helper("PersistEnabled", GLib.Variant("(as)", ([
-    "frame-rust@zamiul-rashid.github.io", "frame-rust-test-helper@local"],)))
+    "frustless-kde@bilazzzz.github.io", "frustless-kde-test-helper@local"],)))
 call("Register")
 # `StateChanged` goes only to workers that have asked for the state.
 call("GetState")
 clients = [subprocess.Popen([sys.executable, __file__, "--window", app_id, title])
-           for app_id, title in (("local.FrameRust.Client", "client"),
-                                 ("io.github.frame_rust.Manager", "manager"))]
+           for app_id, title in (("local.FRustlessKDE.Client", "client"),
+                                 ("io.github.Bilazzzz.frustless_kde.Manager", "manager"))]
 try:
     pump(4.0)
     window("client", "activate")

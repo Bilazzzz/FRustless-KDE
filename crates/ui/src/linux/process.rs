@@ -163,22 +163,33 @@ pub(crate) fn release_large_buffers() {
     }
 }
 
-/// Locates the `frame-tools` worker next to this executable: `<dir>/bin/frame-tools`, then
-/// `<dir>/frame-tools`. The working directory and `PATH` are never searched, so a planted
+/// Locates the installed `frustless-kde-tools` worker, or `frame-tools` in Cargo trees. The working directory and `PATH` are never searched, so a planted
 /// binary cannot be picked up. The result is always absolute; when nothing is installed it is
 /// the sibling path, so spawning it fails with a clear error.
 pub(crate) fn resolve_worker_executable() -> PathBuf {
     // `/proc/self/exe` is already free of symlinks. Once an upgrade replaces the binary the
     // kernel appends " (deleted)" to the file name only, so the directory stays right
     // (canonicalizing that name would fail).
-    let dir = std::env::current_exe()
-        .ok()
-        .and_then(|exe| exe.parent().map(Path::to_path_buf));
-    // `current_exe` only fails without `/proc`; name a path that cannot exist.
-    find_worker(&dir.unwrap_or_else(|| PathBuf::from("/proc/self/no-executable-dir")))
+    let Ok(exe) = std::env::current_exe() else {
+        return PathBuf::from("/proc/self/no-executable-dir/frustless-kde-tools");
+    };
+    worker_for_manager(&exe)
 }
 
-/// [`resolve_worker_executable`] for the executable directory `dir`.
+fn worker_for_manager(exe: &Path) -> PathBuf {
+    let dir = exe
+        .parent()
+        .unwrap_or(Path::new("/proc/self/no-executable-dir"));
+    // Never pick up the original worker, including during an in-place update.
+    if matches!(
+        exe.file_name().and_then(|s| s.to_str()),
+        Some("frustless-kde" | "frustless-kde (deleted)")
+    ) {
+        return dir.join("frustless-kde-tools");
+    }
+    find_worker(dir)
+}
+
 fn find_worker(dir: &Path) -> PathBuf {
     const NAME: &str = "frame-tools";
     let sibling = dir.join(NAME);
@@ -214,6 +225,12 @@ mod tests {
         assert_eq!(find_worker(&dir), dir.join("frame-tools"));
         std::fs::write(dir.join("bin/frame-tools"), "").unwrap();
         assert_eq!(find_worker(&dir), dir.join("bin/frame-tools"));
+        for name in ["frustless-kde", "frustless-kde (deleted)"] {
+            assert_eq!(
+                worker_for_manager(&dir.join(name)),
+                dir.join("frustless-kde-tools")
+            );
+        }
         std::fs::remove_dir_all(&root).unwrap();
         assert!(resolve_worker_executable().is_absolute());
     }

@@ -21,10 +21,10 @@ use webkit2gtk::{
 
 use crate::error::{Result, WebError};
 
-/// Returns `base/frame-rust/webview-wallpaper/<id>`, falling back to the temporary directory.
+/// Returns `base/frustless-kde/webview-wallpaper/<id>`, falling back to the temporary directory.
 fn storage_dir(base: Option<PathBuf>, id: &str) -> PathBuf {
     base.unwrap_or_else(std::env::temp_dir)
-        .join("frame-rust")
+        .join("frustless-kde")
         .join("webview-wallpaper")
         .join(id)
 }

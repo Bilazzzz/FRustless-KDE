@@ -1,9 +1,13 @@
 name: Release
 
 on:
-  push:
-    tags:
-      - "v*"
+  # Never publish from a push. After owner approval, run this workflow on a version tag.
+  workflow_dispatch:
+    inputs:
+      approved_tag:
+        description: 'Owner-approved release tag (must match the selected tag ref)'
+        required: true
+        type: string
 
 permissions:
   contents: write
@@ -15,6 +19,7 @@ env:
 
 jobs:
   build-windows-release:
+    if: startsWith(github.ref, 'refs/tags/v') && github.ref_name == inputs.approved_tag
     name: Build Windows MSI & Portable ZIP
     runs-on: windows-latest
     steps:
@@ -70,14 +75,14 @@ jobs:
           $tag = "${{ github.ref_name }}"
           $ver = ($tag.TrimStart("v") -split "-")[0]
           New-Item -ItemType Directory -Force -Path dist/stage/bin | Out-Null
-          Copy-Item target/release/frame-ui.exe dist/stage/frame-rust.exe
+          Copy-Item target/release/frame-ui.exe dist/stage/frustless-kde.exe
           Copy-Item target/release/frame-tools.exe dist/stage/bin/frame-tools.exe
           Copy-Item third_party/mpv/libmpv-2.dll dist/stage/bin/libmpv-2.dll
           Copy-Item LICENSE dist/stage/LICENSE
           Copy-Item THIRD_PARTY_NOTICES.txt dist/stage/THIRD_PARTY_NOTICES.txt
 
-          $msiOut = "dist/frame-rust-$tag-win64-setup.msi"
-          wix build installer/frame-rust.wxs `
+          $msiOut = "dist/frustless-kde-$tag-win64-setup.msi"
+          wix build installer/frustless-kde.wxs `
             -ext WixToolset.UI.wixext `
             -ext WixToolset.Util.wixext `
             -d Version="$ver" `
@@ -86,7 +91,7 @@ jobs:
             -arch x64 `
             -o "$msiOut"
 
-          $zipOut = "dist/frame-rust-$tag-win64-portable.zip"
+          $zipOut = "dist/frustless-kde-$tag-win64-portable.zip"
           Compress-Archive -Path dist/stage/* -DestinationPath "$zipOut" -Force
 
           $hashes = @(
@@ -99,20 +104,20 @@ jobs:
         uses: actions/attest-build-provenance@v2
         with:
           subject-path: |
-            dist/frame-rust-*-win64-setup.msi
-            dist/frame-rust-*-win64-portable.zip
+            dist/frustless-kde-*-win64-setup.msi
+            dist/frustless-kde-*-win64-portable.zip
 
       - name: Upload release assets to GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          name: frame-rust ${{ github.ref_name }}
+          name: frustless-kde ${{ github.ref_name }}
           files: |
-            dist/frame-rust-*-win64-setup.msi
-            dist/frame-rust-*-win64-portable.zip
+            dist/frustless-kde-*-win64-setup.msi
+            dist/frustless-kde-*-win64-portable.zip
             dist/SHA256SUMS.txt
           generate_release_notes: true
           # 3.2.0 is checked by hand before it is offered to the in-app updater.
-          prerelease: ${{ github.ref_name == 'v3.3.0' }}
+          draft: true
 
   build-linux-release:
     name: Build Linux .deb
@@ -166,7 +171,7 @@ jobs:
             dist/*.deb
             dist/SHA256SUMS-linux.txt
           fail_on_unmatched_files: true
-          prerelease: ${{ github.ref_name == 'v3.3.0' }}
+          draft: true
 
   build-arch-release:
     name: Build Arch Linux package
@@ -189,25 +194,25 @@ jobs:
         run: linux/packaging/check-release-tag.sh "$TAG"
 
       - name: Build Arch package
-        run: ARCH_PACMAN_CACHE="$RUNNER_TEMP/frame-rust-arch-cache" linux/packaging/build-arch-in-container.sh --out dist
+        run: ARCH_PACMAN_CACHE="$RUNNER_TEMP/frustless-kde-arch-cache" linux/packaging/build-arch-in-container.sh --out dist
 
       - name: Install, check and remove the Arch package
-        run: ARCH_PACMAN_CACHE="$RUNNER_TEMP/frame-rust-arch-cache" linux/packaging/test-arch-in-container.sh dist/frame-rust-git-*.pkg.tar.zst
+        run: ARCH_PACMAN_CACHE="$RUNNER_TEMP/frustless-kde-arch-cache" linux/packaging/test-arch-in-container.sh dist/frustless-kde-git-*.pkg.tar.zst
 
       - name: Write checksums
         working-directory: dist
-        run: sha256sum -- frame-rust-git-*.pkg.tar.zst > SHA256SUMS-arch.txt
+        run: sha256sum -- frustless-kde-git-*.pkg.tar.zst > SHA256SUMS-arch.txt
 
       - name: Attest build provenance
         uses: actions/attest-build-provenance@v2
         with:
-          subject-path: dist/frame-rust-git-*.pkg.tar.zst
+          subject-path: dist/frustless-kde-git-*.pkg.tar.zst
 
       - name: Upload release assets to GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            dist/frame-rust-git-*.pkg.tar.zst
+            dist/frustless-kde-git-*.pkg.tar.zst
             dist/SHA256SUMS-arch.txt
           fail_on_unmatched_files: true
-          prerelease: ${{ github.ref_name == 'v3.3.0' }}
+          draft: true

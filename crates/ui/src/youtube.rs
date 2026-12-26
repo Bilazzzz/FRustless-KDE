@@ -85,7 +85,7 @@ pub struct YouTubePreview {
     pub thumbnail_url: String,
     /// Highest vertical video resolution reported (`0` if unknown).
     pub max_height: u32,
-    /// `true` if this video is already downloaded in `%LOCALAPPDATA%\frame-rust\downloads\`.
+    /// `true` if this video is already downloaded in `%LOCALAPPDATA%\frustless-kde\downloads\`.
     pub has_existing: bool,
 }
 
@@ -369,7 +369,7 @@ pub fn probe_youtube_url(
 }
 
 /// Downloads a YouTube video using external `yt-dlp` into
-/// `%LOCALAPPDATA%\frame-rust\downloads\yt-<id_lower>-<hash8>\`, generates a clean `preview.jpg`
+/// `%LOCALAPPDATA%\frustless-kde\downloads\yt-<id_lower>-<hash8>\`, generates a clean `preview.jpg`
 /// and Wallpaper Engine–compatible `project.json`, and returns the wallpaper folder path.
 pub fn download_youtube_wallpaper_with_progress<F>(
     req: &YouTubeDownloadRequest,
