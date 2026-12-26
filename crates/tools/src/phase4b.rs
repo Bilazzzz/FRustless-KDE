@@ -169,14 +169,14 @@ fn play_pointer(
     }
 }
 
-/// `frame-tools render-scene <scene-dir-or-pkg> --out <out.png> [--size WxH] [--time 0.0] [--we-assets <path>]`
+/// `frame-tools render-scene <scene-dir-or-pkg> --out <out.png> [--aa off|fxaa|msaa2x|msaa4x|msaa8x] [--size WxH] [--time 0.0] [--we-assets <path>]`
 pub(crate) fn cmd_render_scene(args: &[String]) -> Result<(), String> {
     let scene_path = args
         .first()
         .filter(|a| !a.starts_with("--"))
         .map(PathBuf::from)
         .ok_or_else(|| {
-            "Usage: frame-tools render-scene <scene-dir-or-pkg> --out <out.png> [--size 1920x1080] [--time 0.0] [--we-assets <path>]".to_string()
+            "Usage: frame-tools render-scene <scene-dir-or-pkg> --out <out.png> [--aa off|fxaa|msaa2x|msaa4x|msaa8x] [--size 1920x1080] [--time 0.0] [--we-assets <path>]".to_string()
         })?;
 
     let out_path = parse_str_flag(args, "--out")
@@ -867,6 +867,7 @@ pub(crate) fn cmd_run_scene(args: &[String]) -> Result<(), String> {
         bundle.renderer.target_format(),
         bundle.gpu.supports_bc_compression()
     );
+    println!("Scene AA     : {:?}", rep.scene_aa);
     println!(
         "Scene Stats  : ortho={}x{}, layers={} (skipped={}), effects={} ({} passes), particles={}, puppets={}, models3d={}, texts={}, scripts={}, sounds={}, lights={}, bc_tex={}, uncomp_tex={}, we_shaders={}",
         rep.ortho_size.0,

@@ -4620,15 +4620,18 @@ impl SceneRenderer {
             // Apply per-object `instance` material overrides (`textures`, `combos`, `constantshadervalues`),
             // e.g. Workshop `solid_instance_model` layers that swap `util/white` for a custom icon `.tex`.
             let mut mat_pass = mat_pass;
-            if point_count > 0
-                && matches!(
-                    mat_pass.shader.as_deref(),
-                    Some("genericimage3" | "generic3")
-                )
-            {
-                mat_pass
-                    .combos
-                    .insert("LIGHTS_POINT".into(), point_count.into());
+            if matches!(
+                mat_pass.shader.as_deref(),
+                Some("genericimage3" | "generic3")
+            ) {
+                if matches!(camera_mode, SceneCameraMode::Ortho) {
+                    mat_pass.combos.insert("SCENE_ORTHO".into(), 1.into());
+                }
+                if point_count > 0 {
+                    mat_pass
+                        .combos
+                        .insert("LIGHTS_POINT".into(), point_count.into());
+                }
             }
             if let Some(inst) = obj.instance.as_ref().and_then(Value::as_object) {
                 if let Some(tex_arr) = inst.get("textures").and_then(Value::as_array) {
@@ -17254,6 +17257,54 @@ void main() {
         let pkg = PkgArchive::from_bytes(build_synthetic_pkg("PKGV0002", files)).expect("pkg");
         let assets = SceneAssetSource::from_parts(Some(pkg), None, None);
         SceneRenderer::load_offscreen(gpu, &assets).expect("load scene")
+    }
+
+    #[test]
+    fn scripted_point_light_reaches_earlier_ortho_layers_and_keeps_hdr_intensity() {
+        let gpu = headless_gpu();
+        let white = build_synthetic_tex_v3(0, 0, 4, 4, 4, 4, -1, false, &[255; 64]);
+        let scene = br#"{
+            "general":{"orthogonalprojection":{"width":64,"height":64}},
+            "objects":[
+                {"name":"Plane","image":"models/bg.json","origin":"32 32 0","size":"64 64"},
+                {"name":"Hidden","light":"lpoint","visible":false},
+                {"name":"Lamp","light":"lpoint","origin":"32 32 16","radius":64,"color":"1 1 1",
+                 "intensity":{"value":1,"script":"export function update(value) { return value + 1; }"}}
+            ]}
+        "#;
+        let vertex = br#"
+            uniform mat4 g_ModelViewProjectionMatrix;
+            attribute vec3 a_Position;
+            attribute vec2 a_TexCoord;
+            varying vec2 v_TexCoord;
+            void main(){ gl_Position = mul(vec4(a_Position,1.0), g_ModelViewProjectionMatrix); v_TexCoord=a_TexCoord; }
+        "#;
+        let frag = br#"
+            uniform sampler2D g_Texture0;
+            varying vec2 v_TexCoord;
+            #if LIGHTS_POINT == 1 && SCENE_ORTHO
+            uniform vec4 g_LPoint_Color[LIGHTS_POINT];
+            uniform vec4 g_LPoint_Origin[LIGHTS_POINT];
+            #endif
+            void main(){
+                vec3 c=vec3(0.0);
+                #if LIGHTS_POINT == 1 && SCENE_ORTHO
+                c=vec3(g_LPoint_Color[0].r/4.0, g_LPoint_Color[0].w/128.0, g_LPoint_Origin[0].z/64.0);
+                #endif
+                gl_FragColor=texSample2D(g_Texture0,v_TexCoord)*vec4(c,1.0);
+            }
+        "#;
+        let renderer = load_test_scene(&gpu, &[
+            ("scene.json",scene), ("models/bg.json",br#"{"material":"materials/bg.json"}"#),
+            ("materials/bg.json",br#"{"passes":[{"shader":"genericimage3","textures":["bg"],"combos":{"LIGHTING":1}}]}"#),
+            ("materials/bg.tex",&white), ("shaders/genericimage3.vert",vertex),("shaders/genericimage3.frag",frag),
+        ]);
+        assert_eq!(renderer.report().lights_loaded, 1);
+        for (time, red) in [(0.0, 128), (0.1, 191)] {
+            let rgba = renderer.render_to_rgba(&gpu, 64, 64, time, None).unwrap();
+            let pixel = color_at(&rgba, 32, 32);
+            assert!(is_near(pixel, [red, 128, 64]), "{pixel:?}");
+        }
     }
 
     #[test]

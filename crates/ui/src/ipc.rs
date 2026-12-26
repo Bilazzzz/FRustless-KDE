@@ -2113,6 +2113,35 @@ mod tests {
     }
 
     #[test]
+    fn scene_aa_round_trips_through_save_settings_and_existing_profiles() {
+        let old: AppSettings = serde_json::from_str("{}").unwrap();
+        assert_eq!(old.scene_aa, frame_scene::config::SceneAa::Off);
+        for mode in ["off", "fxaa", "msaa2x", "msaa4x", "msaa8x"] {
+            let request: UiRequest = serde_json::from_value(serde_json::json!({
+                "cmd":"saveSettings", "scene_aa":mode, "target_fps":30, "master_volume":50,
+                "muted":false, "pause_on_fullscreen":true, "pause_on_maximized":false,
+                "pause_on_battery_saver":true, "high_perf_gpu":false, "extra_library_dirs":[]
+            }))
+            .unwrap();
+            let UiRequest::SaveSettings {
+                scene_aa: Some(scene_aa),
+                ..
+            } = request
+            else {
+                panic!("missing AA mode");
+            };
+            let settings = AppSettings {
+                scene_aa,
+                ..AppSettings::default()
+            };
+            let loaded: AppSettings =
+                serde_json::from_slice(&serde_json::to_vec(&settings).unwrap()).unwrap();
+            let dto = UiSettingsDto::from(&loaded);
+            assert_eq!(serde_json::to_value(dto).unwrap()["sceneAa"], mode);
+        }
+    }
+
+    #[test]
     fn web_pointer_input_toggle_round_trips_through_manager_settings() {
         let request: UiRequest = serde_json::from_str(
             r#"{"cmd":"saveSettings","target_fps":30,"master_volume":50,"muted":false,"pause_on_fullscreen":true,"pause_on_maximized":false,"pause_on_battery_saver":true,"high_perf_gpu":false,"allow_web_pointer_input":true,"extra_library_dirs":[]}"#,
