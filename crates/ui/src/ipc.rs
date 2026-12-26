@@ -659,6 +659,10 @@ pub struct UiWallpaperItem {
     pub path: String,
     /// Normalized lowercase path key for matching assignments.
     pub norm_key: String,
+    /// When the wallpaper appeared here and when it last changed, in seconds since 1970; 0 if the
+    /// file system does not say.
+    pub added_at: u64,
+    pub updated_at: u64,
     /// Custom-protocol URL for full-res / animated `preview.gif` / `preview.jpg`, if available.
     pub preview_url: Option<String>,
     /// Custom-protocol URL for cached static JPEG grid thumbnail (`?mode=thumb`).
@@ -1210,6 +1214,8 @@ fn imported_path_to_ui(
             source: "Imported".to_string(),
             path: path.to_string_lossy().into_owned(),
             norm_key: norm_key.to_string(),
+            added_at: file_times(path).0,
+            updated_at: file_times(path).1,
             preview_url,
             preview_thumb_url,
             preview_is_animated,
@@ -1304,6 +1310,8 @@ fn imported_path_to_ui(
         source: "Imported".to_string(),
         path: path.to_string_lossy().into_owned(),
         norm_key: norm_key.to_string(),
+        added_at: file_times(path).0,
+        updated_at: file_times(path).1,
         preview_url,
         preview_thumb_url,
         preview_is_animated,
@@ -1334,6 +1342,24 @@ fn imported_path_to_ui(
         position_y: disp.position_y,
         stop_after: stop_after_to_ui(disp.stop_after),
     })
+}
+
+/// When the wallpaper at `path` appeared and when it last changed, in seconds since 1970. For a
+/// Workshop item those are when Steam downloaded it and when it last updated it.
+fn file_times(path: &Path) -> (u64, u64) {
+    let seconds = |time: std::io::Result<std::time::SystemTime>| {
+        time.ok()
+            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+            .map_or(0, |since| since.as_secs())
+    };
+    let Ok(meta) = std::fs::metadata(path) else {
+        return (0, 0);
+    };
+    let project = std::fs::metadata(path.join("project.json")).ok();
+    let changed = seconds(project.as_ref().unwrap_or(&meta).modified());
+    // Not every file system records a creation time.
+    let added = seconds(meta.created());
+    (if added == 0 { changed } else { added }, changed)
 }
 
 fn wallpaper_entry_to_ui(
@@ -1371,6 +1397,8 @@ fn wallpaper_entry_to_ui(
         .map(strip_html_tags)
         .filter(|s| !s.is_empty());
 
+    let (added_at, updated_at) = file_times(&entry.dir);
+
     UiWallpaperItem {
         key: key.to_string(),
         id: entry.id.clone(),
@@ -1379,6 +1407,8 @@ fn wallpaper_entry_to_ui(
         source: entry.source.label().to_string(),
         path: entry.dir.to_string_lossy().into_owned(),
         norm_key: normalize_wallpaper_key(&entry.dir),
+        added_at,
+        updated_at,
         preview_url,
         preview_thumb_url,
         preview_is_animated,
