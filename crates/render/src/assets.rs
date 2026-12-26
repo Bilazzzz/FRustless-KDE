@@ -20,6 +20,7 @@ pub struct SceneAssetSource {
     pkg: Option<PkgArchive>,
     scene_dir: Option<PathBuf>,
     we_assets_dir: Option<PathBuf>,
+    preset_dir: Option<PathBuf>,
     property_overrides: std::collections::BTreeMap<String, serde_json::Value>,
 }
 
@@ -61,6 +62,7 @@ impl SceneAssetSource {
             pkg,
             scene_dir,
             we_assets_dir,
+            preset_dir: None,
             property_overrides: std::collections::BTreeMap::new(),
         })
     }
@@ -76,8 +78,42 @@ impl SceneAssetSource {
             pkg,
             scene_dir,
             we_assets_dir,
+            preset_dir: None,
             property_overrides: std::collections::BTreeMap::new(),
         }
+    }
+
+    /// A Workshop preset owns its imported files, but never overrides scene code or shaders.
+    #[must_use]
+    pub fn with_preset(mut self, dir: &Path) -> Self {
+        if let Ok(project) = frame_scene::WallpaperProject::load_from_dir(dir) {
+            self.preset_dir = Some(dir.to_owned());
+            self.property_overrides.extend(project.preset_overrides());
+        }
+        self
+    }
+
+    /// A property is data supplied by an untrusted project, not permission to open host files.
+    pub(crate) fn read_property_image(&self, path: &str) -> Option<Vec<u8>> {
+        const MAX_ENCODED: u64 = 128 * 1024 * 1024;
+        if path.trim_start().starts_with(['/', '\\']) {
+            return None;
+        }
+        let name = normalize_virtual_path(path)?;
+        let read_in = |root: &Path| {
+            let file = find_asset_file(root, &name)?.canonicalize().ok()?;
+            if !file.starts_with(root.canonicalize().ok()?) {
+                return None;
+            }
+            read_file(&file, MAX_ENCODED).ok()
+        };
+        if let Some(data) = self.preset_dir.as_deref().and_then(read_in) {
+            return Some(data);
+        }
+        if let Some(bytes) = self.pkg.as_ref().and_then(|pkg| pkg.get_bytes(&name)) {
+            return (bytes.len() as u64 <= MAX_ENCODED).then(|| bytes.to_vec());
+        }
+        self.scene_dir.as_deref().and_then(read_in)
     }
 
     /// Applies persistent or UI-edited `project.json` user property overrides on top of defaults.
@@ -86,7 +122,7 @@ impl SceneAssetSource {
         mut self,
         overrides: std::collections::BTreeMap<String, serde_json::Value>,
     ) -> Self {
-        self.property_overrides = overrides;
+        self.property_overrides.extend(overrides);
         self
     }
 
@@ -532,6 +568,47 @@ pub(crate) fn normalize_virtual_path(path: &str) -> Option<String> {
 mod tests {
     use super::*;
     use frame_pkg::build_synthetic_pkg;
+
+    #[test]
+    fn imported_images_are_relative_to_the_preset_not_the_host() {
+        let root = std::env::temp_dir().join(format!("frustless-preset-{}", std::process::id()));
+        let scene = root.join("base");
+        let preset = root.join("preset");
+        for (dir, data) in [(&scene, "base"), (&preset, "preset")] {
+            fs::create_dir_all(dir.join("files")).unwrap();
+            fs::write(dir.join("files/image.jpg"), data).unwrap();
+        }
+        fs::write(
+            preset.join("project.json"),
+            r#"{"preset":{"photo":"files/image.jpg","scale":1}}"#,
+        )
+        .unwrap();
+        let assets = SceneAssetSource::from_parts(None, Some(scene), None)
+            .with_preset(&preset)
+            .with_user_property_overrides([("scale".into(), 2.into())].into());
+        let props = assets.load_user_property_defaults();
+        assert_eq!(props["scale"], 2);
+        assert_eq!(props["photo"], "files/image.jpg");
+        assert_eq!(
+            assets.read_property_image(r"files\image.jpg").unwrap(),
+            b"preset"
+        );
+        assert_eq!(assets.read_bytes("files/image.jpg").unwrap(), b"base");
+        fs::write(root.join("outside.jpg"), "outside").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(root.join("outside.jpg"), preset.join("link.jpg")).unwrap();
+        for bad in [
+            "/files/image.jpg",
+            "../outside.jpg",
+            r"..\outside.jpg",
+            "link.jpg",
+            "file:///files/image.jpg",
+            r"C:\files\image.jpg",
+        ] {
+            assert!(assets.read_property_image(bad).is_none(), "{bad}");
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn names_from_a_wallpaper_stay_inside_the_asset_folders() {

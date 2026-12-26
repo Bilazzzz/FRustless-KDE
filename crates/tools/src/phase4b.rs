@@ -214,13 +214,8 @@ pub(crate) fn cmd_render_scene(args: &[String]) -> Result<(), String> {
 
     let mut assets =
         SceneAssetSource::open(&scene_path, we_assets.as_deref()).map_err(|e| e.to_string())?;
-    if let Some(ref pdir) = preset_dir
-        && let Ok(pproj) = frame_scene::WallpaperProject::load_from_dir(pdir)
-    {
-        let preset_ov = pproj.preset_overrides();
-        if !preset_ov.is_empty() {
-            assets = assets.with_user_property_overrides(preset_ov);
-        }
+    if let Some(ref pdir) = preset_dir {
+        assets = assets.with_preset(pdir);
     }
     let mut quality = SceneQualityConfig {
         skip_text,
@@ -551,10 +546,8 @@ impl SceneRenderBundle {
             SceneAssetSource::open(scene_path, we_assets).map_err(|e| e.to_string())?;
         let mut quality = SceneQualityConfig::default();
         let mut merged_overrides = std::collections::BTreeMap::new();
-        if let Some(pdir) = preset_dir
-            && let Ok(pproj) = frame_scene::WallpaperProject::load_from_dir(pdir)
-        {
-            merged_overrides.extend(pproj.preset_overrides());
+        if let Some(pdir) = preset_dir {
+            assets = assets.with_preset(pdir);
         }
         if let Ok(settings) =
             frame_scene::AppSettings::load_or_default(&frame_scene::AppSettings::default_path())

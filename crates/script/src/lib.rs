@@ -31,6 +31,8 @@ const SCRIPT_CALL_TIMEOUT_MS: u64 = 50;
 pub enum ScriptError {
     /// QuickJS runtime/context initialization failed.
     RuntimeInit(String),
+    /// The script started successfully but threw during a property update.
+    Update(String),
     /// Script source failed to parse, compile, or instantiate.
     Compile {
         /// Human-readable property label (e.g. `"Clock.text"`).
@@ -44,6 +46,7 @@ impl std::fmt::Display for ScriptError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::RuntimeInit(msg) => write!(f, "SceneScript runtime init failed: {msg}"),
+            Self::Update(msg) => write!(f, "update() failed: {msg}"),
             Self::Compile { label, message } => {
                 write!(f, "SceneScript compile failed for `{label}`: {message}")
             }
@@ -1469,12 +1472,12 @@ impl SceneScriptEngine {
         }
         let result = self.with_timeout(|ctx| {
             let eval_fn: Function = ctx.globals().get("__weEvalUpdate").map_err(|_| {
-                ScriptError::RuntimeInit(format_js_error(&ctx, rquickjs::Error::Exception))
+                ScriptError::Update(format_js_error(&ctx, rquickjs::Error::Exception))
             })?;
             let arg = script_value_to_js(&ctx, fallback)?;
             let out: JsValue = eval_fn
                 .call((handle.0 as u32, arg))
-                .map_err(|e| ScriptError::RuntimeInit(format_js_error(&ctx, e)))?;
+                .map_err(|e| ScriptError::Update(format_js_error(&ctx, e)))?;
             Ok(js_to_script_value(&out, fallback))
         });
 

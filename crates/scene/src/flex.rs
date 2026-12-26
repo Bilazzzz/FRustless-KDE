@@ -176,6 +176,24 @@ where
     }
 }
 
+/// Overrides and effects are addressed by index. A null or unusable slot must
+/// not shift later overrides to a different GPU pass, or discard the layer.
+pub fn vec_slots<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: DeserializeOwned + Default,
+{
+    let slots = Option::<Value>::deserialize(deserializer)?;
+    Ok(match slots {
+        Some(Value::Array(items)) => items
+            .into_iter()
+            .map(|v| serde_json::from_value(v).unwrap_or_default())
+            .collect(),
+        Some(v @ Value::Object(_)) => vec![serde_json::from_value(v).unwrap_or_default()],
+        _ => Vec::new(),
+    })
+}
+
 /// Deserializes `Vec<Option<String>>` (e.g. material `textures` slots) tolerating `null`
 /// arrays and non-string entries without failing.
 pub fn vec_opt_string<'de, D>(deserializer: D) -> Result<Vec<Option<String>>, D::Error>

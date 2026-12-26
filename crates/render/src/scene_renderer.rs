@@ -1312,7 +1312,7 @@ struct CompactStageUniforms {
 /// by 5×–8× on multi-effect scenes with zero aliasing.
 #[derive(Default)]
 struct RenderTargetPool {
-    slots: HashMap<TargetSize, Vec<Arc<GpuTexture>>>,
+    slots: HashMap<(TargetSize, usize), Arc<GpuTexture>>,
     tinted_images: HashMap<TargetSize, Arc<GpuTexture>>,
 }
 
@@ -1324,12 +1324,11 @@ impl RenderTargetPool {
         slot: usize,
     ) -> Arc<GpuTexture> {
         let size = size.into();
-        let entry = self.slots.entry(size).or_default();
-        while entry.len() <= slot {
-            let label = format!("rt-pool-{}x{}-{}", size.drawn.0, size.drawn.1, entry.len());
-            entry.push(size.allocate(gpu, &label));
-        }
-        Arc::clone(&entry[slot])
+        // A sparse pool avoids allocating all preceding slots for a unique format or size.
+        Arc::clone(self.slots.entry((size, slot)).or_insert_with(|| {
+            let label = format!("rt-pool-{}x{}-{slot}", size.drawn.0, size.drawn.1);
+            size.allocate(gpu, &label)
+        }))
     }
 
     /// Target for the image of a layer with its color and opacity. No effect writes to it.
@@ -1345,6 +1344,7 @@ impl RenderTargetPool {
 /// Size of an image that effects draw.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct TargetSize {
+    format: wgpu::TextureFormat,
     drawn: (u32, u32),
     /// Size that shaders take it to have, if it is drawn at the size its layer has on screen. An
     /// effect that measures in pixels then looks the same at any size.
@@ -1354,6 +1354,7 @@ struct TargetSize {
 impl TargetSize {
     const fn of(target: &GpuTexture) -> Self {
         Self {
+            format: target.format,
             drawn: target.texture_size,
             nominal: target.shader_size,
         }
@@ -1361,7 +1362,7 @@ impl TargetSize {
 
     fn allocate(self, gpu: &GpuContext, label: &str) -> Arc<GpuTexture> {
         let (width, height) = self.drawn;
-        let mut target = GpuTexture::render_target(gpu, width, height, OFFSCREEN_FORMAT, label);
+        let mut target = GpuTexture::render_target(gpu, width, height, self.format, label);
         target.shader_size = self.nominal;
         Arc::new(target)
     }
@@ -1370,6 +1371,7 @@ impl TargetSize {
 impl From<(u32, u32)> for TargetSize {
     fn from((width, height): (u32, u32)) -> Self {
         Self {
+            format: OFFSCREEN_FORMAT,
             drawn: (width.max(1), height.max(1)),
             nominal: None,
         }
@@ -1427,6 +1429,7 @@ impl FittedTargets {
         let scale = self.drawn_side as f32 / width.max(height) as f32;
         let scaled = |side: u32| ((side as f32 * scale).round() as u32).max(1);
         TargetSize {
+            format: OFFSCREEN_FORMAT,
             drawn: (scaled(width), scaled(height)),
             nominal: Some(self.nominal),
         }
@@ -1793,6 +1796,7 @@ struct CompiledPass {
     /// A pass of an effect, whose `g_UserAlpha` is its own setting. In a material it is the
     /// opacity of the layer.
     is_effect: bool,
+    swap: Option<Box<FrameSwap>>,
 }
 
 /// How a pass does without the effects before its own while all of them are hidden.
@@ -1822,14 +1826,93 @@ struct BoundTextures {
     fs_bind_group: wgpu::BindGroup,
 }
 
+type TexturePair = (Arc<GpuTexture>, Arc<GpuTexture>);
+
+/// Two pre-bound views of the same persistent textures. No pixel copies, new
+/// targets or bind group allocation while drawing a feedback effect.
+struct FrameSwap {
+    alternate: Cell<bool>,
+    target: Option<PassTarget>,
+    bound: Option<BoundTextures>,
+    tinted: Option<BoundTextures>,
+    untouched: Option<BoundTextures>,
+    copies: Vec<TexturePair>,
+}
+
+fn swapped_texture<'a>(
+    pairs: &'a [TexturePair],
+    tex: &Arc<GpuTexture>,
+) -> Option<&'a Arc<GpuTexture>> {
+    pairs.iter().find_map(|(a, b)| {
+        if Arc::ptr_eq(a, tex) {
+            Some(b)
+        } else if Arc::ptr_eq(b, tex) {
+            Some(a)
+        } else {
+            None
+        }
+    })
+}
+
 impl CompiledPass {
+    fn prepare_swap(
+        &mut self,
+        device: &wgpu::Device,
+        pairs: &[TexturePair],
+        white: &Arc<GpuTexture>,
+    ) {
+        let target = match &self.target {
+            PassTarget::Offscreen(t) => swapped_texture(pairs, t)
+                .cloned()
+                .map(PassTarget::Offscreen),
+            _ => None,
+        };
+        let other = |t: &Arc<GpuTexture>| Arc::clone(swapped_texture(pairs, t).unwrap_or(t));
+        let rebind = |textures: &[Arc<GpuTexture>]| {
+            textures
+                .iter()
+                .any(|t| swapped_texture(pairs, t).is_some())
+                .then(|| self.bind_textures(device, textures.iter().map(other).collect(), white))
+        };
+        let bound = rebind(&self.textures);
+        let untouched = self
+            .untouched
+            .as_ref()
+            .and_then(|u| u.bound.as_ref())
+            .and_then(|b| rebind(&b.textures));
+        if target.is_none() && bound.is_none() && untouched.is_none() && self.pre_copies.is_empty()
+        {
+            return;
+        }
+        self.swap = Some(Box::new(FrameSwap {
+            alternate: Cell::new(true),
+            target,
+            bound,
+            untouched,
+            tinted: None,
+            copies: self
+                .pre_copies
+                .iter()
+                .map(|(a, b)| (other(a), other(b)))
+                .collect(),
+        }));
+    }
+
+    fn alternate(&self) -> Option<&FrameSwap> {
+        self.swap.as_deref().filter(|swap| swap.alternate.get())
+    }
+
     fn bind_groups(&self, input: PassInput, page: usize) -> [&wgpu::BindGroup; 2] {
+        let swap = self.alternate();
         let untouched = self.untouched.as_ref().and_then(|u| u.bound.as_ref());
         let bound = match input {
             PassInput::Own => None,
-            PassInput::Tinted => self.tinted.as_ref(),
-            PassInput::Untouched => untouched,
-        };
+            PassInput::Tinted => swap
+                .and_then(|s| s.tinted.as_ref())
+                .or(self.tinted.as_ref()),
+            PassInput::Untouched => swap.and_then(|s| s.untouched.as_ref()).or(untouched),
+        }
+        .or_else(|| swap.and_then(|s| s.bound.as_ref()));
         match bound {
             Some(bound) => [&bound.vs_bind_group, &bound.fs_bind_group],
             None => {
@@ -1861,6 +1944,15 @@ impl CompiledPass {
                 })
             })
             .collect();
+        Some(self.bind_textures(device, textures, fallback_white))
+    }
+
+    fn bind_textures(
+        &self,
+        device: &wgpu::Device,
+        textures: Vec<Arc<GpuTexture>>,
+        fallback_white: &Arc<GpuTexture>,
+    ) -> BoundTextures {
         let bind = |layout, samplers, ubo: &Option<wgpu::Buffer>| {
             let ubo = ubo.as_ref();
             create_stage_bind_group_with_layout(
@@ -1872,7 +1964,7 @@ impl CompiledPass {
                 fallback_white,
             )
         };
-        Some(BoundTextures {
+        BoundTextures {
             vs_bind_group: if self.vs_samplers.is_empty() {
                 self.vs_bind_group.clone()
             } else {
@@ -1880,7 +1972,7 @@ impl CompiledPass {
             },
             fs_bind_group: bind(&self.fs_layout, &self.fs_samplers, &self.fs_ubo),
             textures,
-        })
+        }
     }
 
     /// Samples `new` in every slot that sampled `old`.
@@ -1891,7 +1983,18 @@ impl CompiledPass {
         new: &Arc<GpuTexture>,
         fallback_white: &Arc<GpuTexture>,
     ) {
+        let mut swap = self.swap.take();
         let bind = |textures: &[_]| self.bind_replacing(device, textures, old, new, fallback_white);
+        if let Some(swap) = swap.as_mut() {
+            for bound in [&mut swap.bound, &mut swap.tinted, &mut swap.untouched]
+                .into_iter()
+                .flatten()
+            {
+                if let Some(new) = bind(&bound.textures) {
+                    *bound = new;
+                }
+            }
+        }
         let tinted = self.tinted.as_ref().and_then(|bound| bind(&bound.textures));
         let untouched = self.untouched.as_ref().and_then(|u| u.bound.as_ref());
         let untouched = untouched.and_then(|bound| bind(&bound.textures));
@@ -1900,6 +2003,7 @@ impl CompiledPass {
             self.vs_bind_group = bound.vs_bind_group;
             self.fs_bind_group = bound.fs_bind_group;
         }
+        self.swap = swap;
         if tinted.is_some() {
             self.tinted = tinted;
         }
@@ -4479,7 +4583,13 @@ impl SceneRenderer {
             let mut spritesheet_anim: Option<SpriteSheetAnim> = None;
             let mut spritesheet_pages: Vec<Arc<GpuTexture>> = Vec::new();
             for (slot_idx, tex_slot) in mat_pass.textures.iter().enumerate() {
-                if let Some(previous) = cover_in_slot(&layer_user_textures, slot_idx) {
+                if let Some(image) =
+                    property_image_path(&layer_user_textures, slot_idx, &user_props).and_then(
+                        |path| stats.property_image(gpu, assets, path, max_uncompressed_tex_dim),
+                    )
+                {
+                    base_textures.push(image);
+                } else if let Some(previous) = cover_in_slot(&layer_user_textures, slot_idx) {
                     let placeholder = tex_slot.as_deref();
                     base_textures.push(stats.add_cover_slot(
                         gpu,
@@ -4974,6 +5084,18 @@ impl SceneRenderer {
                         tint_pass.only_tinted = true;
                         prepared_passes.push(tint_pass);
                         for pass in &mut eff_passes {
+                            if let Some(mut swap) = pass.swap.take() {
+                                swap.tinted = swap.bound.as_ref().and_then(|b| {
+                                    pass.bind_replacing(
+                                        gpu.device(),
+                                        &b.textures,
+                                        &base_textures[0],
+                                        &image,
+                                        &fallback_white,
+                                    )
+                                });
+                                pass.swap = Some(swap);
+                            }
                             pass.tinted = pass.bind_replacing(
                                 gpu.device(),
                                 &pass.textures,
@@ -8718,7 +8840,16 @@ impl SceneRenderer {
                     if !layer.runs(cpass, tinted) {
                         continue;
                     }
-                    if !cpass.pre_copies.is_empty() {
+                    // Advance only when drawing: hidden effects keep their previous frame.
+                    if let Some(swap) = &cpass.swap {
+                        swap.alternate.set(!swap.alternate.get());
+                    }
+                    let alternate = cpass.alternate();
+                    let pass_target = alternate
+                        .and_then(|s| s.target.as_ref())
+                        .unwrap_or(&cpass.target);
+                    let copies = alternate.map_or(&cpass.pre_copies, |s| &s.copies);
+                    if !copies.is_empty() {
                         flush_scene_draws(
                             &mut pending_draws,
                             &mut encoder,
@@ -8726,8 +8857,11 @@ impl SceneRenderer {
                             &mut depth_cleared,
                             self.clear_color,
                         );
-                        for (src, dst) in &cpass.pre_copies {
-                            if src.texture_size == dst.texture_size {
+                        for (src, dst) in copies {
+                            if src.texture_size == dst.texture_size
+                                && src.format == dst.format
+                                && !Arc::ptr_eq(src, dst)
+                            {
                                 encoder.copy_texture_to_texture(
                                     wgpu::TexelCopyTextureInfo {
                                         texture: &src.texture,
@@ -8920,7 +9054,7 @@ impl SceneRenderer {
                     let active_fs_page = if pass_idx == 0 { ss_page } else { 0 };
                     let input = layer.input_of(cpass, tinted);
                     let [active_vs_bg, active_fs_bg] = cpass.bind_groups(input, active_fs_page);
-                    match &cpass.target {
+                    match pass_target {
                         PassTarget::SceneOutput => {
                             pending_draws.push(SceneOutputDraw::ImagePass {
                                 layer,
@@ -9715,6 +9849,7 @@ struct LoadStats {
     video_textures: Vec<(Arc<GpuTexture>, VideoTexturePlayer)>,
     max_video_tex_dim: Option<u32>,
     cover_slots: Vec<CoverSlot>,
+    property_images: HashMap<String, Option<Arc<GpuTexture>>>,
     /// Animated textures by file. `None` if the texture has a single image.
     sheets: HashMap<String, Option<Arc<SpriteSheet>>>,
     /// Layers that show each texture.
@@ -10902,13 +11037,29 @@ fn user_textures(fields: &BTreeMap<String, Value>) -> &[Value] {
         .map_or(&[], Vec::as_slice)
 }
 
-/// Whether a texture slot shows an album cover: `Some(false)` for the current one and `Some(true)`
-/// for the one before. The last of `sources` that sets the slot decides.
-fn cover_in_slot(sources: &[&[Value]], slot: usize) -> Option<bool> {
-    let texture = sources
+/// The last non-null slot wins, including when an image replaces a system cover.
+fn user_texture_slot<'a>(sources: &[&'a [Value]], slot: usize) -> Option<&'a Value> {
+    sources
         .iter()
         .rev()
-        .find_map(|textures| textures.get(slot).filter(|t| !t.is_null()))?;
+        .find_map(|textures| textures.get(slot).filter(|t| !t.is_null()))
+}
+
+fn property_image_path<'a>(
+    sources: &[&[Value]],
+    slot: usize,
+    props: &'a BTreeMap<String, Value>,
+) -> Option<&'a str> {
+    let key = user_texture_slot(sources, slot)?.as_str()?;
+    props
+        .get(key)?
+        .as_str()
+        .filter(|path| !path.trim().is_empty())
+}
+
+/// `Some(false)` for the current cover and `Some(true)` for the one before.
+fn cover_in_slot(sources: &[&[Value]], slot: usize) -> Option<bool> {
+    let texture = user_texture_slot(sources, slot)?;
     match texture.get("name")?.as_str()? {
         "$mediaThumbnail" => Some(false),
         "$mediaPreviousThumbnail" => Some(true),
@@ -10917,6 +11068,32 @@ fn cover_in_slot(sources: &[&[Value]], slot: usize) -> Option<bool> {
 }
 
 impl LoadStats {
+    /// Decode once per path, including failures, and keep the material placeholder on error.
+    fn property_image(
+        &mut self,
+        gpu: &GpuContext,
+        assets: &SceneAssetSource,
+        path: &str,
+        cap: Option<u32>,
+    ) -> Option<Arc<GpuTexture>> {
+        if let Some(image) = self.property_images.get(path) {
+            return image.clone();
+        }
+        let image = assets
+            .read_property_image(path)
+            .and_then(|data| GpuTexture::from_property_image(gpu, &data, cap))
+            .map(Arc::new);
+        if image.is_some() {
+            self.uncompressed_textures += 1;
+        } else {
+            tracing::warn!(
+                "Scene property image unavailable or invalid; retaining the material texture"
+            );
+        }
+        self.property_images.insert(path.to_owned(), image.clone());
+        image
+    }
+
     fn add_sheet(&mut self, texture: String, sheet: Option<Arc<SpriteSheet>>) {
         match sheet.as_ref().and_then(|sheet| sheet.pages.first()) {
             Some(page) if page.is_bc_compressed => self.bc_textures += 1,
@@ -11111,6 +11288,15 @@ fn build_layer_effect_passes(
                 }
             }
         }
+        for pass in &eff_def.passes {
+            if pass
+                .command
+                .as_deref()
+                .is_some_and(|c| c.eq_ignore_ascii_case("swap"))
+            {
+                stateful_fbos.extend(pass.source.iter().chain(pass.target.iter()).cloned());
+            }
+        }
         // Reuse shared named FBOs from `rt_pool` for stateless effects (`slot = 2 + fbo_idx`),
         // and allocate dedicated persistent RTs for stateful effects (`cursorripple`, fluid sim).
         let mut fbo_map: HashMap<String, Arc<GpuTexture>> = HashMap::new();
@@ -11142,12 +11328,28 @@ fn build_layer_effect_passes(
                 .uvs
                 .as_deref()
                 .is_some_and(|uvs| uvs.eq_ignore_ascii_case("repeat"));
+            // Pressure, curl and velocity can be negative or exceed one. Unorm silently
+            // clamps them and prevents a fluid simulation from advancing.
+            let format = match fbo
+                .format
+                .as_deref()
+                .unwrap_or_default()
+                .to_ascii_lowercase()
+                .as_str()
+            {
+                "r8" => wgpu::TextureFormat::R8Unorm,
+                "rg88" | "rg8" => wgpu::TextureFormat::Rg8Unorm,
+                "r16f" => wgpu::TextureFormat::R16Float,
+                "rg1616f" | "rg16f" => wgpu::TextureFormat::Rg16Float,
+                "rgba16161616f" | "rgba16f" => wgpu::TextureFormat::Rgba16Float,
+                _ => OFFSCREEN_FORMAT,
+            };
             let rt = if repeats {
                 Arc::new(GpuTexture::tile_target(
                     gpu,
                     fw,
                     fh,
-                    OFFSCREEN_FORMAT,
+                    format,
                     &format!("rt-tile-{}-{}", layer_name, fbo.name),
                 ))
             } else if is_persistent {
@@ -11155,11 +11357,18 @@ fn build_layer_effect_passes(
                     gpu,
                     fw,
                     fh,
-                    OFFSCREEN_FORMAT,
+                    format,
                     &format!("rt-persist-{}-{}", layer_name, fbo.name),
                 ))
             } else {
-                rt_pool.get_or_alloc(gpu, (fw, fh), 2 + fbo_idx)
+                rt_pool.get_or_alloc(
+                    gpu,
+                    TargetSize {
+                        format,
+                        ..(fw, fh).into()
+                    },
+                    2 + fbo_idx,
+                )
             };
             fbo_map.insert(fbo.name.clone(), rt);
         }
@@ -11169,9 +11378,35 @@ fn build_layer_effect_passes(
         let mut effect_wrote_ping_pong = false;
         let mut pending_copy: Option<(Arc<GpuTexture>, Arc<GpuTexture>)> = None;
         let effect_input = Arc::clone(&prev_rt);
-        let pass_count = eff_def.passes.len();
+        // A command after the last material is not itself an output draw.
+        let last_draw = eff_def.passes.iter().rposition(|p| p.material.is_some());
+        let mut swaps = Vec::new();
 
         for (pass_idx, pass_spec) in eff_def.passes.iter().enumerate() {
+            if pass_spec
+                .command
+                .as_deref()
+                .is_some_and(|c| c.eq_ignore_ascii_case("swap"))
+            {
+                let names = pass_spec.source.as_ref().zip(pass_spec.target.as_ref());
+                if let Some((src, dst)) = names
+                    && let (Some(a), Some(b)) = (fbo_map.get(src), fbo_map.get(dst))
+                    && a.format == b.format
+                    && a.texture_size == b.texture_size
+                    && !Arc::ptr_eq(a, b)
+                    && swapped_texture(&swaps, a).is_none()
+                    && swapped_texture(&swaps, b).is_none()
+                {
+                    let (a, b) = (Arc::clone(a), Arc::clone(b));
+                    fbo_map.insert(src.clone(), Arc::clone(&b));
+                    fbo_map.insert(dst.clone(), Arc::clone(&a));
+                    swaps.push((a, b));
+                } else {
+                    effect_failed_reason = Some("invalid or overlapping FBO swap".into());
+                    break;
+                }
+                continue;
+            }
             // Handle `command: "copy"` pass between named FBOs / previous.
             if pass_spec
                 .command
@@ -11218,6 +11453,7 @@ fn build_layer_effect_passes(
 
             let user_textures = [
                 user_textures(&mat_pass.unknown_fields),
+                user_textures(&pass_spec.unknown_fields),
                 scene_override.map_or(&[][..], |ov| user_textures(&ov.unknown_fields)),
             ];
             // Merge texture string references: material -> effect pass_spec -> scene_eff override.
@@ -11290,7 +11526,14 @@ fn build_layer_effect_passes(
 
             // First, bind static texture refs / `_rt_*` refs from `tex_refs`.
             for (slot, opt_ref) in tex_refs.iter().enumerate() {
-                if let Some(previous) = cover_in_slot(&user_textures, slot) {
+                if let Some(image) =
+                    property_image_path(&user_textures, slot, user_props).and_then(|path| {
+                        stats.property_image(gpu, assets, path, max_uncompressed_tex_dim)
+                    })
+                {
+                    resolved_textures[slot] = image;
+                    slot_is_bound[slot] = true;
+                } else if let Some(previous) = cover_in_slot(&user_textures, slot) {
                     let default = sampler_annots.iter().find(|a| a.slot == slot);
                     let placeholder = opt_ref
                         .as_deref()
@@ -11425,7 +11668,7 @@ fn build_layer_effect_passes(
                 }
             }
 
-            let is_last_pass_of_effect = pass_idx + 1 == pass_count;
+            let is_last_pass_of_effect = Some(pass_idx) == last_draw;
             let composites_to_scene = pass_spec.target.is_none()
                 && is_last_effect
                 && is_last_pass_of_effect
@@ -11469,9 +11712,10 @@ fn build_layer_effect_passes(
                     effect_failed_reason = Some(format!("unknown FBO target `{target_name}`"));
                     break;
                 };
+                let format = fbo_rt.format;
                 (
                     PassTarget::Offscreen(fbo_rt),
-                    OFFSCREEN_FORMAT,
+                    format,
                     wgpu::BlendState::REPLACE,
                 )
             } else if is_last_effect && is_last_pass_of_effect && !final_to_offscreen {
@@ -11655,6 +11899,11 @@ fn build_layer_effect_passes(
                 );
             }
             all_switched &= switched_effects.len() > effects_before;
+            if !swaps.is_empty() {
+                for pass in &mut effect_compiled_passes {
+                    pass.prepare_swap(gpu.device(), &swaps, fallback_white);
+                }
+            }
             all_passes.append(&mut effect_compiled_passes);
             if effect_wrote_ping_pong {
                 if first_direct_swap {
@@ -12293,6 +12542,7 @@ fn build_compiled_pass(
         only_tinted: false,
         untouched: None,
         is_effect: false,
+        swap: None,
     })
 }
 
@@ -16832,6 +17082,121 @@ void main() {
         let pkg = PkgArchive::from_bytes(build_synthetic_pkg("PKGV0002", files)).expect("pkg");
         let assets = SceneAssetSource::from_parts(Some(pkg), None, None);
         SceneRenderer::load_offscreen(gpu, &assets).expect("load scene")
+    }
+
+    #[test]
+    fn signed_fbo_persists_through_consecutive_swaps() {
+        let gpu = headless_gpu();
+        let white = build_synthetic_tex_v3(0, 0, 4, 4, 4, 4, -1, false, &[255; 64]);
+        let scene = br#"{
+            "general":{"orthogonalprojection":{"width":64,"height":64}},
+            "objects":[{"name":"Simulation","image":"models/bg.json","origin":"32 32 0","size":"64 64",
+                "effects":[{"file":"effects/feedback/effect.json"}]}]}
+        "#;
+        let effect = br#"{
+            "fbos":[{"name":"_rt_A","format":"rg1616f"},{"name":"_rt_B","format":"rg1616f"}],
+            "passes":[
+                {"material":"materials/step.json","target":"_rt_B","bind":[{"index":0,"name":"_rt_A"}]},
+                {"material":"materials/show.json","bind":[{"index":0,"name":"_rt_B"}]},
+                {"command":"swap","source":"_rt_A","target":"_rt_B"}
+            ]}
+        "#;
+        let vertex = br#"
+            uniform mat4 g_ModelViewProjectionMatrix;
+            attribute vec3 a_Position;
+            attribute vec2 a_TexCoord;
+            varying vec2 v_TexCoord;
+            void main(){ gl_Position = mul(vec4(a_Position,1.0), g_ModelViewProjectionMatrix); v_TexCoord=a_TexCoord; }
+        "#;
+        let step = br#"
+            uniform sampler2D g_Texture0;
+            varying vec2 v_TexCoord;
+            void main(){ gl_FragColor=vec4(texSample2D(g_Texture0, v_TexCoord).rg + vec2(-0.125,0.25),0.0,1.0); }
+        "#;
+        let show = br#"
+            uniform sampler2D g_Texture0;
+            varying vec2 v_TexCoord;
+            void main(){ gl_FragColor=vec4(texSample2D(g_Texture0, v_TexCoord).rg * vec2(-1.0,1.0),0.0,1.0); }
+        "#;
+        let renderer = load_test_scene(
+            &gpu,
+            &[
+                ("scene.json", scene),
+                ("models/bg.json", br#"{"material":"materials/bg.json"}"#),
+                (
+                    "materials/bg.json",
+                    br#"{"passes":[{"shader":"fallback_test","textures":["bg"]}]}"#,
+                ),
+                ("materials/bg.tex", &white),
+                ("effects/feedback/effect.json", effect),
+                (
+                    "materials/step.json",
+                    br#"{"passes":[{"shader":"effects/step"}]}"#,
+                ),
+                (
+                    "materials/show.json",
+                    br#"{"passes":[{"shader":"effects/show"}]}"#,
+                ),
+                ("shaders/effects/step.vert", vertex),
+                ("shaders/effects/show.vert", vertex),
+                ("shaders/effects/step.frag", step),
+                ("shaders/effects/show.frag", show),
+            ],
+        );
+        assert!(renderer.report().effects_skipped.is_empty());
+        for frame in 1..=4 {
+            let rgba = renderer
+                .render_to_rgba(&gpu, 64, 64, frame as f32 / 30.0, None)
+                .unwrap();
+            let sample = color_at(&rgba, 32, 32);
+            assert!(
+                is_near(sample, [32 * frame, 64 * frame, 0]),
+                "frame {frame}: {sample:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn scene_texture_slots_prefer_the_last_binding_and_cache_still_images() {
+        let gpu = headless_gpu();
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::from_pixel(4, 4, image::Rgba([19, 240, 120, 255]))
+            .write_to(&mut png, image::ImageFormat::Png)
+            .unwrap();
+        let scene = br#"{
+            "general":{"orthogonalprojection":{"width":64,"height":64}},
+            "objects":[{"name":"Photo","image":"models/bg.json","origin":"32 32 0","size":"64 64",
+                "instance":{"usertextures":["photo"]}}]}
+        "#;
+        let white = build_synthetic_tex_v3(0, 0, 4, 4, 4, 4, -1, false, &[255; 64]);
+        let files: &[(&str,&[u8])] = &[
+            ("scene.json",scene),
+            ("models/bg.json",br#"{"material":"materials/bg.json"}"#),
+            ("materials/bg.json",br#"{"passes":[{"shader":"fallback_test","usertextures":["other"],"textures":["bg"]}]}"#),
+            ("materials/bg.tex",&white), ("files/import.png",png.get_ref()),
+        ];
+        let pkg = PkgArchive::from_bytes(build_synthetic_pkg("PKGV0002", files)).unwrap();
+        let mut source = SceneAssetSource::from_parts(Some(pkg), None, None);
+        for (path, expected) in [
+            ("files/import.png", [19, 240, 120]),
+            ("files/missing.png", [255; 3]),
+        ] {
+            source =
+                source.with_user_property_overrides([("photo".to_string(), path.into())].into());
+            let renderer = SceneRenderer::load_offscreen(&gpu, &source).unwrap();
+            let rgba = renderer.render_to_rgba(&gpu, 64, 64, 0.0, None).unwrap();
+            let sample = color_at(&rgba, 32, 32);
+            assert!(is_near(sample, expected), "{path}: {sample:?}");
+        }
+        let mut stats = LoadStats::default();
+        let a = stats
+            .property_image(&gpu, &source, "files/import.png", None)
+            .unwrap();
+        let b = stats
+            .property_image(&gpu, &source, "files/import.png", None)
+            .unwrap();
+        assert!(Arc::ptr_eq(&a, &b));
+        assert_eq!(stats.uncompressed_textures, 1);
     }
 
     #[test]

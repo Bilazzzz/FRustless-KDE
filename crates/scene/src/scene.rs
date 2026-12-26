@@ -601,7 +601,7 @@ pub struct SceneObject {
     #[serde(default, deserialize_with = "crate::flex::opt_bool")]
     pub locktransforms: Option<bool>,
     /// Attached multi-pass shader effects.
-    #[serde(default, deserialize_with = "crate::flex::vec_or_null")]
+    #[serde(default, deserialize_with = "crate::flex::vec_slots")]
     pub effects: Vec<SceneEffect>,
     /// Optional particle instance overrides.
     #[serde(default)]
@@ -790,19 +790,19 @@ impl SceneObject {
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 pub struct SceneEffect {
     /// Relative path to effect definition JSON (e.g. `"effects/waterwaves/effect.json"`).
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::flex::string_or_default")]
     pub file: String,
     /// Optional effect ID.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::flex::opt_u64")]
     pub id: Option<u64>,
     /// Display name.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::flex::opt_string")]
     pub name: Option<String>,
     /// Effect visibility (literal bool or bound property/script).
     #[serde(default)]
     pub visible: Option<DynamicValue>,
     /// Per-pass uniform, combo, and texture overrides.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::flex::vec_slots")]
     pub passes: Vec<EffectPassOverride>,
     /// Its number among the effects of the layer.
     #[serde(skip)]
@@ -830,16 +830,16 @@ impl SceneEffect {
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 pub struct EffectPassOverride {
     /// Pass ID.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::flex::opt_u64")]
     pub id: Option<u64>,
     /// Shader combo overrides.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::flex::btreemap_lenient")]
     pub combos: BTreeMap<String, Value>,
     /// Constant shader uniform overrides.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::flex::btreemap_lenient")]
     pub constantshadervalues: BTreeMap<String, Value>,
     /// Texture slot overrides (`.tex` paths or `null` for pass-through).
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::flex::vec_opt_string")]
     pub textures: Vec<Option<String>>,
     /// Any unmodeled pass override fields.
     #[serde(flatten)]
@@ -857,6 +857,30 @@ impl EffectPassOverride {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_effects_keep_the_layer_and_pass_indices() {
+        let scene = SceneDocument::parse_str(
+            r#"{
+            "objects":[{"image":"models/example.json","effects":[
+                {"file":"blur", "passes":[
+                    {"combos":null,"constantshadervalues":null,"textures":null},
+                    null,
+                    {"combos":{"VERTICAL":1},"textures":[null,42,"mask"]}
+                ]}, null, {"file":"blend","passes":null}
+            ]}]
+        }"#,
+        )
+        .unwrap();
+        let fx = &scene.objects[0].effects;
+        assert_eq!(fx[2].file, "blend");
+        assert!(fx[2].passes.is_empty());
+        let passes = &fx[0].passes;
+        assert!(passes[0].combos.is_empty());
+        assert!(passes[1].textures.is_empty());
+        assert_eq!(passes[2].combos["VERTICAL"], 1);
+        assert_eq!(passes[2].textures, [None, None, Some("mask".into())]);
+    }
 
     #[test]
     fn parses_scene_json_with_dynamic_bindings_and_surfaces_unknown_fields() {

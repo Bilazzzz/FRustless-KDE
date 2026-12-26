@@ -191,6 +191,56 @@ impl GpuTexture {
         }
     }
 
+    /// Imported still image from a scene property. Check dimensions before decoding;
+    /// compressed length alone is not a bound on the size of an RGBA texture.
+    pub(crate) fn from_property_image(
+        gpu: &GpuContext,
+        bytes: &[u8],
+        cap: Option<u32>,
+    ) -> Option<Self> {
+        const MAX_BYTES: u64 = 512 * 1024 * 1024;
+        let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
+            .with_guessed_format()
+            .ok()?;
+        let mut limits = image::Limits::default();
+        limits.max_image_width = Some(16384);
+        limits.max_image_height = Some(16384);
+        limits.max_alloc = Some(MAX_BYTES);
+        reader.limits(limits);
+        use image::ImageDecoder;
+        let mut decoder = reader.into_decoder().ok()?;
+        let (w, h) = decoder.dimensions();
+        if w == 0
+            || h == 0
+            || u64::from(w) * u64::from(h) > MAX_BYTES / 4
+            || decoder.total_bytes() > MAX_BYTES
+        {
+            return None;
+        }
+        let orientation = decoder
+            .orientation()
+            .unwrap_or(image::metadata::Orientation::NoTransforms);
+        let mut image = image::DynamicImage::from_decoder(decoder).ok()?;
+        image.apply_orientation(orientation);
+        let natural_size = (image.width(), image.height());
+        let limit = gpu.device().limits().max_texture_dimension_2d;
+        let max = cap.unwrap_or(limit).min(limit);
+        let (width, height) = reduced_size(natural_size.0, natural_size.1, Some(max));
+        if natural_size != (width, height) {
+            image = image.resize_exact(width, height, image::imageops::FilterType::CatmullRom);
+        }
+        let mut texture = Self::from_rgba_mipmapped(
+            gpu,
+            width,
+            height,
+            image.into_rgba8().into_raw(),
+            TEX_FLAG_CLAMP_UVS,
+            "scene-property",
+        );
+        texture.natural_size = natural_size;
+        Some(texture)
+    }
+
     /// Like [`Self::from_rgba_pixels`], with mipmaps, for images shown much smaller than they are.
     #[must_use]
     pub fn from_rgba_mipmapped(
