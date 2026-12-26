@@ -19,6 +19,7 @@ pub mod music_palette;
 #[path = "linux/music_text.rs"]
 mod music_text;
 pub mod particles;
+mod property_gif;
 pub mod puppet;
 pub mod scene_renderer;
 #[cfg(windows)]

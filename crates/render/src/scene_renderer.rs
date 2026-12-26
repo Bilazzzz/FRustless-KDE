@@ -37,6 +37,7 @@ use crate::assets::SceneAssetSource;
 use crate::context::GpuContext;
 use crate::error::{RenderError, Result, SurfaceAcquireFailure};
 use crate::particles::{ParticleFrameContext, ParticleLayer};
+use crate::property_gif::GifPlayer;
 use crate::puppet::PuppetRig;
 use crate::spritesheet::{ShownSize, SpriteSheet, frame_duration};
 use crate::text::TextQuadRenderer;
@@ -2889,6 +2890,7 @@ pub struct SceneRenderer {
     shadow_map: Option<ShadowMapPass>,
     ssao_pass: Option<SsaoPass>,
     video_textures: Vec<(Arc<GpuTexture>, VideoTexturePlayer)>,
+    gif_textures: Vec<(Arc<GpuTexture>, RefCell<GifPlayer>)>,
     ndc_quad_vb: wgpu::Buffer,
     scene_rt: Option<Arc<GpuTexture>>,
     msaa_view: Option<wgpu::TextureView>,
@@ -6187,6 +6189,7 @@ impl SceneRenderer {
             shadow_map,
             ssao_pass,
             video_textures: stats.video_textures,
+            gif_textures: stats.gif_textures,
             ndc_quad_vb,
             scene_rt,
             refract_bg_rt,
@@ -6312,6 +6315,7 @@ impl SceneRenderer {
     pub fn is_strictly_static(&self) -> bool {
         if self.script_engine.is_some()
             || !self.video_textures.is_empty()
+            || !self.gif_textures.is_empty()
             || !self.dynamic_nodes.borrow().is_empty()
             || self.parallax.get().enabled
             || self.camera_path.is_some()
@@ -8081,6 +8085,12 @@ impl SceneRenderer {
         }
         for (tex, player) in &self.video_textures {
             player.upload_ready(gpu, &mut encoder, tex);
+        }
+
+        for (tex, player) in &self.gif_textures {
+            if self.is_video_shown(tex) {
+                player.borrow_mut().advance(gpu, tex, time_sec);
+            }
         }
 
         // Advance SceneScript engine once per frame if this scene has active scripts.
@@ -9950,6 +9960,7 @@ struct LoadStats {
     #[cfg(not(any(windows, target_os = "linux")))]
     unsupported_video_texture: Option<String>,
     video_textures: Vec<(Arc<GpuTexture>, VideoTexturePlayer)>,
+    gif_textures: Vec<(Arc<GpuTexture>, RefCell<GifPlayer>)>,
     max_video_tex_dim: Option<u32>,
     cover_slots: Vec<CoverSlot>,
     property_images: HashMap<String, Option<Arc<GpuTexture>>>,
@@ -11182,10 +11193,29 @@ impl LoadStats {
         if let Some(image) = self.property_images.get(path) {
             return image.clone();
         }
-        let image = assets
-            .read_property_image(path)
-            .and_then(|data| GpuTexture::from_property_image(gpu, &data, cap))
-            .map(Arc::new);
+        let image = assets.read_property_image(path).and_then(|data| {
+            if data.get(4..8) == Some(b"ftyp") {
+                let (player, texture) = VideoTexturePlayer::from_mp4_bytes(
+                    gpu,
+                    &data,
+                    TEX_FLAG_CLAMP_UVS,
+                    "scene-property-video",
+                    self.max_video_tex_dim.or(cap),
+                )
+                .ok()?;
+                let texture = Arc::new(texture);
+                self.video_textures.push((Arc::clone(&texture), player));
+                Some(texture)
+            } else if data.starts_with(b"GIF89a") || data.starts_with(b"GIF87a") {
+                let (player, texture) = GifPlayer::open(gpu, data, cap)?;
+                let texture = Arc::new(texture);
+                self.gif_textures
+                    .push((Arc::clone(&texture), RefCell::new(player)));
+                Some(texture)
+            } else {
+                GpuTexture::from_property_image(gpu, &data, cap).map(Arc::new)
+            }
+        });
         if image.is_some() {
             self.uncompressed_textures += 1;
         } else {
@@ -17433,6 +17463,59 @@ void main() {
                 is_near(sample, [32 * frame, 64 * frame, 0]),
                 "frame {frame}: {sample:?}"
             );
+        }
+    }
+
+    #[test]
+    fn imported_gif_advances_loops_and_rewinds_on_the_scene_clock() {
+        let gpu = headless_gpu();
+        let mut gif = Vec::new();
+        {
+            let mut writer = image::codecs::gif::GifEncoder::new(&mut gif);
+            for (red, delay) in [(32, 100), (192, 200)] {
+                let rgba = image::RgbaImage::from_pixel(4, 4, image::Rgba([red, 128, 96, 255]));
+                writer
+                    .encode_frame(image::Frame::from_parts(
+                        rgba,
+                        0,
+                        0,
+                        image::Delay::from_numer_denom_ms(delay, 1),
+                    ))
+                    .unwrap();
+            }
+        }
+        let scene = br#"{
+            "general":{"orthogonalprojection":{"width":64,"height":64}},
+            "objects":[{"name":"Photo","image":"models/bg.json","origin":"32 32 0","size":"64 64",
+                "instance":{"usertextures":["photo"]}}]}
+        "#;
+        let files: &[(&str, &[u8])] = &[
+            ("scene.json", scene),
+            ("models/bg.json", br#"{"material":"materials/bg.json"}"#),
+            (
+                "materials/bg.json",
+                br#"{"passes":[{"shader":"fallback_test","textures":["bg"]}]}"#,
+            ),
+            ("files/anim.gif", &gif),
+        ];
+        let pkg = PkgArchive::from_bytes(build_synthetic_pkg("PKGV0002", files)).unwrap();
+        let source = SceneAssetSource::from_parts(Some(pkg), None, None)
+            .with_user_property_overrides([("photo".to_string(), "files/anim.gif".into())].into());
+        let renderer = SceneRenderer::load_offscreen(&gpu, &source).unwrap();
+        assert_eq!(renderer.gif_textures.len(), 1);
+        for (t, red) in [
+            (0.0, 32),
+            (0.09, 32),
+            (0.1, 192),
+            (0.1, 192),
+            (0.29, 192),
+            (0.3, 32),
+            (0.41, 192),
+            (0.0, 32),
+        ] {
+            let rgba = renderer.render_to_rgba(&gpu, 64, 64, t, None).unwrap();
+            let pixel = color_at(&rgba, 32, 32);
+            assert!(is_near(pixel, [red, 128, 96]), "{t}: {pixel:?}");
         }
     }
 
