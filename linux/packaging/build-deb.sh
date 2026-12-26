@@ -61,7 +61,7 @@ fi
 # Libraries loaded at run time (dlopen) and helper programs, which dpkg-shlibdeps cannot see.
 # Web wallpapers refuse to run without the WebKit sandbox helpers (bubblewrap, xdg-dbus-proxy).
 for dep in libc6 libmpv2 libwebkit2gtk-4.1-0 libasound2t64 libvulkan1 \
-    "mesa-vulkan-drivers | vulkan-icd" libegl1 libwayland-client0 libwayland-egl1 qml6-module-qtwayland-compositor ca-certificates \
+    "mesa-vulkan-drivers | vulkan-icd" libegl1 libwayland-client0 libwayland-egl1 qml6-module-qtwayland-compositor qml6-module-qtquick ca-certificates \
     bubblewrap xdg-dbus-proxy xdg-utils; do
     [[ ", $depends" == *", ${dep} "* || ", $depends," == *", ${dep},"* ]] && continue
     depends="${depends:+$depends, }$dep"
@@ -80,7 +80,8 @@ Recommends: va-driver-all, mesa-va-drivers, yt-dlp, ffmpeg, gnome-shell-extensio
 Section: utils
 Priority: optional
 Homepage: https://github.com/Bilazzzz/FRustless-KDE
-Description: animated desktop wallpapers for Wayland (experimental)
+Description: animated wallpapers for KDE Plasma 6 on Wayland
+ Includes the Plasma wallpaper and native Qt Wayland pointer plugin.
  Plays scene, video, GIF, image, Live2D, stream and web wallpapers behind the desktop icons.
  Includes the GNOME Shell extension that GNOME sessions need. Enable it with
  "gnome-extensions enable $EXT_UUID" after logging in again.

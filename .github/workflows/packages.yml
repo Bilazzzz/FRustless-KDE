@@ -1,0 +1,35 @@
+name: Linux packages
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['Cargo.*', 'crates/**', 'linux/**', '.github/workflows/packages.yml']
+  pull_request:
+    branches: [main]
+    paths: ['Cargo.*', 'crates/**', 'linux/**', '.github/workflows/packages.yml']
+
+permissions:
+  contents: read
+
+# No binary uploads, release credentials, tags or publication from a package test.
+jobs:
+  native:
+    name: ${{ matrix.label }} / ${{ matrix.format }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 65
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { label: 'Ubuntu 24.04 (Mint 22 base)', image: 'ubuntu:24.04', format: deb }
+          - { label: 'Ubuntu 26.04', image: 'ubuntu:26.04', format: deb }
+          - { label: 'Debian 13', image: 'debian:13', format: deb }
+          - { label: 'Fedora 44', image: 'fedora:44', format: rpm }
+          - { label: 'Fedora 45', image: 'fedora:45', format: rpm }
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build and test in separate clean containers
+        run: linux/packaging/test-native.sh '${{ matrix.image }}'

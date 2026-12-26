@@ -51,6 +51,21 @@ cd FRustless-KDE
 
 Установщик выполняется **без sudo**. Он не меняет текущие обои, профиль или автозапуск сам. Для обновления из исходников закройте менеджер через меню в трее, выполните `git pull --ff-only` и повторите установку. Linux-версия не заменяет системные пакеты автоматически.
 
+### Пакеты для других дистрибутивов (x86_64)
+
+Пока релиз не одобрен, пакеты можно собрать из исходников на целевом дистрибутиве. [CI](https://github.com/Bilazzzz/FRustless-KDE/actions/workflows/packages.yml) проверяет сборку, зависимости, установку и удаление в контейнерах, **не публикуя бинарники**. Это не тест рабочего стола. Нужны актуальный Rust stable и драйвер Vulkan для вашей видеокарты.
+
+| Система | Из каталога репозитория | Установка локальной сборки |
+|---|---|---|
+| Fedora 44/45 | `sudo ./linux/scripts/fedora-build-deps.sh` → `./linux/packaging/build-rpm.sh` | `sudo dnf install ./dist/frustless-kde-*.rpm` |
+| Ubuntu / Kubuntu 24.04, 26.04 · Debian 13 | `./linux/scripts/ci-build-deps.sh` → `./linux/packaging/build-deb.sh` | `sudo apt install ./dist/frustless-kde_*.deb` |
+| Linux Mint 22.x | Те же команды DEB; база Ubuntu 24.04, отдельно в Mint не проверено | `sudo apt install ./dist/frustless-kde_*.deb` |
+| Arch / CachyOS | `cd linux/packaging/arch` → `makepkg -si` (VCS, собирает с GitHub) | Установка через `makepkg` |
+
+Скрипты зависимостей устанавливают пакеты в систему. **Не запускайте сборку от root.** Собирайте пакет под конкретную версию ОС, не подменяйте системный Qt. В `dist/` выбирайте только один нужный файл. Не смешивайте пакет с установкой в `~/.local` — локальный плагин может перекрыть системный. Вместо `~/.local/bin` используйте `/usr/bin`. Удаление: `sudo apt remove frustless-kde` / `sudo dnf remove frustless-kde`.
+
+> Для KDE-интеграции нужен сеанс **Plasma 6 Wayland**. В стандартных Cinnamon, MATE, Xfce и Plasma 5 (включая Kubuntu 24.04 по умолчанию) плагин Plasma 6 не работает. Пакет DEB не меняет окружение рабочего стола. Для других дистрибутивов доступна установка из исходников при наличии эквивалентных зависимостей.
+
 ### Как проверить ускорение
 
 ```bash

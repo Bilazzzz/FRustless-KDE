@@ -30,6 +30,8 @@ for lib in libmpv.so.2 libvulkan.so.1 libEGL.so.1 libwayland-client.so.0 libwayl
     grep -qF "$lib " <<<"$cache" || fail "$lib is not installed"
 done
 
+bash "$(dirname "$0")/check-plasma.sh"
+
 echo "-- desktop files, metainfo and GNOME extension"
 # Installed only now, so that they cannot hide a missing dependency above.
 apt-get install -y -qq --no-install-recommends desktop-file-utils appstream python3 >/dev/null
@@ -49,6 +51,6 @@ apt-get remove -y -qq frustless-kde >/dev/null
 while IFS= read -r path; do
     [[ ! -L "$path" && ! -f "$path" ]] || fail "left behind: $path"
 done <<<"$installed"
-left="$(find /usr -iname '*frame?rust*')"
+left="$(find /usr -iname '*frustless*kde*')"
 [[ -z "$left" ]] || fail "left behind: $left"
 echo "ok"

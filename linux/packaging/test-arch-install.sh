@@ -105,6 +105,9 @@ if [[ -n "$previous" ]]; then
 else
     echo "-- install $current_version"
     install_package "$current"
+plugin=/usr/share/plasma/wallpapers/io.github.Bilazzzz.frustless_kde.wallpaper/contents/ui/input
+[[ -s "$plugin/qmldir" && -s "$plugin/libfrustlessinput.so" ]] || fail "native pointer module"
+! ldd -r "$plugin/libfrustlessinput.so" 2>&1 | grep -E 'not found|undefined symbol' || fail "Qt dependencies"
     create_user_files
 fi
 
