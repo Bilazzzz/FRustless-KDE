@@ -239,6 +239,9 @@ pub enum UiRequest {
         /// Enable half-res 3D SSAO.
         #[serde(default)]
         ssao_enabled: Option<bool>,
+        /// Antialiasing for rendered scenes.
+        #[serde(default)]
+        scene_aa: Option<frame_scene::config::SceneAa>,
         /// Master volume (`0..=100`).
         master_volume: u8,
         /// Global mute flag.
@@ -846,6 +849,8 @@ pub struct UiSettingsDto {
     pub reflections_enabled: bool,
     /// Enable on-demand half-res 3D SSAO.
     pub ssao_enabled: bool,
+    /// Scene antialiasing.
+    pub scene_aa: frame_scene::config::SceneAa,
     /// Master volume (`0..=100`).
     pub master_volume: u8,
     /// Global mute toggle.
@@ -933,6 +938,7 @@ impl From<&AppSettings> for UiSettingsDto {
             shadow_quality: s.shadow_quality.clone(),
             reflections_enabled: s.reflections_enabled,
             ssao_enabled: s.ssao_enabled,
+            scene_aa: s.scene_aa,
             master_volume: s.master_volume,
             muted: s.muted,
             pause_on_fullscreen: s.pause_on_fullscreen,

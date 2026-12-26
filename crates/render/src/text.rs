@@ -529,7 +529,7 @@ impl TextQuadRenderer {
                     ..Default::default()
                 },
                 depth_stencil,
-                multisample: wgpu::MultisampleState::default(),
+                multisample: crate::scene_renderer::scene_samples(true),
                 multiview_mask: None,
                 cache: None,
             });

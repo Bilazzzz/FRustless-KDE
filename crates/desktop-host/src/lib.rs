@@ -175,7 +175,7 @@ pub enum SurfaceCompositionHint {
 /// User action triggered from the Windows system tray icon menu.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrayCommand {
-    /// User clicked "Open frustless-kde" or double-clicked the tray icon in UI mode.
+    /// User clicked "Open FRustless-KDE" or double-clicked the tray icon in UI mode.
     OpenUi,
     /// User clicked "Next Wallpaper" in UI mode.
     NextWallpaper,
@@ -543,7 +543,7 @@ pub struct TrayLabels {
 impl Default for TrayLabels {
     fn default() -> Self {
         Self {
-            open_ui: "Open frustless-kde".to_string(),
+            open_ui: "Open FRustless-KDE".to_string(),
             pause: "Pause".to_string(),
             resume: "Resume".to_string(),
             mute: "Mute".to_string(),

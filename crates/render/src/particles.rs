@@ -656,7 +656,7 @@ impl ParticleCustomShader {
                     ..Default::default()
                 },
                 depth_stencil: depth_stencil.clone(),
-                multisample: wgpu::MultisampleState::default(),
+                multisample: crate::scene_renderer::scene_samples(true),
                 multiview_mask: None,
                 cache: None,
             }),
@@ -1648,7 +1648,7 @@ impl ParticleLayer {
                     ..Default::default()
                 },
                 depth_stencil: depth_stencil.clone(),
-                multisample: wgpu::MultisampleState::default(),
+                multisample: crate::scene_renderer::scene_samples(true),
                 multiview_mask: None,
                 cache: None,
             },

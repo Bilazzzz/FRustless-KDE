@@ -234,11 +234,17 @@ pub(crate) fn cmd_render_scene(args: &[String]) -> Result<(), String> {
         }
         let disp =
             saved_settings.display_override_for_path(preset_dir.as_deref().unwrap_or(&scene_path));
+        quality.scene_aa = saved_settings.scene_aa;
         quality.alignment = SceneAlignment::parse(&disp.alignment);
         quality.position = [disp.position_x, disp.position_y];
         quality.color = frame_render::ColorAdjustments::from_display_override(&disp);
     }
     let t0 = Instant::now();
+    if let Some(aa) = parse_str_flag(args, "--aa") {
+        quality.scene_aa =
+            serde_json::from_value(serde_json::Value::String(aa.to_ascii_lowercase()))
+                .map_err(|_| "--aa expects off, fxaa, msaa2x, msaa4x or msaa8x".to_owned())?;
+    }
     let mut renderer = SceneRenderer::load_offscreen_for_viewport_with_quality(
         &gpu,
         &assets,
@@ -336,6 +342,7 @@ pub(crate) fn cmd_render_scene(args: &[String]) -> Result<(), String> {
 
     let r = renderer.report();
     println!("=== Scene Render Complete ===");
+    println!("AA         : {:?}", r.scene_aa);
     println!("Scene      : {}", scene_path.display());
     println!(
         "WE Assets  : {}",

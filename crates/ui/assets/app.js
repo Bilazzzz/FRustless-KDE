@@ -3873,6 +3873,7 @@
     document.getElementById("set-bloom").checked = state.settings.bloomEnabled !== false;
     document.getElementById("set-shadow-quality").value = state.settings.shadowQuality || "high";
     document.getElementById("set-reflections").checked = state.settings.reflectionsEnabled !== false;
+    document.getElementById("set-scene-aa").value = state.settings.sceneAa || "off";
     document.getElementById("set-ssao").checked = state.settings.ssaoEnabled !== false;
     document.getElementById("set-gpu").value = state.settings.highPerfGpu ? "high" : "low";
     const defMonVal = state.settings.defaultMonitor || "default";
@@ -5228,6 +5229,7 @@
         bloom_enabled: document.getElementById("set-bloom").checked,
         shadow_quality: document.getElementById("set-shadow-quality").value || "high",
         reflections_enabled: document.getElementById("set-reflections").checked,
+        scene_aa: document.getElementById("set-scene-aa").value,
         ssao_enabled: document.getElementById("set-ssao").checked,
         master_volume: vol,
         muted: document.getElementById("set-muted").checked,

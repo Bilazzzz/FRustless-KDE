@@ -230,7 +230,9 @@ impl GpuContext {
             "initialized wgpu adapter"
         );
 
-        let mut required_features = wgpu::Features::empty();
+        // Non-WebGPU sample counts (notably 2x and 8x) require this optional feature.
+        let mut required_features =
+            adapter.features() & wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES;
         if adapter
             .features()
             .contains(wgpu::Features::TEXTURE_COMPRESSION_BC)

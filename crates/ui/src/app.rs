@@ -2719,6 +2719,7 @@ impl UiApp {
                 shadow_quality,
                 reflections_enabled,
                 ssao_enabled,
+                scene_aa,
                 master_volume,
                 muted,
                 pause_on_fullscreen,
@@ -2782,6 +2783,9 @@ impl UiApp {
                 }
                 if let Some(refl) = reflections_enabled {
                     self.settings.reflections_enabled = refl;
+                }
+                if let Some(aa) = scene_aa {
+                    self.settings.scene_aa = aa;
                 }
                 if let Some(ssao) = ssao_enabled {
                     self.settings.ssao_enabled = ssao;

@@ -2023,7 +2023,7 @@ fn print_help() {
     eprintln!(
         "Usage: frame-tools <command> [options] (experimental Linux support)
         Headless commands:
-          render-scene <in> --out <png> [--size WxH] [--time SEC] [--we-assets <path>]
+          render-scene <in> --out <png> [--aa off|fxaa|msaa2x|msaa4x|msaa8x] [--size WxH] [--time SEC] [--we-assets <path>]
           render-live2d <model3-or-dir> --out <png> [--width N] [--height N] [--time SEC]
           pkg-extract <pkg> <out-dir>
           tex-to-png <in> <out-dir>
@@ -2177,7 +2177,7 @@ fn print_help() {
     eprintln!(
         "Usage: frame-tools <command> [options] (experimental Linux support)
         Headless commands:
-          render-scene <in> --out <png> [--size WxH] [--time SEC] [--we-assets <path>]
+          render-scene <in> --out <png> [--aa off|fxaa|msaa2x|msaa4x|msaa8x] [--size WxH] [--time SEC] [--we-assets <path>]
           render-live2d <model3-or-dir> --out <png> [--width N] [--height N] [--time SEC]
           pkg-extract <pkg> <out-dir>
           tex-to-png <in> <out-dir>

@@ -10,6 +10,7 @@
 //! - Deterministic off-screen PNG export (`render_to_png`) and live multi-monitor
 //!   DX12 DirectComposition swapchains (`SceneMonitorSurface`).
 
+use frame_scene::config::SceneAa;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::mem::size_of;
@@ -174,6 +175,8 @@ pub struct SceneQualityConfig {
     pub reflections_enabled: bool,
     /// Enable on-demand half-resolution screen-space ambient occlusion (`SCENESSAO`).
     pub ssao_enabled: bool,
+    /// User-requested scene antialiasing.
+    pub scene_aa: SceneAa,
     /// Aspect-ratio alignment mode (`Cover`, `Contain`, `Stretch`, `Center`).
     pub alignment: SceneAlignment,
     /// Which part stays in view when `Cover` cuts the scene, from `0.0` (left or top edge) to `1.0`.
@@ -194,6 +197,7 @@ impl Default for SceneQualityConfig {
             shadow_tile_dim: SHADOW_TILE_DIM,
             reflections_enabled: true,
             ssao_enabled: true,
+            scene_aa: SceneAa::Off,
             alignment: SceneAlignment::Cover,
             position: [0.5; 2],
             skip_text: false,
@@ -218,6 +222,7 @@ impl SceneQualityConfig {
             shadow_tile_dim,
             reflections_enabled: s.reflections_enabled,
             ssao_enabled: s.ssao_enabled,
+            scene_aa: s.scene_aa,
             alignment: SceneAlignment::Cover,
             position: [0.5; 2],
             skip_text: false,
@@ -599,6 +604,28 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 
 /// Fullscreen blit shader used when composition layers or color adjustments require a
 /// `scene_rt` -> `target_view` pass.
+const FXAA_WGSL: &str = r"
+fn tap(uv: vec2<f32>) -> vec3<f32> { return textureSampleLevel(src_tex, src_smp, uv, 0.0).rgb; }
+fn luma(c: vec3<f32>) -> f32 { return dot(c, vec3<f32>(0.299,0.587,0.114)); }
+fn fxaa_rgb(uv: vec2<f32>) -> vec3<f32> {
+    let px = 1.0 / vec2<f32>(textureDimensions(src_tex));
+    let mid = tap(uv);
+    let nw = luma(tap(uv - px));
+    let ne = luma(tap(uv + vec2<f32>(px.x, -px.y)));
+    let sw = luma(tap(uv + vec2<f32>(-px.x, px.y)));
+    let se = luma(tap(uv + px));
+    let lo = min(luma(mid), min(min(nw, ne), min(sw, se)));
+    let hi = max(luma(mid), max(max(nw, ne), max(sw, se)));
+    if hi-lo < max(0.03125, hi * 0.125) { return mid; }
+    let d = vec2<f32>((sw + se) - (nw + ne), (nw + sw) - (ne + se));
+    let damp = max((nw+ne+sw+se) / 32.0, 1.0 / 128.0);
+    let dir = px * clamp(d / (min(abs(d.x),abs(d.y)) + damp), vec2<f32>(-8.0), vec2<f32>(8.0));
+    let a = 0.5 * (tap(uv - dir / 6.0) + tap(uv + dir / 6.0));
+    let b = 0.5 * a + 0.25 * (tap(uv - dir * 0.5) + tap(uv + dir * 0.5));
+    return select(b, a, luma(b) < lo || luma(b) > hi);
+}
+";
+
 const SCENE_BLIT_WGSL: &str = r#"
 struct BlitColorUniform {
     // x = brightness, y = contrast, z = saturation, w = hue_rad
@@ -1066,6 +1093,8 @@ impl Mat4 {
 /// Summary produced when loading a scene into [`SceneRenderer`].
 #[derive(Debug, Clone)]
 pub struct SceneLoadReport {
+    /// Actual antialiasing selected after checking the adapter and scene.
+    pub scene_aa: SceneAa,
     /// Logical scene canvas dimensions `(width, height)`.
     pub ortho_size: (u32, u32),
     /// Number of visible drawable layers prepared for rendering.
@@ -1122,12 +1151,13 @@ enum SceneCameraMode {
     },
 }
 
-#[derive(Debug, Clone, Copy)]
 struct SceneLight {
+    point: bool,
+    script: Option<ScriptHandle>,
     position: [f32; 3],
     angles: [f32; 3],
     color: [f32; 3],
-    intensity: f32,
+    intensity: Cell<f32>,
     radius: f32,
     cast_shadow: bool,
 }
@@ -2861,6 +2891,7 @@ pub struct SceneRenderer {
     video_textures: Vec<(Arc<GpuTexture>, VideoTexturePlayer)>,
     ndc_quad_vb: wgpu::Buffer,
     scene_rt: Option<Arc<GpuTexture>>,
+    msaa_view: Option<wgpu::TextureView>,
     refract_bg_rt: Option<Arc<GpuTexture>>,
     scene_blit: Option<SceneBlitPass>,
     scene_bloom: Option<SceneBloomPass>,
@@ -2978,7 +3009,6 @@ impl SceneRenderer {
         max_viewport: Option<(u32, u32)>,
         quality: SceneQualityConfig,
     ) -> Result<Self> {
-        let _shared_pipelines = SharedPipelines::begin();
         let scale_f = f32::from(quality.render_scale_percent.clamp(50, 100)) / 100.0;
         let scaled_viewport = max_viewport.map(|(w, h)| {
             (
@@ -3279,7 +3309,28 @@ impl SceneRenderer {
 
         let has_color_adjust = !quality.color.is_identity();
         // Determine if any visible fullscreen composition layer (or scene bloom / color grading / planar reflection / refractive particle) requires `scene_rt`.
-        let needs_scene_rt = active_bloom
+        let ssao_enabled = has_depth
+            && quality.ssao_enabled
+            && doc
+                .general
+                .ssao
+                .as_ref()
+                .and_then(|d| dynamic_to_bool(d, &user_props))
+                .unwrap_or(false);
+        // SSAO reads depth directly and planar reflections replay main geometry at 1x.
+        // Keep those features intact rather than silently removing them to enable MSAA.
+        let (scene_aa, samples) = resolve_scene_aa(
+            gpu,
+            quality.scene_aa,
+            has_depth,
+            ssao_enabled || needs_reflection,
+        );
+        if scene_aa != quality.scene_aa {
+            tracing::warn!(requested=?quality.scene_aa, actual=?scene_aa, "Antialiasing fallback for this adapter/scene");
+        }
+        let _shared_pipelines = SharedPipelines::begin(samples);
+        let needs_scene_rt = scene_aa != SceneAa::Off
+            || active_bloom
             || has_color_adjust
             || needs_reflection
             || needs_refract_particles
@@ -3340,6 +3391,25 @@ impl SceneRenderer {
             None
         };
 
+        let msaa_view = scene_rt.as_ref().filter(|_| samples > 1).map(|rt| {
+            gpu.device()
+                .create_texture(&wgpu::TextureDescriptor {
+                    label: Some("scene-msaa-color"),
+                    texture_binding_view_dimension: None,
+                    size: wgpu::Extent3d {
+                        width: rt.texture_size.0,
+                        height: rt.texture_size.1,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: samples,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: scene_draw_format,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                    view_formats: &[],
+                })
+                .create_view(&wgpu::TextureViewDescriptor::default())
+        });
         // On-demand half-res planar floor reflection target (allocated ONLY for scenes with `"reflected": true` 3D meshes).
         let reflection_target = if needs_reflection && let Some(ref rt) = scene_rt {
             let rw = (rt.texture_size.0 / 2).max(256);
@@ -3394,14 +3464,6 @@ impl SceneRenderer {
             None
         };
 
-        let ssao_enabled = has_depth
-            && quality.ssao_enabled
-            && doc
-                .general
-                .ssao
-                .as_ref()
-                .and_then(|d| dynamic_to_bool(d, &user_props))
-                .unwrap_or(false);
         let ssao_pass = if ssao_enabled {
             let (base_w, base_h) = scaled_viewport.unwrap_or((ortho_w, ortho_h));
             let ao_w = (base_w / 2).clamp(64, 960);
@@ -3527,6 +3589,17 @@ impl SceneRenderer {
         // `scene.json` object index of each node. `node_doc_indices` counts only named objects
         // (dynamic-layer ordering), so it cannot be used to look objects up.
         let mut node_obj_indices: Vec<usize> = Vec::new();
+        // Layer materials can precede their lights in scene.json. Reserve only the
+        // number of uniforms that the scene can actually use.
+        let point_count = doc
+            .objects
+            .iter()
+            .filter(|o| {
+                matches!(o.light.as_deref(), Some("point" | "lpoint"))
+                    && obj_is_visible(o, &user_props)
+            })
+            .take(4)
+            .count();
         let mut lights: Vec<SceneLight> = Vec::new();
         let mut sound_specs: Vec<SoundLayerSpec> = Vec::new();
         let mut sound_volume_scripts: Vec<(String, ScriptedF32)> = Vec::new();
@@ -4412,13 +4485,13 @@ impl SceneRenderer {
                     ));
                 } else {
                     let volume = sound_volume(obj, &user_props);
-                    if let Some(script) = compile_sound_volume_script(
+                    if let Some(script) = compile_scalar_script(
                         &mut script_engine,
                         (ortho_w, ortho_h),
                         &user_props,
                         &doc.objects,
                         obj,
-                        volume,
+                        ("volume", &obj.volume, volume),
                         &mut stats,
                     ) {
                         sound_volume_scripts.push((obj.name.clone(), script));
@@ -4468,24 +4541,29 @@ impl SceneRenderer {
                     .and_then(|d| dynamic_to_vec3(d, &user_props))
                     .unwrap_or([0.0, 0.0, 0.0]);
                 let cast_shadow = obj.castshadow == Some(true);
+                let script = compile_scalar_script(
+                    &mut script_engine,
+                    (ortho_w, ortho_h),
+                    &user_props,
+                    &doc.objects,
+                    obj,
+                    ("intensity", &obj.intensity, intensity),
+                    &mut stats,
+                );
+                let light = SceneLight {
+                    position,
+                    angles,
+                    color,
+                    cast_shadow,
+                    radius,
+                    point: matches!(obj.light.as_deref(), Some("point" | "lpoint")),
+                    intensity: Cell::new(script.as_ref().map_or(intensity, |s| s.current.get())),
+                    script: script.map(|s| s.handle),
+                };
                 if lights.len() < 4 {
-                    lights.push(SceneLight {
-                        position,
-                        angles,
-                        color,
-                        intensity,
-                        radius,
-                        cast_shadow,
-                    });
+                    lights.push(light);
                 } else if cast_shadow && !lights[0].cast_shadow {
-                    lights[0] = SceneLight {
-                        position,
-                        angles,
-                        color,
-                        intensity,
-                        radius,
-                        cast_shadow,
-                    };
+                    lights[0] = light;
                 }
                 stats.lights_loaded += 1;
                 continue;
@@ -4542,6 +4620,16 @@ impl SceneRenderer {
             // Apply per-object `instance` material overrides (`textures`, `combos`, `constantshadervalues`),
             // e.g. Workshop `solid_instance_model` layers that swap `util/white` for a custom icon `.tex`.
             let mut mat_pass = mat_pass;
+            if point_count > 0
+                && matches!(
+                    mat_pass.shader.as_deref(),
+                    Some("genericimage3" | "generic3")
+                )
+            {
+                mat_pass
+                    .combos
+                    .insert("LIGHTS_POINT".into(), point_count.into());
+            }
             if let Some(inst) = obj.instance.as_ref().and_then(Value::as_object) {
                 if let Some(tex_arr) = inst.get("textures").and_then(Value::as_array) {
                     if mat_pass.textures.len() < tex_arr.len() {
@@ -4861,7 +4949,8 @@ impl SceneRenderer {
             // `PassTarget::FinalSwapchain` directly to eliminate `scene_blit`!
             // Never bypass `scene_blit` if this layer (or an ancestor) starts invisible or can
             // be toggled invisible at runtime via dynamic layer scripts!
-            let direct_swapchain_final = scene_rt.is_some()
+            let direct_swapchain_final = scene_aa == SceneAa::Off
+                && scene_rt.is_some()
                 && !active_bloom
                 && !has_color_adjust
                 && starts_shown
@@ -5939,6 +6028,7 @@ impl SceneRenderer {
                 rt,
                 target_format,
                 quality.color,
+                scene_aa == SceneAa::Fxaa,
             ))
         } else {
             None
@@ -5962,6 +6052,7 @@ impl SceneRenderer {
         }
 
         let report = SceneLoadReport {
+            scene_aa,
             ortho_size: (ortho_w, ortho_h),
             rendered_layers: nodes.len(),
             skipped_layers,
@@ -6096,6 +6187,7 @@ impl SceneRenderer {
             ndc_quad_vb,
             scene_rt,
             refract_bg_rt,
+            msaa_view,
             scene_blit,
             scene_bloom,
             nodes,
@@ -7116,6 +7208,14 @@ impl SceneRenderer {
             script.current.set(value);
             self.camera_offset.set([value[0], value[1]]);
         }
+        for light in &self.lights {
+            if let Some(handle) = light.script {
+                let v = se.update_f32(handle, light.intensity.get());
+                if v.is_finite() {
+                    light.intensity.set(v.max(0.0));
+                }
+            }
+        }
         for (name, script) in &self.sound_volume_scripts {
             let previous = script.current.get();
             let volume = se.update_f32(script.handle, previous).clamp(0.0, 1.0);
@@ -8029,7 +8129,7 @@ impl SceneRenderer {
                         depth_or_array_layers: 1,
                     },
                     mip_level_count: 1,
-                    sample_count: 1,
+                    sample_count: self.report.scene_aa.samples(),
                     dimension: wgpu::TextureDimension::D2,
                     format: DEPTH_FORMAT,
                     usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
@@ -8118,9 +8218,9 @@ impl SceneRenderer {
             let mut rpass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("scene-batched-pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: scene_view,
+                    view: self.msaa_view.as_ref().unwrap_or(scene_view),
                     depth_slice: None,
-                    resolve_target: None,
+                    resolve_target: self.msaa_view.as_ref().map(|_| scene_view),
                     ops: wgpu::Operations {
                         load: load_op,
                         store: wgpu::StoreOp::Store,
@@ -12333,6 +12433,42 @@ fn apply_user_shader_values(
 /// fixed-function state.
 type PipelineKey = (String, String, String);
 
+/// Pipeline creation only. Effects, shadow maps and presentation targets stay single-sampled.
+pub(crate) fn scene_samples(main: bool) -> wgpu::MultisampleState {
+    wgpu::MultisampleState {
+        count: if main { SCENE_SAMPLES.get() } else { 1 },
+        ..Default::default()
+    }
+}
+
+fn resolve_scene_aa(
+    gpu: &GpuContext,
+    requested: SceneAa,
+    depth: bool,
+    single_sample: bool,
+) -> (SceneAa, u32) {
+    let n = requested.samples();
+    if n == 1 {
+        return (requested, 1);
+    }
+    let flags = |format| gpu.adapter().get_texture_format_features(format).flags;
+    let color = flags(OFFSCREEN_FORMAT);
+    let supported = !single_sample
+        && color.contains(wgpu::TextureFormatFeatureFlags::MULTISAMPLE_RESOLVE)
+        && (n == 4
+            || gpu
+                .device()
+                .features()
+                .contains(wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES))
+        && color.sample_count_supported(n)
+        && (!depth || flags(wgpu::TextureFormat::Depth32Float).sample_count_supported(n));
+    if supported {
+        (requested, n)
+    } else {
+        (SceneAa::Fxaa, 1)
+    }
+}
+
 #[derive(Clone)]
 struct BuiltPipeline {
     pipeline: wgpu::RenderPipeline,
@@ -12341,6 +12477,7 @@ struct BuiltPipeline {
 }
 
 thread_local! {
+    static SCENE_SAMPLES: Cell<u32> = const { Cell::new(1) };
     static LOAD_PIPELINES: RefCell<Option<HashMap<PipelineKey, BuiltPipeline>>> =
         const { RefCell::new(None) };
 }
@@ -12351,7 +12488,8 @@ thread_local! {
 struct SharedPipelines;
 
 impl SharedPipelines {
-    fn begin() -> Self {
+    fn begin(samples: u32) -> Self {
+        SCENE_SAMPLES.set(samples);
         LOAD_PIPELINES.set(Some(HashMap::new()));
         Self
     }
@@ -12359,6 +12497,7 @@ impl SharedPipelines {
 
 impl Drop for SharedPipelines {
     fn drop(&mut self) {
+        SCENE_SAMPLES.set(1);
         LOAD_PIPELINES.set(None);
     }
 }
@@ -12388,12 +12527,13 @@ fn build_compiled_pass(
         Some("normal") => Some(wgpu::Face::Back),
         _ => None,
     };
+    let multisample = scene_samples(matches!(target, PassTarget::SceneOutput));
     let key: PipelineKey = (
         vs_meta.wgsl.clone(),
         fs_meta.wgsl.clone(),
         format!(
-            "{target_format:?} {blend:?} {write_mask:?} {depth_stencil:?} {cull_mode:?} {:?}",
-            vs_meta.attribute_locations
+            "{} {target_format:?} {blend:?} {write_mask:?} {depth_stencil:?} {cull_mode:?} {:?}",
+            multisample.count, vs_meta.attribute_locations
         ),
     );
     let shared = LOAD_PIPELINES.with_borrow(|built| built.as_ref()?.get(&key).cloned());
@@ -12483,7 +12623,7 @@ fn build_compiled_pass(
                     conservative: false,
                 },
                 depth_stencil,
-                multisample: wgpu::MultisampleState::default(),
+                multisample,
                 multiview_mask: None,
                 cache: None,
             })
@@ -13021,10 +13161,22 @@ fn create_scene_blit_pass(
     scene_rt: &GpuTexture,
     target_format: wgpu::TextureFormat,
     color: ColorAdjustments,
+    fxaa: bool,
 ) -> SceneBlitPass {
+    let source = if fxaa {
+        std::borrow::Cow::Owned(format!(
+            "{FXAA_WGSL}\n{}",
+            SCENE_BLIT_WGSL.replace(
+                "let c = textureSample(src_tex, src_smp, uv);",
+                "let c = vec4<f32>(fxaa_rgb(uv), 1.0);"
+            )
+        ))
+    } else {
+        std::borrow::Cow::Borrowed(SCENE_BLIT_WGSL)
+    };
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("scene-blit-shader"),
-        source: wgpu::ShaderSource::Wgsl(SCENE_BLIT_WGSL.into()),
+        source: wgpu::ShaderSource::Wgsl(source),
     });
     let color_floats = color.to_uniform_f32s();
     let mut color_bytes = [0u8; 32];
@@ -14095,6 +14247,24 @@ fn pack_uniform_buffer_into(
             "g_LightSkylightColor" => write_f32s(buf, off, &ctx.skylight_color),
             "g_FogDistanceColor" => write_f32s(buf, off, &ctx.fog_distance_color),
             "g_FogDistanceParams" => write_f32s(buf, off, &ctx.fog_distance_params),
+            "g_LPoint_Origin" | "g_LPoint_Color" => {
+                for (i, light) in ctx
+                    .lights
+                    .iter()
+                    .filter(|l| l.point)
+                    .take(u.size as usize / 16)
+                    .enumerate()
+                {
+                    let v = if u.name == "g_LPoint_Origin" {
+                        let [x, y, z] = light.position;
+                        [x, y, z, 1.0]
+                    } else {
+                        let [r, g, b] = light.color.map(|c| c * light.intensity.get());
+                        [r, g, b, light.radius]
+                    };
+                    write_f32s(buf, off + 16 * i, &v);
+                }
+            }
             "g_LightsPosition" => {
                 // `vec3 g_LightsPosition[4]` in std140 uses a 16-byte stride per element.
                 let slots = (u.size as usize / 16).min(4);
@@ -14108,9 +14278,9 @@ fn pack_uniform_buffer_into(
                 for i in 0..slots {
                     let val = ctx.lights.get(i).map_or([0.0, 0.0, 0.0, 1.0], |l| {
                         [
-                            l.color[0] * l.intensity,
-                            l.color[1] * l.intensity,
-                            l.color[2] * l.intensity,
+                            l.color[0] * l.intensity.get(),
+                            l.color[1] * l.intensity.get(),
+                            l.color[2] * l.intensity.get(),
                             l.radius.max(0.01),
                         ]
                     });
@@ -14120,7 +14290,7 @@ fn pack_uniform_buffer_into(
             "g_LightsColorPremultiplied" => {
                 let premul = |idx: usize| -> [f32; 3] {
                     ctx.lights.get(idx).map_or([0.0, 0.0, 0.0], |l| {
-                        let scale = l.intensity * l.radius * l.radius;
+                        let scale = l.intensity.get() * l.radius * l.radius;
                         [l.color[0] * scale, l.color[1] * scale, l.color[2] * scale]
                     })
                 };
@@ -14991,16 +15161,16 @@ fn sound_volume(obj: &SceneObject, user_props: &BTreeMap<String, Value>) -> f32 
 
 /// Compiles the script on a sound layer's `volume`. Such scripts also start and stop music layers,
 /// for example by the time of day.
-fn compile_sound_volume_script(
+fn compile_scalar_script(
     engine: &mut Option<SceneScriptEngine>,
     canvas_size: (u32, u32),
     user_props: &BTreeMap<String, Value>,
     all_objects: &[SceneObject],
     obj: &SceneObject,
-    volume: f32,
+    (key, property, base): (&str, &Option<DynamicValue>, f32),
     stats: &mut LoadStats,
 ) -> Option<ScriptedF32> {
-    let (src, sp) = obj.volume.as_ref().and_then(DynamicValue::script_binding)?;
+    let (src, sp) = property.as_ref().and_then(DynamicValue::script_binding)?;
     let se = ensure_script_engine(engine, canvas_size, user_props, all_objects)?;
     let layer_info = ScriptLayerInfo {
         name: obj.name.clone(),
@@ -15016,21 +15186,23 @@ fn compile_sound_volume_script(
         ..Default::default()
     };
     match se.compile_property(
-        &format!("{}.volume", obj.name),
+        &format!("{}.{key}", obj.name),
         src,
         sp,
         user_props,
-        &ScriptValue::Float(volume),
+        &ScriptValue::Float(base),
         &layer_info,
     ) {
         Ok((handle, init)) => {
             stats.scripts_loaded += 1;
             // The layer already has `volume`; a different first value is sent by the first frame.
             let current = match init {
-                ScriptValue::Float(v) if v.is_finite() => v.clamp(0.0, 1.0),
-                _ => volume,
+                ScriptValue::Float(v) if v.is_finite() => {
+                    v.clamp(0.0, if key == "volume" { 1.0 } else { f32::MAX })
+                }
+                _ => base,
             };
-            if current != volume {
+            if key == "volume" && current != base {
                 se.set_sound_volume(&obj.name, current);
             }
             Some(ScriptedF32 {
@@ -17082,6 +17254,63 @@ void main() {
         let pkg = PkgArchive::from_bytes(build_synthetic_pkg("PKGV0002", files)).expect("pkg");
         let assets = SceneAssetSource::from_parts(Some(pkg), None, None);
         SceneRenderer::load_offscreen(gpu, &assets).expect("load scene")
+    }
+
+    #[test]
+    fn scene_aa_smooths_edges_without_softening_interiors() {
+        let gpu = headless_gpu();
+        let scene = br#"{
+            "general":{"orthogonalprojection":{"width":64,"height":64},"clearcolor":"0 0 0"},
+            "objects":[{"name":"Slanted rectangle","image":"models/bg.json","origin":"32 32 0","angles":"0 0 0.37","size":"42 28"}]}
+        "#;
+        let white = build_synthetic_tex_v3(0, 0, 4, 4, 4, 4, -1, false, &[255; 64]);
+        let files: &[(&str, &[u8])] = &[
+            ("scene.json", scene),
+            ("models/bg.json", br#"{"material":"materials/bg.json"}"#),
+            (
+                "materials/bg.json",
+                br#"{"passes":[{"shader":"fallback_test","textures":["bg"]}]}"#,
+            ),
+            ("materials/bg.tex", &white),
+        ];
+        let pkg = PkgArchive::from_bytes(build_synthetic_pkg("PKGV0002", files)).unwrap();
+        let source = SceneAssetSource::from_parts(Some(pkg), None, None);
+        for aa in [
+            SceneAa::Off,
+            SceneAa::Fxaa,
+            SceneAa::Msaa2x,
+            SceneAa::Msaa4x,
+            SceneAa::Msaa8x,
+        ] {
+            let quality = SceneQualityConfig {
+                scene_aa: aa,
+                ..Default::default()
+            };
+            let renderer = SceneRenderer::load_offscreen_for_viewport_with_quality(
+                &gpu,
+                &source,
+                Some((64, 64)),
+                quality,
+            )
+            .unwrap();
+            let rgba = renderer.render_to_rgba(&gpu, 64, 64, 0.0, None).unwrap();
+            let actual = renderer.report().scene_aa;
+            assert!(actual == aa || (aa.samples() > 1 && actual == SceneAa::Fxaa));
+            assert!(is_near(color_at(&rgba, 32, 32), [255; 3]));
+            assert!(is_near(color_at(&rgba, 0, 0), [0; 3]));
+            let partial = rgba
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .filter(|p| (3..=252).contains(&p[0]))
+                .count();
+            eprintln!("{aa:?} -> {actual:?}: {partial} partially covered pixels");
+            assert_eq!(partial > 0, aa != SceneAa::Off);
+        }
+        assert_eq!(
+            resolve_scene_aa(&gpu, SceneAa::Msaa4x, true, true),
+            (SceneAa::Fxaa, 1)
+        );
     }
 
     #[test]

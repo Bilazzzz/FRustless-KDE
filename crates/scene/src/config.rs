@@ -350,6 +350,36 @@ fn yes() -> bool {
     true
 }
 
+/// Optional GPU antialiasing for scene wallpapers.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SceneAa {
+    /// Unmodified rendering, including the direct presentation path.
+    #[default]
+    Off,
+    /// Luminance-directed filter during the final presentation blit.
+    Fxaa,
+    /// Two hardware coverage samples per pixel.
+    Msaa2x,
+    /// Four hardware coverage samples per pixel.
+    Msaa4x,
+    /// Eight hardware coverage samples per pixel.
+    Msaa8x,
+}
+
+impl SceneAa {
+    /// Sample count of the scene color attachment, before hardware validation.
+    #[must_use]
+    pub const fn samples(self) -> u32 {
+        match self {
+            Self::Off | Self::Fxaa => 1,
+            Self::Msaa2x => 2,
+            Self::Msaa4x => 4,
+            Self::Msaa8x => 8,
+        }
+    }
+}
+
 /// Top-level persistent `frustless-kde` configuration.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
@@ -374,6 +404,8 @@ pub struct AppSettings {
     pub reflections_enabled: bool,
     /// Enable on-demand half-res 3D screen-space ambient occlusion (`SCENESSAO`, default `true`).
     pub ssao_enabled: bool,
+    /// Scene antialiasing; does not filter WebKit or video output.
+    pub scene_aa: SceneAa,
     /// Master volume percentage (`0..=100`, default `100`).
     pub master_volume: u8,
     /// Global audio mute toggle (default `false`).
@@ -515,6 +547,7 @@ impl Default for AppSettings {
             shadow_quality: "high".to_string(),
             reflections_enabled: true,
             ssao_enabled: true,
+            scene_aa: SceneAa::Off,
             master_volume: 100,
             muted: false,
             pause_on_fullscreen: true,
