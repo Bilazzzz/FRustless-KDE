@@ -3249,12 +3249,15 @@ impl UiApp {
                     if !path.is_file()
                         || !matches!(
                             ext.to_ascii_lowercase().as_str(),
-                            "png" | "jpg" | "jpeg" | "webp" | "mp4"
+                            "png" | "jpg" | "jpeg" | "webp"
                         )
                     {
                         self.push_state_to_ui(Some(UiToast {
                             kind: "error".into(),
-                            message: "Choose a PNG, JPEG, WebP or MP4 file.".into(),
+                            message: self.tr_ui(
+                                "toast.musicBackgroundType",
+                                "Choose a PNG, JPEG or WebP picture.",
+                            ),
                         }));
                         return;
                     }

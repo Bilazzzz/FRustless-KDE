@@ -461,3 +461,8 @@ Needs two displays of the same aspect ratio.
 
 - [ ] Scene 3414858021: the neck and collar are drawn, the date is on one line with the credit under the weekday, and a dark shadow lies beside the raised finger.
 - [ ] Move the mouse over a parallax scene: the layers follow without showing edges.
+
+## Music background (#219)
+
+- [ ] Music tab: choose a picture, move blur, brightness and opacity; the wallpaper follows each change. Choosing a backdrop style removes the picture.
+- [ ] With two displays in per-display mode, apply Music to one of them only; Stop leaves other wallpapers running.
