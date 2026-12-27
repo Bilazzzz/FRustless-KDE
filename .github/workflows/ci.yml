@@ -67,7 +67,7 @@ jobs:
         run: installer/test-update.ps1
 
   linux-check-and-test:
-    name: Linux fmt + clippy + test (Vulkan)
+    name: Linux fmt + clippy + test (Vulkan + OpenGL)
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -82,7 +82,7 @@ jobs:
         run: |
           sudo apt-get update
           # frame-web and frame-ui need WebKitGTK 4.1 (wry: 2.38 or newer) and GTK 3 (3.22 or newer).
-          sudo apt-get install -y build-essential pkg-config libasound2-dev libwayland-dev libvulkan1 mesa-vulkan-drivers fonts-dejavu-core \
+          sudo apt-get install -y build-essential pkg-config libasound2-dev libwayland-dev libvulkan1 mesa-vulkan-drivers libegl-mesa0 libgl1-mesa-dri fonts-dejavu-core \
             libwebkit2gtk-4.1-dev libgtk-3-dev dbus qt6-wayland-dev qt6-declarative-dev
           install -d -m 700 "$RUNNER_TEMP/frustless-kde-runtime"
           echo "XDG_RUNTIME_DIR=$RUNNER_TEMP/frustless-kde-runtime" >> "$GITHUB_ENV"
@@ -116,7 +116,7 @@ jobs:
           env -u WAYLAND_DISPLAY -u DISPLAY dbus-run-session -- linux/scripts/run-dbus-tests.sh
 
   fedora-check-and-test:
-    name: Fedora fmt + clippy + test (Vulkan)
+    name: Fedora fmt + clippy + test (Vulkan + OpenGL)
     # GitHub has no Fedora runner, so the job runs in a container, as root.
     runs-on: ubuntu-latest
     container: fedora:latest
@@ -138,7 +138,7 @@ jobs:
       - name: Install Linux dependencies
         run: |
           dnf install -y gcc gcc-c++ make pkgconf-pkg-config \
-            alsa-lib-devel wayland-devel vulkan-loader mesa-vulkan-drivers dejavu-sans-fonts \
+            alsa-lib-devel wayland-devel vulkan-loader mesa-vulkan-drivers mesa-libEGL mesa-dri-drivers dejavu-sans-fonts \
             webkit2gtk4.1-devel gtk3-devel dbus-daemon ShellCheck python3 python3-gobject
           install -d -m 700 "$RUNNER_TEMP/frustless-kde-runtime"
           echo "XDG_RUNTIME_DIR=$RUNNER_TEMP/frustless-kde-runtime" >> "$GITHUB_ENV"

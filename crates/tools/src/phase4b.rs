@@ -196,10 +196,18 @@ pub(crate) fn cmd_render_scene(args: &[String]) -> Result<(), String> {
     let skip_text = has_flag(args, "--skip-text");
     let use_saved_props = has_flag(args, "--use-saved-props");
 
+    let saved_settings =
+        frame_scene::AppSettings::load_or_default(&frame_scene::AppSettings::default_path())
+            .unwrap_or_default();
     let cfg = GpuContextConfig {
         #[cfg(windows)]
         backend: GraphicsBackendPreference::Dx12WithVulkanFallback,
-        #[cfg(not(windows))]
+        #[cfg(target_os = "linux")]
+        backend: resolve_graphics_backend(
+            parse_str_flag(args, "--backend"),
+            saved_settings.graphics_api,
+        )?,
+        #[cfg(not(any(windows, target_os = "linux")))]
         backend: GraphicsBackendPreference::Vulkan,
         dx12_presentation: Dx12PresentationMode::DirectCompositionVisual,
         power_profile: if high_perf {
@@ -207,10 +215,9 @@ pub(crate) fn cmd_render_scene(args: &[String]) -> Result<(), String> {
         } else {
             GpuPowerProfile::LowPower
         },
-        allow_software_fallback: true,
+        allow_software_fallback: !cfg!(target_os = "linux") || has_flag(args, "--allow-software"),
     };
-    let instance = GpuContext::create_instance(cfg);
-    let gpu = GpuContext::new(instance, None, cfg).map_err(|e| e.to_string())?;
+    let gpu = offscreen_gpu(cfg)?;
 
     let mut assets =
         SceneAssetSource::open(&scene_path, we_assets.as_deref()).map_err(|e| e.to_string())?;
@@ -222,9 +229,6 @@ pub(crate) fn cmd_render_scene(args: &[String]) -> Result<(), String> {
         ..SceneQualityConfig::default()
     };
     if use_saved_props {
-        let saved_settings =
-            frame_scene::AppSettings::load_or_default(&frame_scene::AppSettings::default_path())
-                .unwrap_or_default();
         let mut overrides = saved_settings.property_overrides_for_path(&scene_path);
         if let Some(ref pdir) = preset_dir {
             overrides.extend(saved_settings.property_overrides_for_path(pdir));
@@ -478,7 +482,6 @@ impl SceneRenderBundle {
         preset_dir: Option<&Path>,
     ) -> Result<Self, String> {
         let started = Instant::now();
-        let instance = GpuContext::create_instance(gpu_cfg);
         let first_win = host
             .windows()
             .first()
@@ -497,7 +500,7 @@ impl SceneRenderBundle {
         let (gpu, first_ms) = if use_blt {
             #[cfg(windows)]
             {
-                let gpu = GpuContext::new(instance, None, gpu_cfg).map_err(|e| e.to_string())?;
+                let gpu = offscreen_gpu(gpu_cfg)?;
                 let ms = SceneMonitorSurface::new_d3d11_blt(
                     &gpu,
                     first_win.hwnd_isize(),
@@ -510,15 +513,8 @@ impl SceneRenderBundle {
             #[cfg(not(windows))]
             unreachable!()
         } else {
-            // SAFETY: `surfaces` are always dropped before `DesktopHost` drops windows.
-            let first_surface =
-                unsafe { GpuContext::create_surface_for_window(&instance, first_win) }
-                    .map_err(|e| e.to_string())?;
-            let gpu = GpuContext::new(instance, Some(&first_surface), gpu_cfg)
-                .map_err(|e| e.to_string())?;
-            let ms = SceneMonitorSurface::new(&gpu, first_surface, first_w, first_h)
-                .map_err(|e| e.to_string())?;
-            (gpu, ms)
+            // SAFETY: the bundle is dropped before DesktopHost's windows.
+            unsafe { first_scene_surface(first_win, gpu_cfg) }?
         };
         let _awake = gpu.keep_awake();
         let target_format = first_ms.format();
@@ -786,7 +782,7 @@ pub(crate) fn cmd_run_scene(args: &[String]) -> Result<(), String> {
 
     let presentation_flag = parse_str_flag(args, "--presentation");
     let backend_flag = parse_str_flag(args, "--backend");
-    let backend = resolve_graphics_backend(backend_flag)?;
+    let backend = resolve_graphics_backend(backend_flag, saved_settings.graphics_api)?;
     let explicit_hwnd_or_vulkan = matches!(
         presentation_flag.map(str::to_ascii_lowercase).as_deref(),
         Some("hwnd" | "blt")
@@ -824,7 +820,7 @@ pub(crate) fn cmd_run_scene(args: &[String]) -> Result<(), String> {
         } else {
             GpuPowerProfile::LowPower
         },
-        allow_software_fallback: true,
+        allow_software_fallback: !cfg!(target_os = "linux"),
     };
     #[cfg(windows)]
     let mut last_frames = {
@@ -1487,25 +1483,76 @@ fn parse_size_flag(args: &[String], flag: &str) -> Option<(u32, u32)> {
     (w > 0 && h > 0).then_some((w, h))
 }
 
+/// Initialize one API at a time: constructing EGL unconditionally can wake a second GPU.
+/// Retry only GPU setup, never asset/shader errors or a running scene.
+fn start_gpu<T>(
+    cfg: GpuContextConfig,
+    mut attempt: impl FnMut(GpuContextConfig) -> frame_render::Result<T>,
+) -> Result<T, String> {
+    #[cfg(target_os = "linux")]
+    {
+        let mut cfg = cfg;
+        if cfg.backend == GraphicsBackendPreference::Vulkan {
+            let err = match attempt(cfg) {
+                Ok(value) => return Ok(value),
+                Err(err) => err,
+            };
+            tracing::warn!(error = %err, "Vulkan unavailable; trying native OpenGL via EGL");
+            cfg.backend = GraphicsBackendPreference::OpenGl;
+            return attempt(cfg).map_err(|gl| format!("Vulkan: {err}; OpenGL: {gl}"));
+        }
+        attempt(cfg).map_err(|err| err.to_string())
+    }
+    #[cfg(not(target_os = "linux"))]
+    attempt(cfg).map_err(|err| err.to_string())
+}
+
+pub(crate) fn offscreen_gpu(cfg: GpuContextConfig) -> Result<GpuContext, String> {
+    start_gpu(cfg, |cfg| {
+        GpuContext::new(GpuContext::create_instance(cfg), None, cfg)
+    })
+}
+
+/// # Safety
+/// Drop the returned surface before destroying `window`.
+#[cfg(any(windows, target_os = "linux"))]
+pub(crate) unsafe fn first_scene_surface(
+    window: &frame_desktop_host::WallpaperWindow,
+    cfg: GpuContextConfig,
+) -> Result<(GpuContext, SceneMonitorSurface), String> {
+    start_gpu(cfg, |cfg| {
+        #[cfg(target_os = "linux")]
+        let instance =
+            GpuContext::create_instance_with_display(cfg, Some(Box::new(window.owned_display())));
+        #[cfg(windows)]
+        let instance = GpuContext::create_instance(cfg);
+        // SAFETY: caller keeps this window alive for the lifetime of the surface.
+        let surface = unsafe { GpuContext::create_surface_for_window(&instance, window) }?;
+        let gpu = GpuContext::new(instance, Some(&surface), cfg)?;
+        let bounds = &window.monitor().bounds;
+        let ms = SceneMonitorSurface::new(&gpu, surface, bounds.width(), bounds.height())?;
+        Ok((gpu, ms))
+    })
+}
+
 #[cfg(any(windows, target_os = "linux"))]
 pub(crate) fn resolve_graphics_backend(
     flag: Option<&str>,
+    saved: frame_scene::config::GraphicsApi,
 ) -> Result<GraphicsBackendPreference, String> {
-    match flag.map(str::to_ascii_lowercase).as_deref() {
-        None | Some("auto") => {
-            #[cfg(windows)]
-            {
-                Ok(GraphicsBackendPreference::Dx12)
-            }
-            #[cfg(not(windows))]
-            {
-                Ok(GraphicsBackendPreference::Vulkan)
-            }
-        }
-        Some("dx12") => Ok(GraphicsBackendPreference::Dx12),
-        Some("vulkan") => Ok(GraphicsBackendPreference::Vulkan),
-        Some(other) => Err(format!(
-            "invalid --backend `{other}` (use auto|dx12|vulkan)"
+    #[cfg(target_os = "linux")]
+    use frame_scene::config::GraphicsApi;
+    match (flag.map(str::to_ascii_lowercase).as_deref(), saved) {
+        #[cfg(windows)]
+        (None | Some("auto" | "dx12"), _) => Ok(GraphicsBackendPreference::Dx12),
+        #[cfg(target_os = "linux")]
+        (None, GraphicsApi::OpenGl) | (Some("opengl"), _) => Ok(GraphicsBackendPreference::OpenGl),
+        #[cfg(target_os = "linux")]
+        (None, GraphicsApi::Vulkan) | (Some("auto"), _) => Ok(GraphicsBackendPreference::Vulkan),
+        (Some("vulkan"), _) => Ok(GraphicsBackendPreference::Vulkan),
+        (Some(other), _) => Err(format!(
+            "invalid --backend `{other}` (use auto|vulkan|{})",
+            if cfg!(windows) { "dx12" } else { "opengl" }
         )),
     }
 }
@@ -1612,17 +1659,65 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn hardware_startup_is_lazy_and_only_retries_vulkan() {
+        use GraphicsBackendPreference::{OpenGl, Vulkan};
+        use frame_render::RenderError;
+        for (first, succeeds, expected) in [
+            (Vulkan, true, vec![Vulkan]),
+            (Vulkan, false, vec![Vulkan, OpenGl]),
+            (OpenGl, true, vec![OpenGl]),
+            (OpenGl, false, vec![OpenGl]),
+        ] {
+            let cfg = GpuContextConfig {
+                backend: first,
+                allow_software_fallback: false,
+                power_profile: GpuPowerProfile::HighPerformance,
+                ..Default::default()
+            };
+            let mut calls = Vec::new();
+            let result = start_gpu(cfg, |attempt| {
+                calls.push(attempt.backend);
+                assert!(!attempt.allow_software_fallback);
+                assert_eq!(attempt.power_profile, cfg.power_profile);
+                if succeeds || calls.len() > 1 {
+                    Ok(attempt.backend)
+                } else {
+                    Err(RenderError::AdapterNotFound("no adapter".into()))
+                }
+            });
+            assert_eq!(calls, expected);
+            assert_eq!(result.is_ok(), succeeds || first == Vulkan);
+        }
+        let err = start_gpu::<()>(GpuContextConfig::default(), |_| {
+            Err(RenderError::SurfaceCreation("unsupported".into()))
+        })
+        .unwrap_err();
+        assert!(err.contains("Vulkan:") && err.contains("OpenGL:"));
+    }
+
     #[cfg(any(windows, target_os = "linux"))]
     #[test]
     fn graphics_backend_flag_parses_overrides() {
-        assert_eq!(
-            resolve_graphics_backend(Some("dx12")),
-            Ok(GraphicsBackendPreference::Dx12)
-        );
-        assert_eq!(
-            resolve_graphics_backend(Some("VULKAN")),
-            Ok(GraphicsBackendPreference::Vulkan)
-        );
-        assert!(resolve_graphics_backend(Some("opengl")).is_err());
+        use frame_scene::config::GraphicsApi;
+        let parse = |flag| resolve_graphics_backend(flag, GraphicsApi::default());
+        assert_eq!(parse(Some("VULKAN")), Ok(GraphicsBackendPreference::Vulkan));
+        assert!(parse(Some("unknown")).is_err());
+        #[cfg(windows)]
+        {
+            assert_eq!(parse(Some("dx12")), Ok(GraphicsBackendPreference::Dx12));
+            assert!(parse(Some("opengl")).is_err());
+        }
+        #[cfg(target_os = "linux")]
+        {
+            assert_eq!(parse(None), Ok(GraphicsBackendPreference::Vulkan));
+            assert_eq!(parse(Some("OpenGL")), Ok(GraphicsBackendPreference::OpenGl));
+            assert_eq!(
+                resolve_graphics_backend(None, GraphicsApi::OpenGl),
+                Ok(GraphicsBackendPreference::OpenGl)
+            );
+            assert!(parse(Some("dx12")).is_err());
+        }
     }
 }

@@ -19,7 +19,7 @@ This page is for people who build or change the code. To use the app, read:
 | `frame-tools run-wallpaper` (worker) | `crates/tools` | One process per wallpaper assignment. Draws the wallpaper. |
 | Desktop host | `crates/desktop-host` | Wallpaper windows, monitors and auto-pause on Wayland |
 | GNOME Shell extension | `linux/gnome-shell-extension` | Keeps worker windows behind everything; reports windows, lock and cursor over D-Bus |
-| Renderer, scripts, formats | `crates/render`, `script`, `scene`, `pkg` | Scenes and Live2D through wgpu (Vulkan) |
+| Renderer, scripts, formats | `crates/render`, `script`, `scene`, `pkg` | Scenes, Music and Live2D through wgpu (Vulkan or OpenGL/EGL) |
 | Video, web, audio | `crates/video`, `web`, `audio` | libmpv, WebKitGTK, PulseAudio capture and MPRIS |
 
 KDE Plasma 6 uses the [Frame wallpaper plugin](linux/USER_GUIDE.md#kde-plasma-6).
@@ -48,7 +48,7 @@ The Linux CI job installs these, and they are enough to build and test:
 
 ```sh
 sudo apt install build-essential pkg-config libasound2-dev libwayland-dev libvulkan1 \
-  mesa-vulkan-drivers fonts-dejavu-core libwebkit2gtk-4.1-dev libgtk-3-dev dbus
+  mesa-vulkan-drivers libegl-mesa0 libgl1-mesa-dri fonts-dejavu-core libwebkit2gtk-4.1-dev libgtk-3-dev dbus
 ```
 
 Running also needs `libmpv2` for video.
@@ -58,7 +58,7 @@ Running also needs `libmpv2` for video.
 Install the build tools, ALSA headers, Vulkan loader and fallback fonts:
 
 ```sh
-sudo pacman -S --needed base-devel alsa-lib wayland vulkan-icd-loader ttf-dejavu webkit2gtk-4.1 gtk3
+sudo pacman -S --needed base-devel alsa-lib wayland vulkan-icd-loader libglvnd ttf-dejavu webkit2gtk-4.1 gtk3
 ```
 
 Use stable Rust with Cargo, rustfmt and Clippy. If you manage Rust through
@@ -69,8 +69,8 @@ sudo pacman -S --needed rustup
 rustup toolchain install stable --component rustfmt --component clippy
 ```
 
-Install the Vulkan driver for your GPU (for example, `vulkan-intel` for Intel,
-`vulkan-radeon` for AMD, or the appropriate NVIDIA driver). For CI or a
+For Vulkan, install the driver for your GPU (for example, `vulkan-intel` for Intel,
+`vulkan-radeon` for AMD, or the appropriate NVIDIA driver). For OpenGL, install the hardware EGL driver for the card (e.g. `mesa` for AMD/Intel). For CI or a
 machine without a render device, install `vulkan-swrast` and use Mesa's
 Lavapipe ICD. Neither X11 nor a Wayland compositor is required for headless rendering.
 
@@ -87,7 +87,7 @@ run `cargo run --locked --package xtask -- ci`, as the Linux CI job does.
 To run only the synthetic CLI smoke test, use
 `cargo test --locked -p frame-tools --test linux_headless`.
 
-GPU tests require a working Vulkan ICD. On a headless machine without a hardware
+The full test suite requires a working Vulkan ICD and EGL/OpenGL. On a headless machine without a hardware
 adapter, install `vulkan-swrast` and select Lavapipe:
 
 ```sh
@@ -126,6 +126,8 @@ extension, without touching your desktop session.
 | `compare` | Compare two PNGs and optionally generate a difference image |
 | `list-library` | Discover Steam Workshop and local wallpaper projects |
 | `scene-dump`, `show-config` | Inspect scene and application settings |
+
+The Linux **Graphics API** preference (`graphics_api` in the profile) defaults to `vulkan`. When no hardware Vulkan device or initial surface is available it tries hardware OpenGL via EGL. Choosing `opengl` directly skips Vulkan. Use `--backend vulkan` or `--backend opengl` for one invocation of `run-scene`, `run-music`, `run-live2d`, `render-scene` or `render-live2d`. Check the actual `GPU` line; a Vulkan request can fall back. This does not select the video decoder, WebKit or Plasma backend. Software on CPU-only CI hosts requires `--allow-software` for the two off-screen rendering commands; it is not a desktop mode.
 
 Minimal off-screen example (no desktop session or Wallpaper Engine assets needed):
 
@@ -331,7 +333,7 @@ advertises `zwlr_layer_shell_v1`. Otherwise, it uses the GNOME Shell extension
 on GNOME. Hyprland does not require the GNOME extension. Other layer-shell
 compositors are not yet verified.
 
-Install the Wayland dependencies above and your GPU's Vulkan driver. For video
+Install the Wayland dependencies above and a Vulkan or OpenGL/EGL driver for your GPU. For video
 wallpapers, install the system libmpv and EGL implementation:
 
 ```sh

@@ -17,7 +17,7 @@ windows = { version = "0.101.0", features = ["Win32_Foundation", "Win32_Graphics
 
 [target.'cfg(target_os = "linux")'.dependencies]
 smithay-client-toolkit = { version = "0.20.0", default-features = false }
-wayland-backend = { version = "0.3.17", features = ["client_system"] }
+wayland-backend = { version = "0.3.17", features = ["client_system", "rwh_06"] }
 wayland-client = "0.31.15"
 wayland-protocols = { version = "0.32.13", features = ["client", "staging"] }
 wayland-protocols-wlr = { version = "0.3.12", features = ["client"] }

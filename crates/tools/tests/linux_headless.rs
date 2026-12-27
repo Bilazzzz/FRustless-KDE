@@ -29,9 +29,9 @@ impl FixtureDir {
         }
     }
 
-    fn run(&self, args: &[&str]) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_frame-tools"))
-            .args(args)
+    fn command(&self, args: &[&str]) -> Command {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_frame-tools"));
+        cmd.args(args)
             .current_dir(&self.0)
             .env("HOME", &self.0)
             .env("XDG_CONFIG_HOME", self.0.join("config"))
@@ -42,9 +42,12 @@ impl FixtureDir {
             .env_remove("FRAME_DISABLE_SHADER_CACHE")
             .env_remove("DISPLAY")
             .env_remove("WAYLAND_DISPLAY")
-            .env_remove("WAYLAND_SOCKET")
-            .output()
-            .unwrap()
+            .env_remove("WAYLAND_SOCKET");
+        cmd
+    }
+
+    fn run(&self, args: &[&str]) -> Output {
+        self.command(args).output().unwrap()
     }
 
     fn success(&self, args: &[&str]) -> String {
@@ -104,6 +107,7 @@ fn linux_headless_cli_smoke() {
     let rendered = dir.success(&[
         "render-scene",
         "scene.pkg",
+        "--allow-software",
         "--out",
         "scene.png",
         "--size",
@@ -143,6 +147,61 @@ fn linux_headless_cli_smoke() {
     ]);
     assert!(compared.contains("64x64"), "{compared}");
 
+    // The CI runners have Mesa but no GPU. Exercise the saved setting rather than
+    // overriding the backend on the command line. Software is opt-in only for PNGs.
+    let settings = root.join("config/frustless-kde/settings.json");
+    fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    fs::write(&settings, br#"{"graphics_api":"opengl"}"#).unwrap();
+    let rendered = dir.success(&[
+        "render-scene",
+        "scene.pkg",
+        "--allow-software",
+        "--out",
+        "gl.png",
+        "--size",
+        "64x64",
+    ]);
+    assert!(rendered.contains("(Gl,"), "{rendered}");
+    let report = compare_png_files(&root.join("expected.png"), &root.join("gl.png"), None)
+        .expect("decode and compare OpenGL frame");
+    assert!(
+        report.p99_channel_error <= 3 && report.mae <= 1.0,
+        "{report:?}"
+    );
+    fs::remove_file(settings).unwrap();
+
+    // No Vulkan ICD. Model GL 3.3 without compute, rather than overriding only
+    // Mesa's version string and keeping a newer card's compute extensions.
+    let fallback = dir
+        .command(&[
+            "render-scene",
+            "scene.pkg",
+            "--allow-software",
+            "--out",
+            "fallback.png",
+            "--size",
+            "64x64",
+        ])
+        .env("VK_DRIVER_FILES", "/dev/null")
+        .env("VK_ICD_FILENAMES", "/dev/null")
+        .env("MESA_GL_VERSION_OVERRIDE", "3.3")
+        .env("MESA_GLSL_VERSION_OVERRIDE", "330")
+        .env("MESA_EXTENSION_OVERRIDE", "-GL_ARB_compute_shader")
+        .output()
+        .unwrap();
+    assert!(
+        fallback.status.success(),
+        "{}",
+        String::from_utf8_lossy(&fallback.stderr)
+    );
+    assert!(String::from_utf8_lossy(&fallback.stdout).contains("(Gl,"));
+    let report = compare_png_files(&root.join("expected.png"), &root.join("fallback.png"), None)
+        .expect("decode and compare fallback frame");
+    assert!(
+        report.p99_channel_error <= 3 && report.mae <= 1.0,
+        "{report:?}"
+    );
+
     // As on Windows, an undecodable video texture (or a missing libmpv) does not fail the scene:
     // the renderer warns and the layer gets the white fallback texture.
     let fake_mp4 = b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom";
@@ -151,6 +210,7 @@ fn linux_headless_cli_smoke() {
     dir.success(&[
         "render-scene",
         "extracted",
+        "--allow-software",
         "--out",
         "video.png",
         "--size",

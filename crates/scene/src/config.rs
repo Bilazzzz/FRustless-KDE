@@ -365,6 +365,17 @@ fn yes() -> bool {
     true
 }
 
+/// Preferred Linux renderer. Vulkan falls back to hardware OpenGL at startup.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum GraphicsApi {
+    /// Try Vulkan before initializing EGL.
+    #[default]
+    Vulkan,
+    /// Request OpenGL directly.
+    OpenGl,
+}
+
 /// Optional GPU antialiasing for scene wallpapers.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -419,6 +430,8 @@ pub struct AppSettings {
     pub reflections_enabled: bool,
     /// Enable on-demand half-res 3D screen-space ambient occlusion (`SCENESSAO`, default `true`).
     pub ssao_enabled: bool,
+    /// Preferred graphics API for Linux scene, Music and Live2D workers.
+    pub graphics_api: GraphicsApi,
     /// Scene antialiasing; does not filter WebKit or video output.
     pub scene_aa: SceneAa,
     /// Master volume percentage (`0..=100`, default `100`).
@@ -562,6 +575,7 @@ impl Default for AppSettings {
             shadow_quality: "high".to_string(),
             reflections_enabled: true,
             ssao_enabled: true,
+            graphics_api: GraphicsApi::default(),
             scene_aa: SceneAa::Off,
             master_volume: 100,
             muted: false,

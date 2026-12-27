@@ -8,7 +8,7 @@ flowchart LR
   S -->|запуск и IPC| W[frame-tools]
   Steam[Steam / локальные каталоги] --> L[frame-scene + frame-pkg]
   L --> W
-  W --> R[frame-render / wgpu Vulkan]
+  W --> R[frame-render / wgpu: Vulkan или OpenGL]
   W --> V[frame-video / libmpv EGL]
   W --> B[frame-web / WebKitGTK]
   JS[frame-script / QuickJS] <--> R
@@ -26,6 +26,14 @@ flowchart LR
 2. `crates/scene/src/{steam,library}.rs` обнаруживают проекты, пресеты и каталоги ресурсов. Числовой ID папки подписки Steam имеет приоритет над чужим `workshopid` внутри перепубликации. Для пользовательских папок приоритет остаётся у метаданных.
 3. `crates/ui/src/supervisor.rs` управляет процессами по мониторам, передачей звука и сменой обоев. `linux/process.rs` различает установленный `frustless-kde-tools` и Cargo-бинарник `frame-tools`; поиск через `PATH` не используется. В `linux/worker.rs` — завершение и ожидание дочернего процесса.
 4. `crates/tools/src/main.rs` разбирает `run-wallpaper` и выбирает движок. `phase4b.rs` — интерактивная сцена, `phase3.rs` — веб, `linux.rs` — диагностика. Режим паузы отделён от выбранного FPS. Не смешивать размер сцены, масштаб рендеринга и размер монитора.
+
+### Выбор API на Linux
+
+`AppSettings.graphics_api` → DTO `graphicsApi` → список Linux → `saveSettings` → профиль → перезапуск через supervisor. Старый профиль означает `vulkan`. В `phase4b.rs` функция `resolve_graphics_backend` учитывает приоритет CLI над профилем. `start_gpu` пробует **по одному** бэкенду. Вариант Vulkan повторяет только создание контекста и первой поверхности с GL, явный `opengl` не пробует Vulkan. Проблема отдельного шейдера или потеря уже работающего устройства — не повод автоматически менять API. Music и Live2D используют тот же путь. WebKit, libmpv и оболочка Plasma выбирают собственный API.
+
+`WallpaperWindow::owned_display` удерживает подключение именно к приватному серверу Qt, иначе EGL может открыть не тот дисплей. `wgpu` с Linux-функцией `gles` использует EGL (на проверенной карте — desktop OpenGL 4.6 Core). Это не Zink: распознанные Zink, ANGLE и CPU-адаптеры отклоняются для рабочего стола. Профиль лимитов GL не требует compute/SSBO. Движок использует только прямые вызовы отрисовки: перед добавлением indirect-команд восстановите `VALIDATION_INDIRECT_CALL` в GL. Не имитируйте старые карты только строкой версии Mesa: wgpu-hal 31 выводит поддержку явных привязок из compute, что неверно для GLSL 330 с расширениями современного драйвера.
+
+`SceneText` в `crates/render/src/text.rs` разделяет шрифты, sampler и не более двух графических конвейеров внутри одной загрузки сцены. Обычные надписи хранят покрытие в R8; непрозрачный фон и входы эффектов сохраняют RGBA8. Неизменные uniform-буферы не перезаписываются. Кэш не переносится между устройствами и режимами AA.
 
 ### Путь кадра
 

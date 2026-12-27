@@ -492,6 +492,8 @@
   "settings.shadow.off": "Desactivadas",
   "settings.shadowQuality": "Calidad de sombras 3D",
   "settings.shuffleOrder": "Orden aleatorio",
+  "settings.graphicsApi": "API gráfica",
+  "settings.graphicsApiHint": "Para escenas, música y Live2D. Si Vulkan no está disponible, se usa OpenGL automáticamente.",
   "settings.sceneAa": "Suavizado de escenas",
   "settings.ssao": "Oclusión ambiental (SSAO)",
   "settings.startWindows": "Iniciar con Windows",

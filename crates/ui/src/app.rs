@@ -2719,6 +2719,7 @@ impl UiApp {
                 shadow_quality,
                 reflections_enabled,
                 ssao_enabled,
+                graphics_api,
                 scene_aa,
                 master_volume,
                 muted,
@@ -2783,6 +2784,9 @@ impl UiApp {
                 }
                 if let Some(refl) = reflections_enabled {
                     self.settings.reflections_enabled = refl;
+                }
+                if let Some(api) = graphics_api {
+                    self.settings.graphics_api = api;
                 }
                 if let Some(aa) = scene_aa {
                     self.settings.scene_aa = aa;

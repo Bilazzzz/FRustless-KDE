@@ -88,7 +88,7 @@ verify_render() {
     local config output="$home/frame.png" signature
     config=$(as_user frustless-kde-tools show-config)
     grep -Eq '"master_volume": *37' <<<"$config" || fail "installed worker could not read saved settings"
-    as_user frustless-kde-tools render-scene "$wallpaper" --out "$output" --size 64x64
+    as_user frustless-kde-tools render-scene "$wallpaper" --allow-software --out "$output" --size 64x64
     [[ -s "$output" ]] || fail "no rendered frame"
     signature=$(od -An -tx1 -N8 "$output" | tr -d ' \n')
     [[ "$signature" == 89504e470d0a1a0a ]] || fail "renderer did not write a PNG"

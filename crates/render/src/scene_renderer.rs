@@ -3586,6 +3586,13 @@ impl SceneRenderer {
             &mut stats,
         );
         let mut skipped_layers = Vec::new();
+        let mut text_layers = crate::text::SceneText::new(
+            gpu,
+            scene_draw_format,
+            make_depth_stencil(has_depth, false, wgpu::CompareFunction::LessEqual),
+            assets,
+            &user_props,
+        );
         let mut nodes: Vec<SceneNode> = Vec::new();
         let mut node_doc_indices: Vec<usize> = Vec::new();
         // `scene.json` object index of each node. `node_doc_indices` counts only named objects
@@ -4175,15 +4182,7 @@ impl SceneRenderer {
                             effective_text = evaluated;
                         }
                     }
-                    match TextQuadRenderer::new_for_effects(
-                        gpu,
-                        scene_draw_format,
-                        make_depth_stencil(has_depth, false, wgpu::CompareFunction::LessEqual),
-                        assets,
-                        obj,
-                        effective_text.clone(),
-                        &user_props,
-                    ) {
+                    match text_layers.layer(obj, effective_text.clone(), true) {
                         Ok(renderer) => {
                             let init_tint = [
                                 color[0] * brightness,
@@ -4406,15 +4405,7 @@ impl SceneRenderer {
                     continue;
                 }
 
-                match TextQuadRenderer::new(
-                    gpu,
-                    scene_draw_format,
-                    make_depth_stencil(has_depth, false, wgpu::CompareFunction::LessEqual),
-                    assets,
-                    obj,
-                    effective_text,
-                    &user_props,
-                ) {
+                match text_layers.layer(obj, effective_text, false) {
                     Ok(renderer) => {
                         let timelines = LayerTimelines::from_object(
                             obj,

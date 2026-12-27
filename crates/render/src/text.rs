@@ -1,6 +1,6 @@
 //! Clean-room Wallpaper Engine `Text` layer rasterizer and GPU quad renderer.
 //!
-//! Rasterizes UTF-8 text using pure-Rust `fontdue` into a pre-allocated `Rgba8Unorm` GPU
+//! Rasterizes UTF-8 text using pure-Rust `fontdue` into a pre-allocated R8 mask or RGBA8 GPU
 //! texture and only re-rasterizes/uploads when the evaluated text string actually changes
 //! (zero idle CPU/GPU cost for clocks and static labels). Dynamic `color`, `brightness`,
 //! `alpha`, `origin`, `scale`, and `angles` updates are applied purely via the 80-byte
@@ -8,6 +8,7 @@
 
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock, PoisonError, Weak};
@@ -62,6 +63,14 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let out_rgb = sample_rgba.rgb * u.tint_alpha.rgb;
     let out_a = sample_rgba.a * u.tint_alpha.a;
     return vec4<f32>(out_rgb, out_a);
+}
+
+// Unadorned labels have constant white RGB, even in transparent texels. Filtering
+// only their coverage gives exactly the same tint without storing three constants.
+@fragment
+fn fs_mask(in: VsOut) -> @location(0) vec4<f32> {
+    let coverage = textureSample(t_text, s_text, in.uv).r;
+    return vec4<f32>(u.tint_alpha.rgb, coverage * u.tint_alpha.a);
 }
 "#;
 
@@ -129,7 +138,7 @@ pub enum TextAlignV {
 /// (`25 pt` -> `120 px`) and `RobotoMono-Regular.ttf` (`6 pt` -> `33 px`, `15 px/char`).
 const WE_TEXT_PX_PER_PT: f32 = 300.0 / 72.0;
 
-/// Glyph coverage after the gamma boost of [`rasterize_text_rgba_tinted`], one entry for each of
+/// Glyph coverage after the gamma boost of [`rasterize_text`], one entry for each of
 /// the 256 coverage values: a clock draws tens of thousands of glyph pixels every second.
 static COVERAGE_GAMMA: LazyLock<[u8; 256]> =
     LazyLock::new(|| std::array::from_fn(|coverage| boosted_coverage(coverage as u8)));
@@ -181,10 +190,9 @@ pub struct TextQuadRenderer {
     config: TextLayerConfig,
     label: String,
     fixed_size: bool,
-    bgl: wgpu::BindGroupLayout,
-    sampler: wgpu::Sampler,
+    pipeline: Arc<TextPipeline>,
     uniform_buffer: wgpu::Buffer,
-    pipeline: wgpu::RenderPipeline,
+    last_uniforms: Cell<TextUniforms>,
     gpu_res: RefCell<TextGpuResources>,
     last_text: RefCell<Option<String>>,
     last_tint: RefCell<Option<[u8; 3]>>,
@@ -205,66 +213,191 @@ fn effects_ignore_text_size(obj: &SceneObject) -> bool {
     })
 }
 
-impl TextQuadRenderer {
-    /// Resolves the requested font from `.pkg` / scene dir / WE assets / Windows system fonts
-    /// and prepares a pre-allocated `wgpu` text texture and render pipeline.
-    pub fn new(
+struct TextPipeline {
+    bgl: wgpu::BindGroupLayout,
+    sampler: wgpu::Sampler,
+    pipeline: wgpu::RenderPipeline,
+    mask: bool,
+}
+
+impl TextPipeline {
+    fn new(
         gpu: &GpuContext,
         target_format: wgpu::TextureFormat,
         depth_stencil: Option<wgpu::DepthStencilState>,
-        assets: &SceneAssetSource,
-        obj: &SceneObject,
-        initial_text: String,
-        user_props: &std::collections::BTreeMap<String, Value>,
-    ) -> Result<Self, String> {
-        Self::new_with_fixed_size(
+        mask: bool,
+    ) -> Self {
+        let sampler = gpu.device().create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("text-sampler"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Nearest,
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            ..Default::default()
+        });
+
+        let bgl = gpu
+            .device()
+            .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("text-bgl"),
+                entries: &[
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 0,
+                        visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                        ty: wgpu::BindingType::Buffer {
+                            ty: wgpu::BufferBindingType::Uniform,
+                            has_dynamic_offset: false,
+                            min_binding_size: None,
+                        },
+                        count: None,
+                    },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 1,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Texture {
+                            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                            view_dimension: wgpu::TextureViewDimension::D2,
+                            multisampled: false,
+                        },
+                        count: None,
+                    },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 2,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                        count: None,
+                    },
+                ],
+            });
+
+        let shader = gpu
+            .device()
+            .create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("text-quad-shader"),
+                source: wgpu::ShaderSource::Wgsl(TEXT_QUAD_WGSL.into()),
+            });
+        let pipeline_layout =
+            gpu.device()
+                .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                    label: Some("text-pipeline-layout"),
+                    bind_group_layouts: &[Some(&bgl)],
+                    immediate_size: 0,
+                });
+        let pipeline = gpu
+            .device()
+            .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("text-pipeline"),
+                layout: Some(&pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs_main"),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    buffers: &[Some(wgpu::VertexBufferLayout {
+                        array_stride: std::mem::size_of::<TextVertex>() as u64,
+                        step_mode: wgpu::VertexStepMode::Vertex,
+                        attributes: &[
+                            wgpu::VertexAttribute {
+                                format: wgpu::VertexFormat::Float32x3,
+                                offset: 0,
+                                shader_location: 0,
+                            },
+                            wgpu::VertexAttribute {
+                                format: wgpu::VertexFormat::Float32x2,
+                                offset: 12,
+                                shader_location: 1,
+                            },
+                        ],
+                    })],
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some(if mask { "fs_mask" } else { "fs_main" }),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: target_format,
+                        blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleList,
+                    cull_mode: None,
+                    ..Default::default()
+                },
+                depth_stencil,
+                multisample: crate::scene_renderer::scene_samples(true),
+                multiview_mask: None,
+                cache: None,
+            });
+
+        Self {
+            bgl,
+            sampler,
+            pipeline,
+            mask,
+        }
+    }
+}
+
+/// Per-load cache: all text layers in a scene use the same device, target, depth and AA.
+/// Do not keep pipelines or asset paths alive across scenes or device recreation.
+pub(crate) struct SceneText<'a> {
+    gpu: &'a GpuContext,
+    target_format: wgpu::TextureFormat,
+    depth_stencil: Option<wgpu::DepthStencilState>,
+    assets: &'a SceneAssetSource,
+    user_props: &'a BTreeMap<String, Value>,
+    fonts: BTreeMap<Option<String>, Arc<LazyFont>>,
+    rgba: Option<Arc<TextPipeline>>,
+    coverage: Option<Arc<TextPipeline>>,
+}
+
+impl<'a> SceneText<'a> {
+    pub(crate) fn new(
+        gpu: &'a GpuContext,
+        target_format: wgpu::TextureFormat,
+        depth_stencil: Option<wgpu::DepthStencilState>,
+        assets: &'a SceneAssetSource,
+        user_props: &'a BTreeMap<String, Value>,
+    ) -> Self {
+        Self {
             gpu,
             target_format,
             depth_stencil,
             assets,
-            obj,
-            initial_text,
             user_props,
-            false,
-        )
+            fonts: BTreeMap::new(),
+            rgba: None,
+            coverage: None,
+        }
     }
 
-    /// Creates a `TextQuadRenderer` with a fixed-size `Arc<GpuTexture>` (never reallocated at
-    /// runtime) so compiled multi-pass effect bind groups can sample live updated text in-place.
-    #[allow(clippy::too_many_arguments)]
-    pub fn new_for_effects(
-        gpu: &GpuContext,
-        target_format: wgpu::TextureFormat,
-        depth_stencil: Option<wgpu::DepthStencilState>,
-        assets: &SceneAssetSource,
+    pub(crate) fn layer(
+        &mut self,
         obj: &SceneObject,
-        initial_text: String,
-        user_props: &std::collections::BTreeMap<String, Value>,
-    ) -> Result<Self, String> {
-        Self::new_with_fixed_size(
-            gpu,
-            target_format,
-            depth_stencil,
-            assets,
-            obj,
-            initial_text,
-            user_props,
-            true,
-        )
+        text: String,
+        effects: bool,
+    ) -> Result<TextQuadRenderer, String> {
+        self.build(obj, text, effects, !effects)
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn new_with_fixed_size(
-        gpu: &GpuContext,
-        target_format: wgpu::TextureFormat,
-        depth_stencil: Option<wgpu::DepthStencilState>,
-        assets: &SceneAssetSource,
+    fn build(
+        &mut self,
         obj: &SceneObject,
         initial_text: String,
-        user_props: &std::collections::BTreeMap<String, Value>,
         fixed_size: bool,
-    ) -> Result<Self, String> {
-        let font = shared_font(load_font_bytes(assets, obj.font.as_deref())?)?;
+        allow_mask: bool,
+    ) -> Result<TextQuadRenderer, String> {
+        let gpu = self.gpu;
+        let user_props = self.user_props;
+        let font = if let Some(font) = self.fonts.get(&obj.font) {
+            Arc::clone(font)
+        } else {
+            let font = shared_font(load_font_bytes(self.assets, obj.font.as_deref())?)?;
+            self.fonts.insert(obj.font.clone(), Arc::clone(&font));
+            font
+        };
 
         let box_size = obj
             .size
@@ -402,16 +535,6 @@ impl TextQuadRenderer {
         let tex_width = (target_w.ceil() as u32).clamp(16, 4096);
         let tex_height = (target_h.ceil() as u32).clamp(16, 2048);
 
-        let sampler = gpu.device().create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("text-sampler"),
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            mipmap_filter: wgpu::MipmapFilterMode::Nearest,
-            address_mode_u: wgpu::AddressMode::ClampToEdge,
-            address_mode_v: wgpu::AddressMode::ClampToEdge,
-            ..Default::default()
-        });
-
         let init_uniforms = TextUniforms {
             mvp: [
                 1.0, 0.0, 0.0, 0.0, //
@@ -429,119 +552,39 @@ impl TextQuadRenderer {
                 usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             });
 
-        let bgl = gpu
-            .device()
-            .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: Some("text-bgl"),
-                entries: &[
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 0,
-                        visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                        ty: wgpu::BindingType::Buffer {
-                            ty: wgpu::BufferBindingType::Uniform,
-                            has_dynamic_offset: false,
-                            min_binding_size: None,
-                        },
-                        count: None,
-                    },
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 1,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Texture {
-                            sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                            view_dimension: wgpu::TextureViewDimension::D2,
-                            multisampled: false,
-                        },
-                        count: None,
-                    },
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 2,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                        count: None,
-                    },
-                ],
-            });
-
+        // Effect shaders and opaque backgrounds sample actual RGB; only plain labels
+        // whose tint is supplied in uniforms can use single-channel coverage.
+        let mask = allow_mask && !config.opaque_background;
+        let slot = if mask {
+            &mut self.coverage
+        } else {
+            &mut self.rgba
+        };
+        let pipeline = Arc::clone(slot.get_or_insert_with(|| {
+            Arc::new(TextPipeline::new(
+                gpu,
+                self.target_format,
+                self.depth_stencil.clone(),
+                mask,
+            ))
+        }));
         let gpu_res = build_text_gpu_resources(
             gpu,
             &obj.name,
             &config,
             tex_width,
             tex_height,
-            &bgl,
+            &pipeline,
             &uniform_buffer,
-            &sampler,
         );
 
-        let shader = gpu
-            .device()
-            .create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("text-quad-shader"),
-                source: wgpu::ShaderSource::Wgsl(TEXT_QUAD_WGSL.into()),
-            });
-        let pipeline_layout =
-            gpu.device()
-                .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                    label: Some("text-pipeline-layout"),
-                    bind_group_layouts: &[Some(&bgl)],
-                    immediate_size: 0,
-                });
-        let pipeline = gpu
-            .device()
-            .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some(&format!("text-pipeline-{}", obj.name)),
-                layout: Some(&pipeline_layout),
-                vertex: wgpu::VertexState {
-                    module: &shader,
-                    entry_point: Some("vs_main"),
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
-                    buffers: &[Some(wgpu::VertexBufferLayout {
-                        array_stride: std::mem::size_of::<TextVertex>() as u64,
-                        step_mode: wgpu::VertexStepMode::Vertex,
-                        attributes: &[
-                            wgpu::VertexAttribute {
-                                format: wgpu::VertexFormat::Float32x3,
-                                offset: 0,
-                                shader_location: 0,
-                            },
-                            wgpu::VertexAttribute {
-                                format: wgpu::VertexFormat::Float32x2,
-                                offset: 12,
-                                shader_location: 1,
-                            },
-                        ],
-                    })],
-                },
-                fragment: Some(wgpu::FragmentState {
-                    module: &shader,
-                    entry_point: Some("fs_main"),
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format: target_format,
-                        blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                }),
-                primitive: wgpu::PrimitiveState {
-                    topology: wgpu::PrimitiveTopology::TriangleList,
-                    cull_mode: None,
-                    ..Default::default()
-                },
-                depth_stencil,
-                multisample: crate::scene_renderer::scene_samples(true),
-                multiview_mask: None,
-                cache: None,
-            });
-
-        let renderer = Self {
+        let renderer = TextQuadRenderer {
             font,
             config,
             label: obj.name.clone(),
             fixed_size,
-            bgl,
-            sampler,
             uniform_buffer,
+            last_uniforms: Cell::new(init_uniforms),
             pipeline,
             gpu_res: RefCell::new(gpu_res),
             last_text: RefCell::new(None),
@@ -550,9 +593,49 @@ impl TextQuadRenderer {
         };
 
         // Rasterize initial text once at load time.
-        let init_str = renderer.config.initial_text.clone();
-        renderer.sync_text_if_changed(gpu, &init_str);
+        renderer.sync_text_if_changed(gpu, renderer.initial_text());
         Ok(renderer)
+    }
+}
+
+impl TextQuadRenderer {
+    /// Resolves the requested font from `.pkg` / scene dir / WE assets / Windows system fonts
+    /// and prepares a pre-allocated `wgpu` text texture and render pipeline.
+    pub fn new(
+        gpu: &GpuContext,
+        target_format: wgpu::TextureFormat,
+        depth_stencil: Option<wgpu::DepthStencilState>,
+        assets: &SceneAssetSource,
+        obj: &SceneObject,
+        initial_text: String,
+        user_props: &std::collections::BTreeMap<String, Value>,
+    ) -> Result<Self, String> {
+        SceneText::new(gpu, target_format, depth_stencil, assets, user_props).build(
+            obj,
+            initial_text,
+            false,
+            false,
+        )
+    }
+
+    /// Creates a `TextQuadRenderer` with a fixed-size `Arc<GpuTexture>` (never reallocated at
+    /// runtime) so compiled multi-pass effect bind groups can sample live updated text in-place.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_for_effects(
+        gpu: &GpuContext,
+        target_format: wgpu::TextureFormat,
+        depth_stencil: Option<wgpu::DepthStencilState>,
+        assets: &SceneAssetSource,
+        obj: &SceneObject,
+        initial_text: String,
+        user_props: &std::collections::BTreeMap<String, Value>,
+    ) -> Result<Self, String> {
+        SceneText::new(gpu, target_format, depth_stencil, assets, user_props).build(
+            obj,
+            initial_text,
+            true,
+            false,
+        )
     }
 
     /// Returns the initial text string from `scene.json`.
@@ -641,8 +724,7 @@ impl TextQuadRenderer {
         {
             let mut res = self.gpu_res.borrow_mut();
             if !self.fixed_size && self.config.max_width.is_none() && !text.is_empty() {
-                let font = self.font.for_text(text);
-                let (req_w, req_h) = measure_unwrapped_text(&font, &self.config, text);
+                let [req_w, req_h] = self.text_size.get();
                 let needed_w = (req_w.ceil() as u32 + 16).clamp(16, 4096);
                 let needed_h = (req_h.ceil() as u32 + 12).clamp(16, 2048);
                 if needed_w > res.tex_width || needed_h > res.tex_height {
@@ -654,16 +736,21 @@ impl TextQuadRenderer {
                         &self.config,
                         new_w,
                         new_h,
-                        &self.bgl,
+                        &self.pipeline,
                         &self.uniform_buffer,
-                        &self.sampler,
                     );
                 }
             }
 
             // Allocate transiently only when the string changes (zero permanent RAM when idle).
-            let mut buf = vec![0u8; (res.tex_width as usize) * (res.tex_height as usize) * 4];
-            rasterize_text_rgba_tinted(
+            let stride = res.tex_width * if self.pipeline.mask { 1 } else { 4 };
+            let mut buf = vec![0u8; (stride * res.tex_height) as usize];
+            let rasterize = if self.pipeline.mask {
+                rasterize_text::<true>
+            } else {
+                rasterize_text::<false>
+            };
+            rasterize(
                 &self.font.for_text(text),
                 &self.config,
                 text,
@@ -683,7 +770,7 @@ impl TextQuadRenderer {
                 &buf,
                 wgpu::TexelCopyBufferLayout {
                     offset: 0,
-                    bytes_per_row: Some(res.tex_width * 4),
+                    bytes_per_row: Some(stride),
                     rows_per_image: Some(res.tex_height),
                 },
                 wgpu::Extent3d {
@@ -716,8 +803,11 @@ impl TextQuadRenderer {
                 alpha.clamp(0.0, 1.0),
             ],
         };
-        gpu.queue()
-            .write_buffer(&self.uniform_buffer, 0, uniforms.as_bytes());
+        if self.last_uniforms.get().as_bytes() != uniforms.as_bytes() {
+            gpu.queue()
+                .write_buffer(&self.uniform_buffer, 0, uniforms.as_bytes());
+            self.last_uniforms.set(uniforms);
+        }
     }
 
     /// Records the text quad draw call into an active render pass (after [`Self::upload_uniforms`]).
@@ -728,7 +818,7 @@ impl TextQuadRenderer {
         let bg = res.bind_group.clone();
         let vb = res.vertex_buffer.clone();
         drop(res);
-        pass.set_pipeline(&self.pipeline);
+        pass.set_pipeline(&self.pipeline.pipeline);
         pass.set_bind_group(0, &bg, &[]);
         pass.set_vertex_buffer(0, vb.slice(..));
         pass.draw(0..6, 0..1);
@@ -756,10 +846,14 @@ fn build_text_gpu_resources(
     config: &TextLayerConfig,
     tex_width: u32,
     tex_height: u32,
-    bgl: &wgpu::BindGroupLayout,
+    pipeline: &TextPipeline,
     uniform_buffer: &wgpu::Buffer,
-    sampler: &wgpu::Sampler,
 ) -> TextGpuResources {
+    let format = if pipeline.mask {
+        wgpu::TextureFormat::R8Unorm
+    } else {
+        wgpu::TextureFormat::Rgba8Unorm
+    };
     let texture = gpu.device().create_texture(&wgpu::TextureDescriptor {
         label: Some(&format!("text-tex-{name}")),
         size: wgpu::Extent3d {
@@ -770,25 +864,16 @@ fn build_text_gpu_resources(
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
-        format: wgpu::TextureFormat::Rgba8Unorm,
+        format,
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
         texture_binding_view_dimension: None,
     });
     let tex_view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-    let gpu_sampler = gpu.device().create_sampler(&wgpu::SamplerDescriptor {
-        label: Some(&format!("text-eff-sampler-{name}")),
-        mag_filter: wgpu::FilterMode::Linear,
-        min_filter: wgpu::FilterMode::Linear,
-        mipmap_filter: wgpu::MipmapFilterMode::Nearest,
-        address_mode_u: wgpu::AddressMode::ClampToEdge,
-        address_mode_v: wgpu::AddressMode::ClampToEdge,
-        ..Default::default()
-    });
     let gpu_texture = Arc::new(GpuTexture {
         texture,
         view: tex_view,
-        sampler: gpu_sampler,
+        sampler: pipeline.sampler.clone(),
         texture_size: (tex_width, tex_height),
         image_size: (tex_width, tex_height),
         natural_size: (tex_width, tex_height),
@@ -796,7 +881,7 @@ fn build_text_gpu_resources(
         flags: 0,
         uv_scale: [1.0, 1.0],
         is_bc_compressed: false,
-        format: wgpu::TextureFormat::Rgba8Unorm,
+        format,
         we_format_id: 0,
     });
 
@@ -847,7 +932,7 @@ fn build_text_gpu_resources(
         });
     let bind_group = gpu.device().create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some(&format!("text-bg-{name}")),
-        layout: bgl,
+        layout: &pipeline.bgl,
         entries: &[
             wgpu::BindGroupEntry {
                 binding: 0,
@@ -859,7 +944,7 @@ fn build_text_gpu_resources(
             },
             wgpu::BindGroupEntry {
                 binding: 2,
-                resource: wgpu::BindingResource::Sampler(sampler),
+                resource: wgpu::BindingResource::Sampler(&pipeline.sampler),
             },
         ],
     });
@@ -1063,10 +1148,10 @@ pub fn rasterize_text_rgba(
     height: u32,
     out_rgba: &mut [u8],
 ) {
-    rasterize_text_rgba_tinted(font, cfg, text, width, height, [255, 255, 255], out_rgba);
+    rasterize_text::<false>(font, cfg, text, width, height, [255, 255, 255], out_rgba);
 }
 
-fn rasterize_text_rgba_tinted(
+fn rasterize_text<const MASK: bool>(
     font: &Font,
     cfg: &TextLayerConfig,
     text: &str,
@@ -1077,9 +1162,13 @@ fn rasterize_text_rgba_tinted(
 ) {
     let w = width as usize;
     let h = height as usize;
-    debug_assert_eq!(out_rgba.len(), w * h * 4);
+    debug_assert_eq!(out_rgba.len(), w * h * if MASK { 1 } else { 4 });
 
-    if cfg.opaque_background {
+    if MASK {
+        debug_assert!(!cfg.opaque_background);
+        debug_assert_eq!(glyph_rgb, [255; 3]);
+        out_rgba.fill(0);
+    } else if cfg.opaque_background {
         let r = (cfg.bg_color[0] * 255.0).round().clamp(0.0, 255.0) as u8;
         let g = (cfg.bg_color[1] * 255.0).round().clamp(0.0, 255.0) as u8;
         let b = (cfg.bg_color[2] * 255.0).round().clamp(0.0, 255.0) as u8;
@@ -1193,7 +1282,12 @@ fn rasterize_text_rgba_tinted(
                 // Apply DirectWrite-style gamma boost so thin light-on-dark glyphs (`RobotoMono`)
                 // retain full stroke weight through post-processing / ACES tonemapping.
                 let cov_gamma = coverage_gamma[usize::from(cov)];
-                let dst_idx = (py as usize * w + px as usize) * 4;
+                let pixel = py as usize * w + px as usize;
+                if MASK {
+                    out_rgba[pixel] = out_rgba[pixel].max(cov_gamma);
+                    continue;
+                }
+                let dst_idx = pixel * 4;
                 if cfg.opaque_background {
                     let a = f32::from(cov_gamma) / 255.0;
                     let inv = 1.0 - a;
@@ -1401,10 +1495,12 @@ fn a_moon_sign_with_a_variation_selector_draws_one_glyph() {
     );
 }
 
-#[cfg(all(test, windows))]
+#[cfg(all(test, any(windows, target_os = "linux")))]
 #[test]
-fn clear_pixels_around_text_carry_the_text_colour() {
-    let Some(bytes) = load_system_font_candidates(&[r"C:\Windows\Fonts\arial.ttf"]) else {
+fn transparent_mask_matches_rgba_coverage() {
+    let Some(bytes) =
+        load_system_font_candidates(&[r"C:\Windows\Fonts\arial.ttf", "DejaVuSans.ttf"])
+    else {
         return;
     };
     let font = Font::from_bytes(bytes, FontSettings::default()).expect("latin font");
@@ -1426,6 +1522,16 @@ fn clear_pixels_around_text_carry_the_text_colour() {
     let pixels = rgba.as_chunks::<4>().0;
     assert!(pixels.iter().any(|px| px[3] > 200), "the letter is drawn");
     assert!(pixels.iter().all(|px| px[..3] == [255, 255, 255]));
+    let mut mask = vec![0xff; 128 * 64];
+    for label in ["A", "Text 20:45", "", "fij ZA"] {
+        rasterize_text_rgba(&font, &cfg, label, 128, 64, &mut rgba);
+        rasterize_text::<true>(&font, &cfg, label, 128, 64, [255; 3], &mut mask);
+        assert!(
+            mask.iter()
+                .copied()
+                .eq(rgba.as_chunks::<4>().0.iter().map(|px| px[3]))
+        );
+    }
 }
 
 #[cfg(all(test, windows))]

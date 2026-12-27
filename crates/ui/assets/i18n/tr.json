@@ -451,6 +451,8 @@
   "settings.shadow.off": "Kapalı",
   "settings.shadowQuality": "3D Gölge Kalitesi",
   "settings.shuffleOrder": "Karışık sıra",
+  "settings.graphicsApi": "Grafik API’si",
+  "settings.graphicsApiHint": "Sahneler, müzik ve Live2D için. Vulkan kullanılamıyorsa otomatik olarak OpenGL kullanılır.",
   "settings.sceneAa": "Sahne kenar yumuşatma",
   "settings.ssao": "Ortam Örtmesi (SSAO)",
   "settings.startWindows": "Windows ile başlat",

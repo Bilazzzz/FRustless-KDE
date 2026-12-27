@@ -46,6 +46,9 @@ pub enum GraphicsBackendPreference {
     Dx12,
     /// Vulkan only.
     Vulkan,
+    /// Native OpenGL via EGL on Linux.
+    #[cfg(target_os = "linux")]
+    OpenGl,
     /// Prefer DX12, allow Vulkan fallback if DX12 is unavailable.
     Dx12WithVulkanFallback,
 }
@@ -124,6 +127,15 @@ impl GpuContext {
     /// Creates a `wgpu::Instance` configured for Windows efficiency and DX12 presentation mode.
     #[must_use]
     pub fn create_instance(config: GpuContextConfig) -> wgpu::Instance {
+        Self::create_instance_with_display(config, None)
+    }
+
+    /// Bind EGL to the compositor owning the window, not the session's default display.
+    #[must_use]
+    pub fn create_instance_with_display(
+        config: GpuContextConfig,
+        display: Option<Box<dyn wgpu::wgt::WgpuHasDisplayHandle>>,
+    ) -> wgpu::Instance {
         let presentation_system = match config.dx12_presentation {
             Dx12PresentationMode::DirectCompositionVisual => {
                 wgpu::Dx12SwapchainKind::DxgiFromVisual
@@ -139,6 +151,8 @@ impl GpuContext {
         let backends = match config.backend {
             GraphicsBackendPreference::Dx12 => wgpu::Backends::DX12,
             GraphicsBackendPreference::Vulkan => wgpu::Backends::VULKAN,
+            #[cfg(target_os = "linux")]
+            GraphicsBackendPreference::OpenGl => wgpu::Backends::GL,
             GraphicsBackendPreference::Dx12WithVulkanFallback => {
                 wgpu::Backends::DX12 | wgpu::Backends::VULKAN
             }
@@ -146,10 +160,17 @@ impl GpuContext {
 
         let desc = wgpu::InstanceDescriptor {
             backends,
-            flags: wgpu::InstanceFlags::default(),
+            // We only issue direct draws. The unused indirect checker needs GLSL
+            // 430 on GL 4.2 drivers exposing ARB_compute_shader. Keep all other
+            // validation and revisit this before adding any indirect commands.
+            flags: if backends == wgpu::Backends::GL {
+                wgpu::InstanceFlags::default() - wgpu::InstanceFlags::VALIDATION_INDIRECT_CALL
+            } else {
+                wgpu::InstanceFlags::default()
+            },
             memory_budget_thresholds: wgpu::MemoryBudgetThresholds::default(),
             backend_options,
-            display: None,
+            display,
         };
         wgpu::Instance::new(desc)
     }
@@ -222,6 +243,52 @@ impl GpuContext {
         };
 
         let info = adapter.get_info();
+        // force_fallback_adapter=false can still return Mesa's CPU renderer. OpenGL
+        // also reports many discrete GPUs as Other: don't require a specific class.
+        #[cfg(target_os = "linux")]
+        if !config.allow_software_fallback {
+            let renderer = info.name.to_ascii_lowercase();
+            if info.device_type == wgpu::DeviceType::Cpu
+                || ["llvmpipe", "softpipe", "swiftshader", "lavapipe"]
+                    .iter()
+                    .any(|name| renderer.contains(name))
+            {
+                return Err(RenderError::AdapterNotFound(format!(
+                    "{} is a software adapter",
+                    info.name
+                )));
+            }
+            if info.backend == wgpu::Backend::Gl
+                && (renderer.contains("zink") || renderer.starts_with("angle"))
+            {
+                return Err(RenderError::AdapterNotFound(format!(
+                    "{} is not a native OpenGL driver",
+                    info.name
+                )));
+            }
+        }
+        #[cfg(target_os = "linux")]
+        if info.backend == wgpu::Backend::Gl {
+            eprintln!("OpenGL (EGL) : {}", info.driver_info);
+            // wgpu-hal 31 infers explicit resource bindings from compute support.
+            // With e.g. MESA_GL_VERSION_OVERRIDE=3.3 but ARB_compute_shader still
+            // present, Naga emits GLSL without those bindings and textures silently
+            // use the wrong slots. Real GL 3.3 without compute uses binding by name.
+            if adapter
+                .get_downlevel_capabilities()
+                .flags
+                .contains(wgpu::DownlevelFlags::COMPUTE_SHADERS)
+                && matches!(
+                    info.driver_info.split_whitespace().next(),
+                    Some("3.3" | "4.0" | "4.1")
+                )
+            {
+                return Err(RenderError::AdapterNotFound(format!(
+                    "OpenGL {} reports compute support without GLSL 420 bindings; remove any GL/GLSL version overrides or update the driver",
+                    info.driver_info
+                )));
+            }
+        }
         tracing::info!(
             adapter = %info.name,
             backend = ?info.backend,
@@ -240,6 +307,13 @@ impl GpuContext {
             required_features |= wgpu::Features::TEXTURE_COMPRESSION_BC;
         }
 
+        // Only vertex + fragment stages are used. Native GL 3.x drivers need
+        // not expose compute or storage buffers; this preset just sets limits.
+        let limits = if info.backend == wgpu::Backend::Gl {
+            wgpu::Limits::downlevel_webgl2_defaults()
+        } else {
+            wgpu::Limits::downlevel_defaults()
+        };
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("frustless-kde-device"),
             required_features,
@@ -251,7 +325,7 @@ impl GpuContext {
                 // the default of a million costs some 30 MB that no scene uses. The heaviest
                 // scene tried needs a few thousand.
                 max_non_sampler_bindings: MAX_NON_SAMPLER_BINDINGS,
-                ..wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits())
+                ..limits.using_resolution(adapter.limits())
             },
             default_queue: wgpu::QueueDescriptor {
                 label: Some("frustless-kde-queue"),

@@ -61,7 +61,7 @@ fi
 # Libraries loaded at run time (dlopen) and helper programs, which dpkg-shlibdeps cannot see.
 # Web wallpapers refuse to run without the WebKit sandbox helpers (bubblewrap, xdg-dbus-proxy).
 for dep in libc6 libmpv2 libwebkit2gtk-4.1-0 libasound2t64 libvulkan1 \
-    "mesa-vulkan-drivers | vulkan-icd" libegl1 libwayland-client0 libwayland-egl1 qml6-module-qtwayland-compositor qml6-module-qtquick ca-certificates \
+    libegl1 libwayland-client0 libwayland-egl1 qml6-module-qtwayland-compositor qml6-module-qtquick ca-certificates \
     bubblewrap xdg-dbus-proxy xdg-utils; do
     [[ ", $depends" == *", ${dep} "* || ", $depends," == *", ${dep},"* ]] && continue
     depends="${depends:+$depends, }$dep"
@@ -76,7 +76,7 @@ Architecture: amd64
 Maintainer: $MAINTAINER
 Installed-Size: $(du -sk --exclude=DEBIAN "$ROOT" | cut -f1)
 Depends: $depends
-Recommends: va-driver-all, mesa-va-drivers, yt-dlp, ffmpeg, gnome-shell-extension-appindicator, libgtk-layer-shell0, libpulse0, gstreamer1.0-plugins-good, gstreamer1.0-plugins-bad, gstreamer1.0-libav
+Recommends: mesa-vulkan-drivers | vulkan-icd, va-driver-all, mesa-va-drivers, yt-dlp, ffmpeg, gnome-shell-extension-appindicator, libgtk-layer-shell0, libpulse0, gstreamer1.0-plugins-good, gstreamer1.0-plugins-bad, gstreamer1.0-libav
 Section: utils
 Priority: optional
 Homepage: https://github.com/Bilazzzz/FRustless-KDE

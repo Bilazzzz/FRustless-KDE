@@ -2177,8 +2177,8 @@ fn print_help() {
     eprintln!(
         "Usage: frame-tools <command> [options] (experimental Linux support)
         Headless commands:
-          render-scene <in> --out <png> [--aa off|fxaa|msaa2x|msaa4x|msaa8x] [--size WxH] [--time SEC] [--we-assets <path>]
-          render-live2d <model3-or-dir> --out <png> [--width N] [--height N] [--time SEC]
+          render-scene <in> --out <png> [--allow-software] [--backend vulkan|opengl] [--aa off|fxaa|msaa2x|msaa4x|msaa8x] [--size WxH] [--time SEC] [--we-assets <path>]
+          render-live2d <model3-or-dir> --out <png> [--backend vulkan|opengl] [--allow-software] [--width N] [--height N] [--time SEC]
           pkg-extract <pkg> <out-dir>
           tex-to-png <in> <out-dir>
           scene-dump <in>
@@ -2191,9 +2191,9 @@ fn print_help() {
         Desktop commands (Wayland, see docs/linux.md):
           run-wallpaper [id-or-title-or-path] [--monitor NAME] [--fps N] [--volume 0..100] [--mute|--unmute] [--high-perf] [--we-assets <path>] [--config <path>] [--save] [--seconds N] [--interactive|--no-interactive]
           run-color [--fps N] [--seconds N] [--monitor NAME] [--no-pause]
-          run-scene <scene-dir-or-pkg> [--fps N] [--seconds N] [--monitor NAME] [--we-assets <path>] [--no-pause] [--high-perf] [--mute] [--volume 0..100]
-          run-live2d <model3-or-dir> [--fps N] [--seconds N] [--monitor NAME] [--high-perf] [--no-pause] [--no-tray]
-          run-music [--source all|spotify|apple_music] [--fps N] [--seconds N] [--monitor NAME] [--no-visualizer] [--viz-style bars|mirror|wave] [--backdrop blur|gradient|minimal] [--exclude-browsers]
+          run-scene <scene-dir-or-pkg> [--backend vulkan|opengl] [--fps N] [--seconds N] [--monitor NAME] [--we-assets <path>] [--no-pause] [--high-perf] [--mute] [--volume 0..100]
+          run-live2d <model3-or-dir> [--backend vulkan|opengl] [--fps N] [--seconds N] [--monitor NAME] [--high-perf] [--no-pause] [--no-tray]
+          run-music [--backend vulkan|opengl] [--source all|spotify|apple_music] [--fps N] [--seconds N] [--monitor NAME] [--no-visualizer] [--viz-style bars|mirror|wave] [--backdrop blur|gradient|minimal] [--exclude-browsers]
           run-video <video-gif-image-or-project-dir> [--seconds N] [--monitor NAME] [--scale fill|fit|stretch|center] [--backend software] [--unmute] [--volume 0..100] [--no-pause]
           run-stream <stream-project-dir> [--monitor NAME] [--unmute] [--seconds N] (needs yt-dlp)
           run-web <web-dir-or-html> [--fps N] [--seconds N] [--monitor NAME] [--no-pause] [--interactive|--no-interactive]

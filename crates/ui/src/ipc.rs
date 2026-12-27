@@ -239,6 +239,9 @@ pub enum UiRequest {
         /// Enable half-res 3D SSAO.
         #[serde(default)]
         ssao_enabled: Option<bool>,
+        /// Linux scene renderer preference, independent of the quality preset.
+        #[serde(default)]
+        graphics_api: Option<frame_scene::config::GraphicsApi>,
         /// Antialiasing for rendered scenes.
         #[serde(default)]
         scene_aa: Option<frame_scene::config::SceneAa>,
@@ -879,6 +882,8 @@ pub struct UiSettingsDto {
     pub reflections_enabled: bool,
     /// Enable on-demand half-res 3D SSAO.
     pub ssao_enabled: bool,
+    /// Preferred Linux graphics API.
+    pub graphics_api: frame_scene::config::GraphicsApi,
     /// Scene antialiasing.
     pub scene_aa: frame_scene::config::SceneAa,
     /// Master volume (`0..=100`).
@@ -968,6 +973,7 @@ impl From<&AppSettings> for UiSettingsDto {
             shadow_quality: s.shadow_quality.clone(),
             reflections_enabled: s.reflections_enabled,
             ssao_enabled: s.ssao_enabled,
+            graphics_api: s.graphics_api,
             scene_aa: s.scene_aa,
             master_volume: s.master_volume,
             muted: s.muted,
@@ -2110,6 +2116,39 @@ mod tests {
         symlink(&steam, &content).unwrap();
         assert!(!is_managed_deletable_path(&content.join("9"), &settings));
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn linux_graphics_api_is_optional_and_round_trips() {
+        use frame_scene::config::GraphicsApi;
+        let old: AppSettings = serde_json::from_str("{}").unwrap();
+        assert_eq!(old.graphics_api, GraphicsApi::Vulkan);
+        let request = |api| {
+            serde_json::from_value::<UiRequest>(serde_json::json!({
+                "cmd":"saveSettings", "graphics_api":api, "target_fps":30, "master_volume":50,
+                "muted":false, "pause_on_fullscreen":true, "pause_on_maximized":false,
+                "pause_on_battery_saver":true, "high_perf_gpu":false, "extra_library_dirs":[]
+            }))
+        };
+        assert!(request("not-an-api").is_err());
+        for mode in ["opengl", "vulkan"] {
+            let UiRequest::SaveSettings {
+                graphics_api: Some(graphics_api),
+                ..
+            } = request(mode).unwrap()
+            else {
+                panic!("missing graphics API");
+            };
+            let settings = AppSettings {
+                graphics_api,
+                ..AppSettings::default()
+            };
+            let saved = serde_json::to_value(settings).unwrap();
+            assert_eq!(saved["graphics_api"], mode);
+            let loaded: AppSettings = serde_json::from_value(saved).unwrap();
+            let dto = UiSettingsDto::from(&loaded);
+            assert_eq!(serde_json::to_value(dto).unwrap()["graphicsApi"], mode);
+        }
     }
 
     #[test]

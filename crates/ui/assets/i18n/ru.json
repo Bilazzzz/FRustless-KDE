@@ -593,6 +593,8 @@
   "settings.shuffleOrder": "Случайный порядок",
   "settings.singleDecode": "Декодировать видео один раз для всех дисплеев (экспериментально)",
   "settings.singleDecodeDesc": "Если на всех дисплеях одно и то же видео, оно декодируется один раз и показывается на каждом. Выключите, если какой-то экран остаётся чёрным.",
+  "settings.graphicsApi": "Графический API",
+  "settings.graphicsApiHint": "Для сцен, музыки и Live2D. Если Vulkan недоступен, автоматически используется OpenGL.",
   "settings.sceneAa": "Сглаживание сцен",
   "settings.ssao": "Фоновое затенение (SSAO)",
   "settings.startWindows": "Запускать вместе с Windows",

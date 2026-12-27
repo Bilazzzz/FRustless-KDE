@@ -67,27 +67,15 @@ impl MusicRenderBundle {
         render_cfg: MusicRenderConfig,
         music: &MusicWallpaperConfig,
     ) -> Result<Self, String> {
-        let instance = GpuContext::create_instance(gpu_cfg);
         let first_win = host
             .windows()
             .first()
             .ok_or_else(|| "no monitor windows created by DesktopHost".to_string())?;
 
         // SAFETY: `surfaces` are always dropped before `DesktopHost` drops windows.
-        let first_surface = unsafe { GpuContext::create_surface_for_window(&instance, first_win) }
-            .map_err(|e| e.to_string())?;
-        let gpu =
-            GpuContext::new(instance, Some(&first_surface), gpu_cfg).map_err(|e| e.to_string())?;
-
+        let (gpu, first_ms) = unsafe { crate::phase4b::first_scene_surface(first_win, gpu_cfg) }?;
         let mut surfaces = HashMap::new();
         let first_dev = first_win.monitor().device_name.clone();
-        let first_ms = SceneMonitorSurface::new(
-            &gpu,
-            first_surface,
-            first_win.monitor().bounds.width(),
-            first_win.monitor().bounds.height(),
-        )
-        .map_err(|e| e.to_string())?;
         let target_format = first_ms.format();
         surfaces.insert(first_dev, first_ms);
 
@@ -270,7 +258,7 @@ pub(crate) fn cmd_run_music(args: &[String]) -> Result<(), String> {
 
     let presentation_flag = parse_str_flag(args, "--presentation");
     let backend_flag = parse_str_flag(args, "--backend");
-    let backend = crate::phase4b::resolve_graphics_backend(backend_flag)?;
+    let backend = crate::phase4b::resolve_graphics_backend(backend_flag, settings.graphics_api)?;
     let explicit_hwnd_or_vulkan = matches!(
         presentation_flag.map(str::to_ascii_lowercase).as_deref(),
         Some("hwnd")
@@ -303,7 +291,7 @@ pub(crate) fn cmd_run_music(args: &[String]) -> Result<(), String> {
             GpuPowerProfile::LowPower
         },
         dx12_presentation,
-        allow_software_fallback: cfg!(target_os = "linux"),
+        allow_software_fallback: false,
     };
 
     let mut bundle_opt = Some(MusicRenderBundle::build(

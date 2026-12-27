@@ -225,6 +225,12 @@ pub struct WallpaperWindow {
 }
 
 impl WallpaperWindow {
+    /// Keep the *same* connection alive for EGL, including Plasma's private compositor.
+    #[must_use]
+    pub fn owned_display(&self) -> wayland_backend::client::Backend {
+        self.connection.backend()
+    }
+
     /// Creates the shell role for `monitor` and performs the single initial commit.
     ///
     /// The window stays unmapped until the renderer presents its first frame.

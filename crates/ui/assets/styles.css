@@ -969,6 +969,7 @@ html, body {
 .setting-lead { display: flex; align-items: center; gap: 14px; }
 .setting-ico { color: var(--text-secondary); flex-shrink: 0; }
 .setting-title { font-size: 13.5px; color: var(--text-primary); }
+#graphics-api-hint { display: block; }
 .setting-desc { font-size: 12px; color: var(--text-tertiary); }
 .fps-control, .range-inline { display: flex; align-items: center; gap: 10px; }
 .range-inline { min-width: 190px; }

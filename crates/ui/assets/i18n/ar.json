@@ -422,6 +422,8 @@
   "settings.shadow.off": "متوقفة",
   "settings.shadowQuality": "جودة الظلال ثلاثية الأبعاد",
   "settings.shuffleOrder": "ترتيب عشوائي",
+  "settings.graphicsApi": "واجهة الرسوميات",
+  "settings.graphicsApiHint": "للمشاهد والموسيقى وLive2D. يُستخدم OpenGL تلقائيًا عند تعذّر تشغيل Vulkan.",
   "settings.sceneAa": "تنعيم حواف المشاهد",
   "settings.ssao": "الإطباق المحيطي (SSAO)",
   "settings.startWindows": "التشغيل مع بدء Windows",
