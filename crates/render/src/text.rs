@@ -198,6 +198,7 @@ pub struct TextQuadRenderer {
     initial_extent: (u32, u32),
     gpu_res: RefCell<Option<TextGpuResources>>,
     last_text: RefCell<Option<String>>,
+    uploaded: Cell<bool>,
     last_tint: RefCell<Option<[u8; 3]>>,
     text_size: Cell<[f32; 2]>,
 }
@@ -379,18 +380,9 @@ impl<'a> SceneText<'a> {
     pub(crate) fn layer(
         &mut self,
         obj: &SceneObject,
-        text: String,
-        effects: bool,
-    ) -> Result<TextQuadRenderer, String> {
-        self.build(obj, text, effects, !effects)
-    }
-
-    fn build(
-        &mut self,
-        obj: &SceneObject,
         initial_text: String,
         fixed_size: bool,
-        plain_scene_label: bool,
+        tint_in_shader: bool,
     ) -> Result<TextQuadRenderer, String> {
         let gpu = self.gpu;
         let user_props = self.user_props;
@@ -555,9 +547,9 @@ impl<'a> SceneText<'a> {
                 usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             });
 
-        // Effect shaders and opaque backgrounds sample actual RGB; only plain labels
-        // whose tint is supplied in uniforms can use single-channel coverage.
-        let mask = plain_scene_label && !config.opaque_background;
+        // Plain labels and the opacity pre-pass can reconstruct constant RGB. Direct
+        // effect inputs and opaque backgrounds must retain all four channels.
+        let mask = tint_in_shader && !config.opaque_background;
         let slot = if mask {
             &mut self.coverage
         } else {
@@ -582,11 +574,12 @@ impl<'a> SceneText<'a> {
             initial_extent: (tex_width, tex_height),
             gpu_res: RefCell::new(None),
             last_text: RefCell::new(None),
+            uploaded: Cell::new(false),
             last_tint: RefCell::new(None),
             text_size: Cell::new(box_size),
         };
 
-        if plain_scene_label {
+        if tint_in_shader && !fixed_size {
             // Compute bounds even for invisible layers, including the original
             // growth from a placeholder wider than the authored box.
             let initial = renderer.initial_text();
@@ -613,7 +606,7 @@ impl TextQuadRenderer {
         initial_text: String,
         user_props: &std::collections::BTreeMap<String, Value>,
     ) -> Result<Self, String> {
-        SceneText::new(gpu, target_format, depth_stencil, assets, user_props).build(
+        SceneText::new(gpu, target_format, depth_stencil, assets, user_props).layer(
             obj,
             initial_text,
             false,
@@ -633,7 +626,7 @@ impl TextQuadRenderer {
         initial_text: String,
         user_props: &std::collections::BTreeMap<String, Value>,
     ) -> Result<Self, String> {
-        SceneText::new(gpu, target_format, depth_stencil, assets, user_props).build(
+        SceneText::new(gpu, target_format, depth_stencil, assets, user_props).layer(
             obj,
             initial_text,
             true,
@@ -740,11 +733,16 @@ impl TextQuadRenderer {
         tint_rgb: [f32; 3],
     ) -> bool {
         let is_empty = text.is_empty() && !self.config.opaque_background;
-        let q_tint = [
-            (tint_rgb[0].clamp(0.0, 1.0) * 255.0).round() as u8,
-            (tint_rgb[1].clamp(0.0, 1.0) * 255.0).round() as u8,
-            (tint_rgb[2].clamp(0.0, 1.0) * 255.0).round() as u8,
-        ];
+        // A coverage-only texture does not change when just the tint animates.
+        let q_tint = if self.pipeline.mask {
+            [255; 3]
+        } else {
+            [
+                (tint_rgb[0].clamp(0.0, 1.0) * 255.0).round() as u8,
+                (tint_rgb[1].clamp(0.0, 1.0) * 255.0).round() as u8,
+                (tint_rgb[2].clamp(0.0, 1.0) * 255.0).round() as u8,
+            ]
+        };
         let changed = self.last_text.borrow().as_deref() != Some(text)
             || *self.last_tint.borrow() != Some(q_tint);
         if !changed {
@@ -812,9 +810,23 @@ impl TextQuadRenderer {
                 },
             );
         }
+        self.uploaded.set(true);
         *self.last_text.borrow_mut() = Some(text.to_string());
         *self.last_tint.borrow_mut() = Some(q_tint);
         !is_empty
+    }
+
+    /// For the opacity pass only: reproduce the old CPU UNORM conversion, including
+    /// ties (GPU round can round to even). Tint-only changes need no new glyphs.
+    pub(crate) fn coverage_color(&self, color: [f32; 3], brightness: f32) -> Option<[f32; 3]> {
+        self.pipeline
+            .mask
+            .then(|| color.map(|c| ((c * brightness).clamp(0.0, 1.0) * 255.0).round() / 255.0))
+    }
+
+    /// A text effect may reuse its private target only until the next upload.
+    pub(crate) fn take_upload(&self) -> bool {
+        self.uploaded.take()
     }
 
     /// Uploads text uniforms (`mvp`, `tint * brightness`, `alpha`) into the GPU UBO.

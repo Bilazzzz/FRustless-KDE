@@ -17,6 +17,8 @@ def render(worker, scene, out, args, api, aa):
     out.unlink(missing_ok=True)
     cmd = [worker, 'render-scene', scene, '--we-assets', args.we_assets,
            '--size', args.size, '--time', str(args.time), '--backend', api, '--aa', aa, '--out', out]
+    if args.warm_pointer:
+        cmd.append('--demo-pointer-move')
     result = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                             text=True, errors='replace', timeout=60)
     if result.returncode != 0:
@@ -60,13 +62,19 @@ def main():
     parser.add_argument('--aa', choices=['off', 'fxaa', 'msaa2x', 'msaa4x', 'msaa8x'], action='append')
     parser.add_argument('--size', default='960x540')
     parser.add_argument('--time', type=float, default=6)
+    parser.add_argument('--warm-pointer', action='store_true',
+                        help='render 18 full-size frames with pointer motion and button changes before capture')
     args = parser.parse_args()
+    if args.warm_pointer and args.time < 0.6:
+        parser.error('--warm-pointer requires --time >= 0.6')
     status = 0
     with TemporaryDirectory() as tmp:
         for api in args.backend or ['vulkan', 'opengl']:
             for aa in args.aa or ['off', 'msaa4x']:
                 for index, scene in enumerate(args.scenes, start=1):
                     row = dict(scene=index, backend=api, aa=aa)
+                    if args.warm_pointer:
+                        row['warm_pointer'] = True
                     try:
                         row.update(compare(args, scene, Path(tmp) / 'frame.png', api, aa))
                         if row['flat_rgb'] or any(row['max_rgba']) or row['changed_stats']:

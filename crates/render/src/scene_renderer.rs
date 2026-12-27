@@ -394,6 +394,18 @@ void main() {
 }
 "#;
 
+/// A transparent glyph texture has the same RGB even outside the glyphs. Expand
+/// its R8 coverage in the *existing* opacity pass, before any blur or custom FX.
+const TEXT_MASK_OPACITY_FRAG_WE: &str = r#"
+uniform sampler2D g_Texture0;
+uniform vec4 g_Color4;
+varying vec2 v_TexCoord;
+
+void main() {
+    gl_FragColor = vec4(g_Color4.rgb, texSample2D(g_Texture0, v_TexCoord).r * g_Color4.a);
+}
+"#;
+
 /// Copies a layer's image unchanged, in place of an effect that is hidden.
 const LAYER_COPY_FRAG_WE: &str = r#"
 uniform sampler2D g_Texture0;
@@ -2450,6 +2462,7 @@ struct PreparedLayer {
     /// True for non-fullscreen audio visualizer compose layers (e.g. `Simple_Audio_Bars`) that can
     /// be skipped cleanly when audio is silent.
     skip_when_silent: bool,
+    reusable: ReusablePrefix,
     /// If `Some(rt)`, copy the current `scene_rt` into `rt` before executing this layer's passes.
     capture_scene_into: Option<Arc<GpuTexture>>,
     /// If `Some((rt, color))`, clear `rt` to `color` before executing this non-fullscreen compose layer's passes.
@@ -2483,6 +2496,74 @@ struct PreparedLayer {
     passes: Vec<CompiledPass>,
     /// Effects that scripts show and hide.
     switched_effects: Vec<SwitchedEffect>,
+}
+
+/// No additional textures. At load time prove which leading passes have private,
+/// single-writer targets and read only fixed assets, this layer's text, or an
+/// earlier such target. At draw time compare *both* uniform blocks byte for byte.
+#[derive(Default)]
+struct ReusablePrefix {
+    len: usize,
+    warm: Cell<bool>,
+    #[cfg(test)]
+    hits: Cell<usize>,
+}
+
+impl PreparedLayer {
+    fn reusable_prefix_len(&self, fixed: &HashSet<*const GpuTexture>) -> usize {
+        if self.passes.len() < 2
+            || self.fitted.is_some()
+            || self.spritesheet.is_some()
+            || self.is_compose
+            || self.composite_into.is_some()
+            || self.clear_rt_before_passes.is_some()
+            || self.capture_scene_into.is_some()
+            || self.puppet_rig.is_some()
+            || !self.secondary_puppets.is_empty()
+        {
+            return 0;
+        }
+        let mut reads = HashMap::new();
+        for input in self.passes.iter().flat_map(|p| &p.textures) {
+            *reads.entry(Arc::as_ptr(input)).or_insert(0usize) += 1;
+        }
+        let mut sources = HashSet::new();
+        if let Some((text, _)) = &self.text_source {
+            sources.insert(Arc::as_ptr(&text.gpu_texture()));
+        }
+        for (i, pass) in self.passes.iter().enumerate() {
+            let PassTarget::Offscreen(target) = &pass.target else {
+                return i;
+            };
+            let id = Arc::as_ptr(target);
+            // The target pool is dropped first. The sole writer and this layer's
+            // own reads must account for every remaining reference. This rejects
+            // shared scratch targets, feedback/repeated writes and external copies.
+            if Arc::strong_count(target) != 1 + reads.get(&id).copied().unwrap_or(0)
+                || !pass.pre_copies.is_empty()
+                || pass.swap.is_some()
+                || pass.switch.is_some()
+                || pass.untouched.is_some()
+                || pass.tinted.is_some()
+                || pass.only_tinted
+                || !pass.page_fs_bind_groups.is_empty()
+                || !matches!(
+                    pass.geometry,
+                    PassGeometry::NdcQuad
+                        | PassGeometry::LayerQuad
+                        | PassGeometry::LayerQuadUnpadded
+                )
+                || pass.textures.iter().any(|t| {
+                    let key = Arc::as_ptr(t);
+                    !fixed.contains(&key) && !sources.contains(&key)
+                })
+            {
+                return i;
+            }
+            sources.insert(id);
+        }
+        self.passes.len()
+    }
 }
 
 impl PreparedLayer {
@@ -4244,7 +4325,14 @@ impl SceneRenderer {
                             effective_text = evaluated;
                         }
                     }
-                    match text_layers.layer(obj, effective_text.clone(), true) {
+                    // The effects read the text itself unless its opacity is not always full.
+                    let is_always_opaque = (alpha - 1.0).abs() < 1e-3
+                        && !scripts_tint_layers
+                        && !obj
+                            .alpha
+                            .as_ref()
+                            .is_some_and(|value| value.has_script() || value.has_animation());
+                    match text_layers.layer(obj, effective_text.clone(), true, !is_always_opaque) {
                         Ok(renderer) => {
                             let init_tint = [
                                 color[0] * brightness,
@@ -4278,18 +4366,16 @@ impl SceneRenderer {
                                 alignment: obj.alignment.clone(),
                                 ..Default::default()
                             };
-                            // The effects read the text itself unless its opacity is not always full.
-                            let is_always_opaque = (alpha - 1.0).abs() < 1e-3
-                                && !scripts_tint_layers
-                                && !obj.alpha.as_ref().is_some_and(|value| {
-                                    value.has_script() || value.has_animation()
-                                });
                             let opacity_pass = if is_always_opaque {
                                 None
                             } else {
                                 let (vs_meta, fs_meta) = translate_we_shader_pair(
                                     FALLBACK_SPRITE_VERT_WE,
-                                    TEXT_OPACITY_FRAG_WE,
+                                    if text_tex.format == wgpu::TextureFormat::R8Unorm {
+                                        TEXT_MASK_OPACITY_FRAG_WE
+                                    } else {
+                                        TEXT_OPACITY_FRAG_WE
+                                    },
                                     &BTreeMap::new(),
                                     |_| None,
                                 )
@@ -4405,6 +4491,7 @@ impl SceneRenderer {
                                     is_billboard_sprite: false,
                                     camera_relative: obj.camerarelative.unwrap_or(false),
                                     skip_when_silent: false,
+                                    reusable: ReusablePrefix::default(),
                                     capture_scene_into: None,
                                     clear_rt_before_passes: None,
                                     composite_into: None,
@@ -4467,7 +4554,7 @@ impl SceneRenderer {
                     continue;
                 }
 
-                match text_layers.layer(obj, effective_text, false) {
+                match text_layers.layer(obj, effective_text, false, true) {
                     Ok(renderer) => {
                         let timelines = LayerTimelines::from_object(
                             obj,
@@ -5804,6 +5891,7 @@ impl SceneRenderer {
                 is_billboard_sprite: obj.sprite.is_some(),
                 camera_relative: obj.camerarelative.unwrap_or(false),
                 skip_when_silent,
+                reusable: ReusablePrefix::default(),
                 capture_scene_into,
                 clear_rt_before_passes,
                 composite_into,
@@ -6074,6 +6162,37 @@ impl SceneRenderer {
             .filter(|&index| asks_for_sizes && nodes[index].text().is_some())
             .map(|index| (index, [0.0; 2]))
             .collect();
+
+        drop(rt_pool);
+        {
+            let mut fixed: HashSet<_> = tex_cache
+                .values()
+                .filter(|t| {
+                    !t.texture
+                        .usage()
+                        .contains(wgpu::TextureUsages::RENDER_ATTACHMENT)
+                })
+                .map(Arc::as_ptr)
+                .collect();
+            fixed.insert(Arc::as_ptr(&fallback_white));
+            for (tex, _) in &stats.video_textures {
+                fixed.remove(&Arc::as_ptr(tex));
+            }
+            for (tex, _) in &stats.gif_textures {
+                fixed.remove(&Arc::as_ptr(tex));
+            }
+            for slot in &stats.cover_slots {
+                fixed.remove(&Arc::as_ptr(&slot.shown));
+            }
+            let mut total = 0;
+            for node in &mut nodes {
+                if let SceneNode::Image(layer) = node {
+                    layer.reusable.len = layer.reusable_prefix_len(&fixed);
+                    total += layer.reusable.len;
+                }
+            }
+            tracing::debug!(total, "Eligible private offscreen passes");
+        }
 
         // Flush any remaining texture/buffer uploads and wait once so `wgpu` reclaims load-time staging buffers.
         gpu.flush_uploads();
@@ -6388,8 +6507,9 @@ impl SceneRenderer {
     }
 
     /// Conservatively returns `true` only when the scene has no scripts, video textures,
-    /// parallax, camera path, audio/media/pointer reactivity, 3D/particle/text nodes,
-    /// puppets, spritesheets, timelines, multi-pass effects, or time/pointer uniforms.
+    /// parallax, camera path, audio/media/pointer reactivity, 3D/particle nodes, puppets,
+    /// spritesheets, timelines or time/pointer uniforms. Static text is allowed; multi-pass
+    /// layers must have only private feed-forward targets before the scene output.
     /// When `true`, painting a single frame is identical to continuous rendering.
     #[must_use]
     pub fn is_strictly_static(&self) -> bool {
@@ -6424,17 +6544,32 @@ impl SceneRenderer {
             ) || name.starts_with("g_AudioSpectrum")
         };
         self.nodes.iter().all(|node| {
-            let SceneNode::Image(layer) = node else {
-                return false;
+            let layer = match node {
+                SceneNode::Text(text) => return !text.timelines.has_any(),
+                SceneNode::Image(layer) => layer,
+                _ => return false,
             };
             if layer.puppet_rig.is_some()
                 || !layer.secondary_puppets.is_empty()
                 || layer.spritesheet.is_some()
-                || layer.text_source.is_some()
                 || layer.timelines.has_any()
-                || layer.passes.len() > 1
             {
                 return false;
+            }
+            if layer.text_source.is_some() || layer.passes.len() > 1 {
+                let Some((output, prefix)) = layer.passes.split_last() else {
+                    return false;
+                };
+                if layer.reusable.len != prefix.len()
+                    || !matches!(output.target, PassTarget::SceneOutput)
+                    || !output.pre_copies.is_empty()
+                    || output.swap.is_some()
+                    || output.switch.is_some()
+                    || layer.is_compose
+                    || !self.lights.is_empty()
+                {
+                    return false;
+                }
             }
             layer.passes.iter().all(|pass| {
                 pass.animated_constants.is_empty()
@@ -8085,8 +8220,7 @@ impl SceneRenderer {
                         pointer_last: prev_ptr,
                         parallax_position,
                         pointer_state: ptr_state,
-                        effect_tex_proj: Mat4::identity(),
-                        effect_tex_proj_inv: Mat4::identity(),
+                        projection: None,
                         textures: &sub.pass.textures,
                         constants: &sub.pass.constants,
                         scripted_constants: &[],
@@ -8528,8 +8662,7 @@ impl SceneRenderer {
                         pointer_last: prev_ptr,
                         parallax_position,
                         pointer_state: ptr_state,
-                        effect_tex_proj: Mat4::identity(),
-                        effect_tex_proj_inv: Mat4::identity(),
+                        projection: None,
                         textures: &tpl.pass.textures,
                         constants: &tpl.pass.constants,
                         scripted_constants: &[],
@@ -8798,8 +8931,7 @@ impl SceneRenderer {
                                 pointer_last: prev_ptr,
                                 parallax_position,
                                 pointer_state: ptr_state,
-                                effect_tex_proj: Mat4::identity(),
-                                effect_tex_proj_inv: Mat4::identity(),
+                                projection: None,
                                 textures: &sub.pass.textures,
                                 constants: &sub.pass.constants,
                                 scripted_constants: &pass_scripted_consts,
@@ -9066,8 +9198,22 @@ impl SceneRenderer {
                     ss.evaluate(time_sec)
                 });
 
+            let mask_color = layer
+                .text_source
+                .as_ref()
+                .and_then(|(text, _)| text.coverage_color(layer_color, layer.brightness));
+            let projection = EffectProjection {
+                world: world_mvp,
+                local: layer.local_ortho,
+                matrix: OnceCell::new(),
+                inverse: OnceCell::new(),
+            };
             let mut run_passes = |bones_slice: Option<&[u8]>, bone_alphas_slice: Option<&[f32]>| {
                 let tinted = layer.is_tinted();
+                let mut reuse = layer.reusable.len > 0 && layer.reusable.warm.replace(true);
+                if let Some((text, _)) = &layer.text_source {
+                    reuse &= !text.take_upload();
+                }
                 for (pass_idx, cpass) in layer.passes.iter().enumerate() {
                     if !layer.runs(cpass, tinted) {
                         continue;
@@ -9206,11 +9352,12 @@ impl SceneRenderer {
                         PassTarget::FinalSwapchain => [final_vw, final_vh],
                     };
 
-                    let effect_tex_proj = layer
-                        .local_ortho
-                        .invert()
-                        .map_or(Mat4::identity(), |inv_lo| Mat4::mul(world_mvp, inv_lo));
-                    let effect_tex_proj_inv = effect_tex_proj.invert().unwrap_or(Mat4::identity());
+                    // Only the built-in opacity pass sees the single-channel input.
+                    // Custom effects must still see the original layer parameters.
+                    let (color, brightness) = match (pass_idx, mask_color) {
+                        (0, Some(rgb)) => (rgb, 1.0),
+                        _ => (layer_color, layer.brightness),
+                    };
                     let ctx = UniformEvalContext {
                         mvp: pass_mvp,
                         effect_mvp: world_mvp,
@@ -9221,8 +9368,8 @@ impl SceneRenderer {
                         view_right,
                         view_up,
                         view_forward,
-                        color: layer_color,
-                        brightness: layer.brightness,
+                        color,
+                        brightness,
                         alpha: layer_alpha,
                         // A composition layer's opacity reaches the scene through its effects only.
                         effect_alpha: cpass.is_effect.then_some(if layer.is_compose {
@@ -9238,8 +9385,7 @@ impl SceneRenderer {
                         pointer_last: prev_ptr,
                         parallax_position,
                         pointer_state: ptr_state,
-                        effect_tex_proj,
-                        effect_tex_proj_inv,
+                        projection: Some(&projection),
                         textures: &cpass.textures,
                         constants: &cpass.constants,
                         scripted_constants: &pass_scripted_consts,
@@ -9271,7 +9417,8 @@ impl SceneRenderer {
                             &ctx,
                             &mut ubo_buf,
                         );
-                        upload_ubo_if_changed(gpu.queue(), ubo, &cpass.last_vs_ubo, &ubo_buf);
+                        reuse &=
+                            !upload_ubo_if_changed(gpu.queue(), ubo, &cpass.last_vs_ubo, &ubo_buf);
                     }
                     if let Some(ubo) = &cpass.fs_ubo {
                         pack_uniform_buffer_into(
@@ -9280,9 +9427,17 @@ impl SceneRenderer {
                             &ctx,
                             &mut ubo_buf,
                         );
-                        upload_ubo_if_changed(gpu.queue(), ubo, &cpass.last_fs_ubo, &ubo_buf);
+                        reuse &=
+                            !upload_ubo_if_changed(gpu.queue(), ubo, &cpass.last_fs_ubo, &ubo_buf);
                     }
 
+                    // Evaluate script/timeline inputs even on a hit. Once anything
+                    // changes, execute the entire remaining chain in order.
+                    if reuse && pass_idx < layer.reusable.len {
+                        #[cfg(test)]
+                        layer.reusable.hits.set(layer.reusable.hits.get() + 1);
+                        continue;
+                    }
                     let active_fs_page = if pass_idx == 0 { ss_page } else { 0 };
                     let input = layer.input_of(cpass, tinted);
                     let [active_vs_bg, active_fs_bg] = cpass.bind_groups(input, active_fs_page);
@@ -9486,8 +9641,7 @@ impl SceneRenderer {
                                             pointer_last: prev_ptr,
                                             parallax_position,
                                             pointer_state: ptr_state,
-                                            effect_tex_proj: Mat4::identity(),
-                                            effect_tex_proj_inv: Mat4::identity(),
+                                            projection: None,
                                             textures: &sub.pass.textures,
                                             constants: &sub.pass.constants,
                                             scripted_constants: &[],
@@ -12872,14 +13026,15 @@ fn upload_ubo_if_changed(
     ubo: &wgpu::Buffer,
     cache: &RefCell<Vec<u8>>,
     packed: &[u8],
-) {
+) -> bool {
     let mut prev = cache.borrow_mut();
     if prev.as_slice() == packed {
-        return;
+        return false;
     }
     prev.clear();
     prev.extend_from_slice(packed);
     queue.write_buffer(ubo, 0, packed);
+    true
 }
 
 fn create_shadow_map_pass(
@@ -14335,8 +14490,7 @@ struct UniformEvalContext<'a> {
     pointer_state: [f32; 4],
     /// Normalized camera parallax position, `(0.5, 0.5)` while the camera is centered.
     parallax_position: [f32; 2],
-    effect_tex_proj: Mat4,
-    effect_tex_proj_inv: Mat4,
+    projection: Option<&'a EffectProjection>,
     textures: &'a [Arc<GpuTexture>],
     constants: &'a BTreeMap<String, Value>,
     scripted_constants: &'a [(&'a str, [f32; 4])],
@@ -14355,6 +14509,29 @@ struct UniformEvalContext<'a> {
     bone_alphas: Option<&'a [f32]>,
     blend_weights: &'a [f32],
     audio: &'a AudioSpectrumSnapshot,
+}
+
+/// Most shaders never sample these. Share each inversion across the layer's passes.
+struct EffectProjection {
+    world: Mat4,
+    local: Mat4,
+    matrix: OnceCell<Mat4>,
+    inverse: OnceCell<Mat4>,
+}
+
+impl EffectProjection {
+    fn matrix(&self) -> Mat4 {
+        *self.matrix.get_or_init(|| {
+            self.local
+                .invert()
+                .map_or(Mat4::identity(), |inv| Mat4::mul(self.world, inv))
+        })
+    }
+    fn inverse(&self) -> Mat4 {
+        *self
+            .inverse
+            .get_or_init(|| inverse_or_identity(&self.matrix()))
+    }
 }
 
 fn inverse_or_identity(m: &Mat4) -> Mat4 {
@@ -14379,12 +14556,20 @@ fn pack_uniform_buffer_into(
         match u.name.as_str() {
             "g_ModelViewProjectionMatrix" => write_bytes(buf, off, ctx.mvp.as_bytes()),
             "g_EffectModelViewProjectionMatrix" => write_bytes(buf, off, ctx.effect_mvp.as_bytes()),
-            "g_EffectTextureProjectionMatrix" => {
-                write_bytes(buf, off, ctx.effect_tex_proj.as_bytes())
-            }
-            "g_EffectTextureProjectionMatrixInverse" => {
-                write_bytes(buf, off, ctx.effect_tex_proj_inv.as_bytes())
-            }
+            "g_EffectTextureProjectionMatrix" => write_bytes(
+                buf,
+                off,
+                ctx.projection
+                    .map_or_else(Mat4::identity, EffectProjection::matrix)
+                    .as_bytes(),
+            ),
+            "g_EffectTextureProjectionMatrixInverse" => write_bytes(
+                buf,
+                off,
+                ctx.projection
+                    .map_or_else(Mat4::identity, EffectProjection::inverse)
+                    .as_bytes(),
+            ),
             // Effects map the pointer into layer space with these, also while drawing offscreen, so
             // they always refer to the layer's placement in the scene and not to the pass target.
             "g_ModelViewProjectionMatrixInverse" | "g_EffectModelViewProjectionMatrixInverse" => {
@@ -16613,6 +16798,127 @@ void main() {
     }
 
     #[test]
+    fn private_text_pass_is_reused_until_text_or_uniforms_change() {
+        let gpu = headless_gpu();
+        let scene = br#"{
+            "general":{"clearcolor":"0 0 0", "orthogonalprojection":{"width":256,"height":128}},
+            "objects":[{"id":1,"name":"Label","origin":"128 64 0", "size":"240 100",
+                "pointsize":15, "text":"11:11", "color":"1 0 0", "alpha":0.8,
+                "effects":[{"file":"effects/test/effect.json","passes":[{}]}]}]
+        }"#;
+        let renderer = load_test_scene(
+            &gpu,
+            &[
+                ("scene.json", scene),
+                (
+                    "effects/test/effect.json",
+                    br#"{"passes":[{"material":"materials/test.json"}]}"#,
+                ),
+                ("materials/test.json", br#"{"passes":[{"shader":"test"}]}"#),
+                ("shaders/test.vert", FALLBACK_SPRITE_VERT_WE.as_bytes()),
+                ("shaders/test.frag", LAYER_COPY_FRAG_WE.as_bytes()),
+            ],
+        );
+        let SceneNode::Image(layer) = &renderer.nodes[0] else {
+            panic!("missing effect layer");
+        };
+        let (text, value) = layer.text_source.as_ref().unwrap();
+        assert_eq!(text.gpu_texture().format, wgpu::TextureFormat::R8Unorm);
+        assert_eq!(
+            text.coverage_color([0.3, 0.0, 1.0], 1.0).unwrap()[0],
+            77.0 / 255.0
+        );
+        assert_eq!(layer.reusable.len, 1);
+        assert!(renderer.is_strictly_static());
+        let draw = || renderer.render_to_rgba(&gpu, 256, 128, 0.25, None).unwrap();
+        let first = draw();
+        assert!(
+            first
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .any(|c| c[0] > 100 && c[1] == 0)
+        );
+        assert_eq!(draw(), first);
+        assert_eq!(layer.reusable.hits.get(), 1);
+        *value.borrow_mut() = Some("88:88".into());
+        let second = draw();
+        assert_ne!(first, second);
+        layer.color.set([0.0, 1.0, 0.0]);
+        let green = draw();
+        assert!(
+            green
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .any(|c| c[1] > 100 && c[0] == 0)
+        );
+        assert_eq!(layer.reusable.hits.get(), 1);
+        assert_eq!(draw(), green);
+        assert_eq!(layer.reusable.hits.get(), 2);
+        let PassTarget::Offscreen(rt) = &layer.passes[0].target else {
+            panic!()
+        };
+        let _other_owner = Arc::clone(rt);
+        assert_eq!(layer.reusable_prefix_len(&HashSet::new()), 0);
+    }
+
+    #[test]
+    fn time_uniform_invalidates_only_dependent_text_effects() {
+        let gpu = headless_gpu();
+        let scene = br#"{
+            "general":{"clearcolor":"0 0 0", "orthogonalprojection":{"width":256,"height":128}},
+            "objects":[{"id":1,"name":"Label","origin":"128 64 0", "size":"240 100",
+                "pointsize":15, "text":"13:37", "color":"1 1 1", "alpha":0.8,
+                "effects":[{"file":"effects/anim/effect.json","passes":[{}]}, {"file":"effects/copy/effect.json","passes":[{}]}]}]
+        }"#;
+        let renderer = load_test_scene(
+            &gpu,
+            &[
+                ("scene.json", scene),
+                (
+                    "effects/anim/effect.json",
+                    br#"{"passes":[{"material":"materials/anim.json"}]}"#,
+                ),
+                (
+                    "effects/copy/effect.json",
+                    br#"{"passes":[{"material":"materials/copy.json"}]}"#,
+                ),
+                ("materials/anim.json", br#"{"passes":[{"shader":"anim"}]}"#),
+                ("materials/copy.json", br#"{"passes":[{"shader":"copy"}]}"#),
+                ("shaders/copy.vert", FALLBACK_SPRITE_VERT_WE.as_bytes()),
+                ("shaders/copy.frag", LAYER_COPY_FRAG_WE.as_bytes()),
+                ("shaders/anim.vert", FALLBACK_SPRITE_VERT_WE.as_bytes()),
+                (
+                    "shaders/anim.frag",
+                    br#"
+uniform float g_Time;
+uniform sampler2D g_Texture0;
+varying vec2 v_TexCoord;
+void main() {
+    vec4 c = texSample2D(g_Texture0, v_TexCoord);
+    gl_FragColor = vec4(c.r * step(1.0, g_Time), c.g, c.b, c.a);
+}"#,
+                ),
+            ],
+        );
+        assert!(!renderer.is_strictly_static());
+        let SceneNode::Image(layer) = &renderer.nodes[0] else {
+            panic!()
+        };
+        assert_eq!(layer.reusable.len, 2);
+        let draw = |time| renderer.render_to_rgba(&gpu, 256, 128, time, None).unwrap();
+        let first = draw(0.0);
+        let next = draw(1.5);
+        assert!(first != next);
+        assert_eq!(layer.reusable.hits.get(), 1);
+        assert_eq!(next, draw(1.5));
+        assert_eq!(layer.reusable.hits.get(), 3);
+        assert_eq!(first, draw(0.0));
+        assert_eq!(layer.reusable.hits.get(), 4);
+    }
+
+    #[test]
     fn scripted_text_layer_renders_and_updates_when_script_changes() {
         let cfg = GpuContextConfig::default();
         let instance = GpuContext::create_instance(cfg);
@@ -16645,6 +16951,7 @@ void main() {
         let renderer = SceneRenderer::load_offscreen(&gpu, &assets).expect("load text scene");
         assert_eq!(renderer.report().texts_loaded, 1);
         assert_eq!(renderer.report().scripts_loaded, 1);
+        assert!(!renderer.is_strictly_static());
 
         let f0 = renderer.render_to_rgba(&gpu, 256, 128, 0.1, None).unwrap();
         let f1 = renderer.render_to_rgba(&gpu, 256, 128, 1.0, None).unwrap();
