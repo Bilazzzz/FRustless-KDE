@@ -12,6 +12,7 @@ export DEBIAN_FRONTEND=noninteractive
 UUID="frustless-kde@bilazzzz.github.io"
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
+dpkg --compare-versions "$(dpkg-deb -f "$deb" Version)" gt 3.4.0 || fail "must upgrade pre-fork-numbering builds"
 apt-get update -qq
 # Without Recommends, so that the declared Depends alone have to be enough.
 apt-get install -y -qq --no-install-recommends "$deb" >/dev/null

@@ -5,6 +5,7 @@ set -euo pipefail
 [[ $EUID == 0 ]] || exit 2
 pkg=$(realpath -e "${1:?usage: test-rpm.sh PACKAGE.rpm}")
 [[ $(rpm -qp --qf '%{NAME}' "$pkg") == frustless-kde ]]
+[[ $(rpm -qp --qf '%{EPOCH}' "$pkg") == 1 ]]
 dnf install -y --setopt=install_weak_deps=False "$pkg"
 rpm -V frustless-kde
 installed=$(rpm -ql frustless-kde)

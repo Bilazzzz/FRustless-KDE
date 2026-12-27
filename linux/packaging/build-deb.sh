@@ -71,7 +71,7 @@ mkdir -m 755 "$ROOT/DEBIAN"
 (cd "$ROOT" && find usr -type f -print0 | LC_ALL=C sort -z | xargs -0 md5sum) >"$ROOT/DEBIAN/md5sums"
 cat >"$ROOT/DEBIAN/control" <<CONTROL
 Package: frustless-kde
-Version: $VERSION
+Version: 1:$VERSION
 Architecture: amd64
 Maintainer: $MAINTAINER
 Installed-Size: $(du -sk --exclude=DEBIAN "$ROOT" | cut -f1)

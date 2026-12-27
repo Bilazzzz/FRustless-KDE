@@ -1,6 +1,7 @@
 # Binary repackage of the locked workspace staged by build-rpm.sh.
 %global debug_package %{nil}
 Name: frustless-kde
+Epoch: 1
 Version: %{app_version}
 Release: 1%{?dist}
 Summary: Animated wallpapers for KDE Plasma 6 on Wayland

@@ -230,8 +230,14 @@ pub fn parse_github_release_json(json: &str, current_version: &str) -> UpdateChe
         };
     }
 
+    // The fork inherited upstream tags. Its own releases have a distinct Git
+    // namespace, but the UI and version ordering still use ordinary vX.Y.Z.
+    let version = parsed
+        .tag_name
+        .strip_prefix("frustless-")
+        .unwrap_or(&parsed.tag_name);
     let current_sv = parse_semver(current_version);
-    let latest_sv = parse_semver(&parsed.tag_name).map(|mut sv| {
+    let latest_sv = parse_semver(version).map(|mut sv| {
         if parsed.prerelease {
             sv.is_prerelease = true;
         }
@@ -265,7 +271,7 @@ pub fn parse_github_release_json(json: &str, current_version: &str) -> UpdateChe
 
     UpdateCheckResult {
         current_version: current_version.to_string(),
-        latest_version: Some(parsed.tag_name),
+        latest_version: Some(version.to_owned()),
         update_available,
         msi_url: msi_asset.map(|a| a.browser_download_url.clone()),
         msi_name: msi_asset.map(|a| a.name.clone()),
@@ -1011,6 +1017,16 @@ fn query_winhttp_header_string(request: *mut c_void, query_flag: u32) -> Option<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fork_tag_is_compared_and_displayed_without_its_namespace() {
+        let json = r#"{"tag_name":"frustless-v1.0.1","assets":[]}"#;
+        let next = parse_github_release_json(json, "1.0.0");
+        assert_eq!(next.latest_version.as_deref(), Some("v1.0.1"));
+        assert!(next.update_available);
+        assert!(!parse_github_release_json(json, "1.0.1").update_available);
+        assert!(!parse_github_release_json(json, "1.0.2").update_available);
+    }
 
     #[test]
     fn semver_ordering_handles_prerelease_and_major_bumps() {

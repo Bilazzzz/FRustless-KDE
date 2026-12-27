@@ -2241,8 +2241,7 @@
     return list;
   }
 
-  // Persistent DOM cache keyed by stable wallpaper key (`wp_<16-hex>`) so adding/updating
-  // wallpapers while the app is open NEVER tears down, reloads, or scrambles existing thumbnails.
+  // Keep card identity across sorts, but only retain images within a few rows of the viewport.
   const libraryCardCache = new Map();
   let hoveredAnimCard = null;
   let hoverAnimTimer = null;
@@ -2424,7 +2423,7 @@
       stopHoverAnimation();
       hoverAnimTimer = setTimeout(() => {
         hoverAnimTimer = null;
-        if (card.matches(":hover") && card._refs && card._refs.img && cur.previewUrl) {
+        if (card.matches(":hover") && card._wpData === cur && card._refs.img && cur.previewUrl) {
           hoveredAnimCard = card;
           card._refs.img.src = cur.previewUrl;
         }
@@ -2503,11 +2502,38 @@
     return ph;
   }
 
-  function syncWallpaperCard(card, wp) {
-    card._wpData = wp;
-    const { mediaSlot, favBtn, liveDot, titleEl } = card._refs;
-    card.classList.toggle("is-selected", wp.key === state.selectedKey);
+  // Native lazy loading still keeps every decoded image after a long scroll. Use the
+  // library's own scrollport, with enough lead time for async decode, not the window.
+  const thumbnailObserver = typeof IntersectionObserver === "function" ? new IntersectionObserver(entries => {
+    for (const { target: card, isIntersecting } of entries) {
+      if (!card.isConnected) continue;
+      if (isIntersecting) {
+        card._refs.nearby = true;
+        syncCardMedia(card, card._wpData);
+      } else {
+        releaseCardMedia(card);
+      }
+    }
+  }, { root: document.getElementById("grid-scroll"), rootMargin: "256px 0px" }) : null;
 
+  function releaseCardMedia(card) {
+    if (hoveredAnimCard === card) stopHoverAnimation(card);
+    const refs = card._refs;
+    refs.nearby = false;
+    refs.img?.remove();
+    refs.img = null;
+    refs.thumbUrl = null;
+    refs.previewUrl = null;
+  }
+
+  function detachLibraryCard(card) {
+    thumbnailObserver?.unobserve(card);
+    releaseCardMedia(card);
+    card.remove();
+  }
+
+  function syncCardMedia(card, wp) {
+    const { mediaSlot } = card._refs;
     const staticUrl = wp.previewThumbUrl || wp.previewUrl || null;
     if (staticUrl) {
       if (card._refs.thumbUrl !== staticUrl) {
@@ -2515,19 +2541,20 @@
         mediaSlot.innerHTML = "";
         const img = document.createElement("img");
         img.className = "wp-card-img";
-        img.loading = "lazy";
+        if (!thumbnailObserver) img.loading = "lazy";
         img.decoding = "async";
         img.alt = wp.title;
         img.addEventListener("error", () => {
+          if (card._refs.img !== img) return;
           if (!img.dataset.retried) {
             img.dataset.retried = "1";
             setTimeout(() => {
-              if (card._refs.thumbUrl === staticUrl) {
+              if (card._refs.img === img) {
                 const sep = staticUrl.includes("?") ? "&" : "?";
                 img.src = `${staticUrl}${sep}r=${Date.now()}`;
               }
             }, 1200);
-          } else if (card._refs.img === img) {
+          } else {
             // No picture can be made of it: show the tile of its type, not a broken image.
             mediaSlot.replaceChildren(typePlaceholder(card._wpData.wallpaperType));
             card._refs.img = null;
@@ -2551,6 +2578,14 @@
       card._refs.previewUrl = null;
       card._refs.placeholderType = wp.wallpaperType;
     }
+  }
+
+  function syncWallpaperCard(card, wp) {
+    card._wpData = wp;
+    const { favBtn, liveDot, titleEl } = card._refs;
+    card.classList.toggle("is-selected", wp.key === state.selectedKey);
+
+    if (!thumbnailObserver || card._refs.nearby) syncCardMedia(card, wp);
 
     favBtn.classList.toggle("is-fav", Boolean(wp.isFavorite));
     favBtn.title = wp.isFavorite
@@ -2719,7 +2754,7 @@
     for (const cachedKey of [...libraryCardCache.keys()]) {
       if (!allLibraryKeys.has(cachedKey)) {
         const el = libraryCardCache.get(cachedKey);
-        if (el && el.parentNode === grid) grid.removeChild(el);
+        if (el) detachLibraryCard(el);
         libraryCardCache.delete(cachedKey);
       }
     }
@@ -2729,7 +2764,7 @@
     for (let child = grid.firstElementChild; child; ) {
       const next = child.nextElementSibling;
       if (!visibleKeys.has(child.dataset.wpKey)) {
-        grid.removeChild(child);
+        detachLibraryCard(child);
       }
       child = next;
     }
@@ -2746,6 +2781,7 @@
         cursor = cursor.nextElementSibling;
       } else {
         grid.insertBefore(card, cursor);
+        thumbnailObserver?.observe(card);
       }
     }
   }

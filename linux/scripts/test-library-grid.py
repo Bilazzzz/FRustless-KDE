@@ -1,0 +1,98 @@
+#!/usr/bin/env python3
+"""Run in a test compositor. Requires PyGObject, Gtk3, WebKit2 4.1 and Pillow."""
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import gi
+from PIL import Image
+
+gi.require_version('Gtk', '3.0')
+gi.require_version('WebKit2', '4.1')
+from gi.repository import GLib, Gtk, WebKit2
+
+# Use the real document and styles. No real manager, IPC, user library or network requests.
+TEST = r'''
+(async () => {
+    const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+    const grid = document.getElementById('grid-scroll');
+    const search = document.getElementById('search-input');
+    window.ipc = {postMessage() {}};
+    const populate = n => window.__frameReceiveState({
+        settings: {platform:'linux', language:'en', targetFps:30, extraLibraryDirs:[], masterVolume:100},
+        library: Array.from({length:n}, (_, i) => ({
+            title:'Tile '+String(i).padStart(3,'0'), key:'t'+i, id:String(i), wallpaperType:'Scene',
+            previewThumbUrl: new URL(i+'.jpg', 'FIXTURE_ROOT/').href,
+            isFavorite:false, normKey:'/tiles/'+i, path:'/tiles/'+i, properties:[]
+        }))
+    });
+    const filter = q => {
+        search.value = q;
+        search.dispatchEvent(new Event('input', {bubbles:true}));
+    };
+    async function check(count) {
+        for (let attempt=0; attempt<40; attempt++) {
+            await sleep(50);
+            const cards = [...document.querySelectorAll('#wallpaper-grid .wp-card')];
+            const b = grid.getBoundingClientRect();
+            const visible = cards.filter(card => {
+                const r = card.getBoundingClientRect();
+                return r.top < b.bottom-2 && r.bottom > b.top+2;
+            });
+            const correct = visible.every(card => {
+                const img = card.querySelector('img');
+                return img && img.complete && img.naturalWidth===384 && img.src===card._wpData.previewThumbUrl;
+            });
+            if (cards.length===count && visible.length && correct &&
+                cards.filter(c => c.querySelector('img')).length < 100) return;
+        }
+        throw new Error('wrong thumbnail, missing card or too many images for count '+count);
+    }
+    populate(512);
+    await check(512);
+    for (let i=1;i<=20;i++) {
+        grid.scrollTop = grid.scrollHeight*i/20;
+        await check(512);
+    }
+    grid.scrollTop = 0;
+    await check(512);
+    filter('Tile 501'); await check(1);
+    filter(''); await check(512);
+    populate(12); await check(12);
+    populate(512); await check(512);
+    document.title = 'GRID_OK';
+})().catch(error => document.title='GRID_ERROR '+error.message);
+'''
+
+
+def main():
+    WebKit2.WebContext.get_default().set_cache_model(WebKit2.CacheModel.DOCUMENT_VIEWER)
+    view = WebKit2.WebView()
+    window = Gtk.Window()
+    window.set_default_size(1200, 800)
+    window.add(view)
+    window.show_all()
+    with TemporaryDirectory() as root:
+        for i in range(512):
+            Image.new('RGB', (384, 216), (i % 256, i // 2, 255-i % 256)).save(Path(root) / f'{i}.jpg')
+        script = TEST.replace('FIXTURE_ROOT', Path(root).as_uri())
+
+        def loaded(web, event):
+            if event == WebKit2.LoadEvent.FINISHED:
+                web.evaluate_javascript(script, -1, None, None, None, None, None)
+
+        def result(web, _prop):
+            if (web.get_title() or '').startswith('GRID_'):
+                Gtk.main_quit()
+
+        view.connect('load-changed', loaded)
+        view.connect('notify::title', result)
+        view.load_uri((Path(__file__).resolve().parents[2] / 'crates/ui/assets/index.html').as_uri())
+        GLib.timeout_add_seconds(30, Gtk.main_quit)
+        Gtk.main()
+        if view.get_title() != 'GRID_OK':
+            raise SystemExit(f'Library grid failed or timed out: {view.get_title()}')
+        print('PASS: library grid, scrolling, filtering and replacement')
+
+
+if __name__ == '__main__':
+    main()

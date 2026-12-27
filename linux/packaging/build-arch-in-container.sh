@@ -39,6 +39,8 @@ git -C "$repo" show "$commit:linux/packaging/arch/.SRCINFO" > "$work/.SRCINFO"
 short_commit=$(git -C "$work/frustless-kde" rev-parse --short=12 HEAD)
 pkgrel=$(sed -n 's/^[[:space:]]*pkgrel = //p' "$work/.SRCINFO")
 [[ "$pkgrel" =~ ^[0-9]+([.][0-9]+)?$ ]] || fail 'invalid package release in .SRCINFO'
+epoch=$(sed -n 's/^[[:space:]]*epoch = //p' "$work/.SRCINFO")
+[[ -z "$epoch" || "$epoch" =~ ^[1-9][0-9]*$ ]] || fail 'invalid package epoch'
 package="frustless-kde-git-$version.r$revision.g$short_commit-$pkgrel-x86_64.pkg.tar.zst"
 
 cache_mount=()
@@ -69,9 +71,10 @@ fi
         # Validate archive metadata using the filename without the architecture/extension.
         expected=${1#frustless-kde-git-}
         [[ $(pacman -Qp "$1") == "frustless-kde-git ${expected%-x86_64.pkg.tar.zst}" ]]
-        install -m 644 "$1" /output/
-        chown "$(stat -c %u:%g /output)" "/output/$1"
-    ' -- "$package" "$commit_epoch"
+        # Artifact uploads forbid colons. Keep the epoch in pacman metadata only.
+        install -m 644 "$1" "/output/$3"
+        chown "$(stat -c %u:%g /output)" "/output/$3"
+    ' -- "${package/frustless-kde-git-/frustless-kde-git-${epoch:+$epoch:}}" "$commit_epoch" "$package"
 [[ -s "$work/output/$package" ]] || fail "missing expected package: $package"
 mv -f -- "$work/output/$package" "$out/$package"
 printf 'Built %s from %s\n' "$out/$package" "$commit"

@@ -8,9 +8,8 @@ prefix=${PREFIX:-$HOME/.local}
 [[ $prefix =~ ^/[a-zA-Z0-9_./+@\ -]+$ ]] || die 'Use an absolute installation path without shell metacharacters.'
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-cargo build --release --locked -p frame-ui -p frame-tools
-UI_BIN="$TARGET_DIR/release/frame-ui"
-TOOLS_BIN="$TARGET_DIR/release/frame-tools"
+# Use the same path remapping as DEB and RPM builds, including native dependencies.
+build_binaries
 install_tree "$work/usr"
 # The desktop launcher need not have ~/.local/bin on PATH. Use the actual binary,
 # including for the helper desktop entry. Do not install a GNOME extension on Plasma.

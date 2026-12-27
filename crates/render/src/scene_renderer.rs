@@ -11,7 +11,7 @@
 //!   DX12 DirectComposition swapchains (`SceneMonitorSurface`).
 
 use frame_scene::config::SceneAa;
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::mem::size_of;
 use std::path::Path;
@@ -2580,6 +2580,38 @@ impl PreparedLayer {
     }
 }
 
+/// No layer reads the resolved scene. A matching opaque surface can receive the hardware
+/// resolve itself. Allocate the old resolve + blit pair only for a different-sized output
+/// (including a second monitor) or when the caller needs alpha forced to one.
+struct DirectResolve {
+    format: wgpu::TextureFormat,
+    size: (u32, u32),
+    fallback: OnceCell<(GpuTexture, SceneBlitPass)>,
+}
+
+impl DirectResolve {
+    fn fallback(&self, gpu: &GpuContext) -> &(GpuTexture, SceneBlitPass) {
+        self.fallback.get_or_init(|| {
+            tracing::debug!("Allocating MSAA resolve fallback for non-opaque or resized output");
+            let rt = GpuTexture::render_target(
+                gpu,
+                self.size.0,
+                self.size.1,
+                self.format,
+                "scene-resolve",
+            );
+            let blit = create_scene_blit_pass(
+                gpu.device(),
+                &rt,
+                self.format,
+                ColorAdjustments::default(),
+                false,
+            );
+            (rt, blit)
+        })
+    }
+}
+
 struct SceneBlitPass {
     pipeline: wgpu::RenderPipeline,
     bind_group: wgpu::BindGroup,
@@ -2904,6 +2936,7 @@ pub struct SceneRenderer {
     ndc_quad_vb: wgpu::Buffer,
     scene_rt: Option<Arc<GpuTexture>>,
     msaa_view: Option<wgpu::TextureView>,
+    direct_resolve: Option<DirectResolve>,
     refract_bg_rt: Option<Arc<GpuTexture>>,
     scene_blit: Option<SceneBlitPass>,
     scene_bloom: Option<SceneBloomPass>,
@@ -3341,8 +3374,7 @@ impl SceneRenderer {
             tracing::warn!(requested=?quality.scene_aa, actual=?scene_aa, "Antialiasing fallback for this adapter/scene");
         }
         let _shared_pipelines = SharedPipelines::begin(samples);
-        let needs_scene_rt = scene_aa != SceneAa::Off
-            || active_bloom
+        let needs_scene_pixels = active_bloom
             || has_color_adjust
             || needs_reflection
             || needs_refract_particles
@@ -3367,7 +3399,7 @@ impl SceneRenderer {
                 reads_scene && has_visible_effects
             });
 
-        let (scene_rt, scene_draw_format) = if needs_scene_rt {
+        let (mut scene_rt, scene_draw_format) = if needs_scene_pixels || scene_aa != SceneAa::Off {
             // Size `scene_rt` to match the target viewport aspect ratio rather than ultrawide
             // multi-monitor scene canvases (e.g. `5760x1080` on a `16:9` monitor) so `scene_blit`
             // never squishes circular particles/geometry horizontally.
@@ -3379,14 +3411,34 @@ impl SceneRenderer {
             } else {
                 cap_rt_dimensions_to(ortho_w, ortho_h, rt_max_dim)
             };
+            // Resolve attachments must match exactly. Do not change the selected swapchain
+            // format (some platforms only support BGRA), or any sampled scene buffer.
+            let format = if samples > 1
+                && !needs_scene_pixels
+                && target_format == wgpu::TextureFormat::Bgra8Unorm
+            {
+                let caps = gpu
+                    .adapter()
+                    .get_texture_format_features(target_format)
+                    .flags;
+                if caps.contains(wgpu::TextureFormatFeatureFlags::MULTISAMPLE_RESOLVE)
+                    && caps.sample_count_supported(samples)
+                {
+                    target_format
+                } else {
+                    OFFSCREEN_FORMAT
+                }
+            } else {
+                OFFSCREEN_FORMAT
+            };
             let rt = Arc::new(GpuTexture::render_target(
                 gpu,
                 rt_w,
                 rt_h,
-                OFFSCREEN_FORMAT,
+                format,
                 "scene-full-framebuffer",
             ));
-            (Some(rt), OFFSCREEN_FORMAT)
+            (Some(rt), format)
         } else {
             (None, target_format)
         };
@@ -6026,8 +6078,34 @@ impl SceneRenderer {
         // Flush any remaining texture/buffer uploads and wait once so `wgpu` reclaims load-time staging buffers.
         gpu.flush_uploads();
 
+        // Keep the normal path if even one custom shader retained the framebuffer. In
+        // particular a material may name it without a full-screen composition in the graph.
+        let direct_resolve = if samples > 1
+            && !needs_scene_pixels
+            && !used_direct_swapchain_final
+            && target_format == scene_draw_format
+            && !nodes.iter().any(|node| matches!(node, SceneNode::Image(layer) if layer.capture_scene_into.is_some()))
+            && scene_rt
+                .as_ref()
+                .is_some_and(|rt| Arc::strong_count(rt) == 1)
+        {
+            scene_rt.take().map(|rt| DirectResolve {
+                format: target_format,
+                size: rt.texture_size,
+                fallback: OnceCell::new(),
+            })
+        } else {
+            None
+        };
+
         // Only allocate `scene_blit` if `scene_rt` is active AND no trailing fullscreen compose
         // pass wrote directly to `PassTarget::FinalSwapchain`.
+        tracing::debug!(
+            direct = direct_resolve.is_some(),
+            ?target_format,
+            needs_scene_pixels,
+            "Scene resolve plan"
+        );
         let scene_blit = if !used_direct_swapchain_final && let Some(rt) = &scene_rt {
             Some(create_scene_blit_pass(
                 gpu.device(),
@@ -6195,6 +6273,7 @@ impl SceneRenderer {
             scene_rt,
             refract_bg_rt,
             msaa_view,
+            direct_resolve,
             scene_blit,
             scene_bloom,
             nodes,
@@ -7508,13 +7587,39 @@ impl SceneRenderer {
         time_sec: f32,
         cursor_norm: Option<(f32, f32)>,
     ) {
+        self.draw_frame(
+            gpu,
+            target_view,
+            (viewport_width, viewport_height),
+            time_sec,
+            cursor_norm,
+            false,
+        );
+    }
+
+    fn draw_frame(
+        &self,
+        gpu: &GpuContext,
+        target_view: &wgpu::TextureView,
+        (viewport_width, viewport_height): (u32, u32),
+        time_sec: f32,
+        cursor_norm: Option<(f32, f32)>,
+        opaque_surface: bool,
+    ) {
         self.step_layer_timelines(time_sec, None);
 
-        let (scene_view, scene_w, scene_h) = if let Some(rt) = &self.scene_rt {
-            (&rt.view, rt.texture_size.0, rt.texture_size.1)
-        } else {
-            (target_view, viewport_width.max(1), viewport_height.max(1))
-        };
+        let fallback = self
+            .direct_resolve
+            .as_ref()
+            .filter(|d| !opaque_surface || d.size != (viewport_width, viewport_height))
+            .map(|d| d.fallback(gpu));
+        let blit = fallback.map(|(_, blit)| blit).or(self.scene_blit.as_ref());
+        let (scene_view, scene_w, scene_h) =
+            if let Some(rt) = fallback.map(|(rt, _)| rt).or(self.scene_rt.as_deref()) {
+                (&rt.view, rt.texture_size.0, rt.texture_size.1)
+            } else {
+                (target_view, viewport_width.max(1), viewport_height.max(1))
+            };
 
         let vw = scene_w as f32;
         let vh = scene_h as f32;
@@ -9521,7 +9626,7 @@ impl SceneRenderer {
         );
 
         // If the scene rendered into `scene_rt` for composition layers, blit to `target_view`.
-        if let Some(blit) = &self.scene_blit {
+        if let Some(blit) = blit {
             // SAFETY: Fullscreen triangle (`0..3`) covers 100% of `target_view` with `REPLACE`
             // blending, unconditionally overwriting every pixel.
             let blit_load = wgpu::LoadOp::DontCare(unsafe { wgpu::LoadOpDontCare::enabled() });
@@ -9613,7 +9718,7 @@ impl SceneRenderer {
                 self.target_format
             )));
         }
-        self.render_and_read_back(gpu, width, height, time_sec, cursor_norm)
+        self.render_and_read_back(gpu, width, height, time_sec, cursor_norm, true)
     }
 
     /// Draws the frame of `time_sec` once more and returns it as opaque BGRA8 pixels.
@@ -9633,7 +9738,8 @@ impl SceneRenderer {
                 return Err(RenderError::Io(format!("cannot read back {other:?}")));
             }
         };
-        let mut bgra = self.render_and_read_back(gpu, width, height, time_sec, cursor_norm)?;
+        let mut bgra =
+            self.render_and_read_back(gpu, width, height, time_sec, cursor_norm, true)?;
         for pixel in bgra.as_chunks_mut::<4>().0 {
             if swap {
                 pixel.swap(0, 2);
@@ -9655,6 +9761,7 @@ impl SceneRenderer {
         height: u32,
         time_sec: f32,
         cursor_norm: Option<(f32, f32)>,
+        opaque: bool,
     ) -> Result<Vec<u8>> {
         let w = width.max(1);
         let h = height.max(1);
@@ -9676,7 +9783,7 @@ impl SceneRenderer {
         });
         let view = target.create_view(&wgpu::TextureViewDescriptor::default());
 
-        self.render_to_view(gpu, &view, w, h, time_sec, cursor_norm);
+        self.draw_frame(gpu, &view, (w, h), time_sec, cursor_norm, opaque);
 
         let unpadded_bpr = w * 4;
         let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
@@ -9734,6 +9841,12 @@ impl SceneRenderer {
         }
         drop(mapped);
         readback.unmap();
+        if opaque && self.direct_resolve.is_some() {
+            // No final shader on an opaque swapchain. Normalise the unused channel for PNG.
+            for px in rgba.as_chunks_mut::<4>().0 {
+                px[3] = 255;
+            }
+        }
         Ok(rgba)
     }
 
@@ -9944,7 +10057,9 @@ impl SceneMonitorSurface {
         cursor_norm: Option<(f32, f32)>,
     ) -> Result<()> {
         self.with_frame_view(gpu, |view, w, h| {
-            renderer.render_to_view(gpu, view, w, h, time_sec, cursor_norm);
+            let opaque = matches!(&self.inner, SceneSurfaceInner::Wgpu { config, .. }
+                if config.alpha_mode == wgpu::CompositeAlphaMode::Opaque);
+            renderer.draw_frame(gpu, view, (w, h), time_sec, cursor_norm, opaque);
         })
     }
 
@@ -17390,6 +17505,78 @@ void main() {
             let rgba = renderer.render_to_rgba(&gpu, 64, 64, time, None).unwrap();
             let pixel = color_at(&rgba, 32, 32);
             assert!(is_near(pixel, [red, 128, 64]), "{pixel:?}");
+        }
+    }
+
+    #[test]
+    fn direct_msaa_resolve_preserves_color_and_falls_back_on_resize_or_alpha() {
+        let gpu = headless_gpu();
+        let pixels =
+            build_synthetic_tex_v3(0, 0, 4, 4, 4, 4, -1, false, &[255, 80, 40, 171].repeat(16));
+        let pkg = build_synthetic_pkg("PKGV0002", &[
+            ("scene.json",br#"{
+                "general":{"orthogonalprojection":{"width":320,"height":180},"clearcolor":"0 0 0"},
+                "objects":[{"name":"Test","image":"models/quad.json","origin":"160 90 0","angles":"0 0 0.4","size":"160 110"}]}
+            "#),
+            ("models/quad.json", br#"{"material":"materials/quad.json"}"#),
+            ("materials/quad.json", br#"{"passes":[{"shader":"genericimage2","blending":"translucent","textures":["quad"]}]}"#),
+            ("materials/quad.tex", &pixels),
+        ]);
+        let assets =
+            SceneAssetSource::from_parts(Some(PkgArchive::from_bytes(pkg).unwrap()), None, None);
+        for format in [
+            wgpu::TextureFormat::Rgba8Unorm,
+            wgpu::TextureFormat::Bgra8Unorm,
+        ] {
+            let load = |color| {
+                SceneRenderer::load_for_viewport_with_quality(
+                    &gpu,
+                    &assets,
+                    format,
+                    Some((320, 180)),
+                    SceneQualityConfig {
+                        scene_aa: SceneAa::Msaa4x,
+                        color,
+                        ..Default::default()
+                    },
+                )
+                .unwrap()
+            };
+            let renderer = load(ColorAdjustments::default());
+            if renderer.report().scene_aa != SceneAa::Msaa4x {
+                assert!(renderer.direct_resolve.is_none());
+                continue;
+            }
+            let caps = gpu.adapter().get_texture_format_features(format).flags;
+            if !caps.sample_count_supported(4)
+                || !caps.contains(wgpu::TextureFormatFeatureFlags::MULTISAMPLE_RESOLVE)
+            {
+                continue;
+            }
+            let plan = renderer.direct_resolve.as_ref().unwrap();
+            let capture = |w, h, opaque| {
+                renderer
+                    .render_and_read_back(&gpu, w, h, 0.0, None, opaque)
+                    .unwrap()
+            };
+            let pixels = capture(320, 180, true);
+            assert!(plan.fallback.get().is_none());
+            let rgb = &pixels[(90 * 320 + 160) * 4..][..3];
+            assert!(rgb[1] > 0 && rgb[0] != rgb[2]);
+            assert_eq!(pixels, capture(320, 180, false));
+            assert!(plan.fallback.get().is_some());
+            assert_eq!(capture(160, 90, true), capture(160, 90, false));
+            assert_eq!(pixels, capture(320, 180, true));
+            let adjusted = load(ColorAdjustments {
+                brightness: 0.75,
+                ..Default::default()
+            });
+            assert!(adjusted.direct_resolve.is_none());
+            assert!(adjusted.scene_blit.is_some());
+            let dim = adjusted
+                .render_and_read_back(&gpu, 320, 180, 0.0, None, true)
+                .unwrap();
+            assert!(dim[(90 * 320 + 160) * 4 + 1] < rgb[1]);
         }
     }
 
