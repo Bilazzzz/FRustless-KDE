@@ -6,7 +6,7 @@
 use std::time::Duration;
 
 use super::signals::ShellState;
-use super::{gnome, layer_shell::LayerShellBackend};
+use super::{gnome, kwin, layer_shell::LayerShellBackend};
 use crate::{DesktopHostError, Result};
 
 /// The compositor mechanism that places wallpaper windows behind everything else.
@@ -67,6 +67,9 @@ pub(crate) trait ShellBackend: Send {
         None
     }
 
+    /// Start optional coverage tracking only for workers that use it.
+    fn watch_windows(&mut self, _policy: &crate::PausePolicy) {}
+
     /// Returns the latest window state, or `None` when this backend does not report it.
     fn window_state(&self) -> Option<ShellState> {
         None
@@ -125,15 +128,29 @@ pub(crate) fn select_backend(
 /// different protocol version.
 pub(crate) fn create_backend(kind: BackendKind) -> Result<Box<dyn ShellBackend>> {
     match kind {
-        BackendKind::Plasma => Ok(Box::new(PlasmaBackend)),
+        BackendKind::Plasma => Ok(Box::new(PlasmaBackend(None))),
         BackendKind::GnomeShell => Ok(Box::new(gnome::connect_gnome_backend()?)),
         BackendKind::WlrLayerShell => Ok(Box::new(LayerShellBackend::new())),
     }
 }
 
-struct PlasmaBackend;
+struct PlasmaBackend(Option<kwin::Watch>);
 
 impl ShellBackend for PlasmaBackend {
+    fn watch_windows(&mut self, policy: &crate::PausePolicy) {
+        if policy.pause_on_fullscreen || policy.pause_on_maximized || !policy.app_rules.is_empty() {
+            self.0 = kwin::Watch::start(!policy.app_rules.is_empty());
+        }
+    }
+    fn window_state(&self) -> Option<ShellState> {
+        self.0.as_ref()?.state()
+    }
+    fn window_state_pending(&self) -> bool {
+        self.0.as_ref().is_some_and(kwin::Watch::pending)
+    }
+    fn take_window_state_changed(&self) -> bool {
+        self.0.as_ref().is_some_and(kwin::Watch::take_changed)
+    }
     fn kind(&self) -> BackendKind {
         BackendKind::Plasma
     }

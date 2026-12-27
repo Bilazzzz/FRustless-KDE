@@ -13,6 +13,7 @@ mod event;
 mod gnome;
 mod host;
 mod hyprland;
+mod kwin;
 mod layer_shell;
 mod monitor;
 mod pointer;

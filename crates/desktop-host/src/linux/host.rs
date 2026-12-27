@@ -120,7 +120,7 @@ impl DesktopHost {
         config: DesktopHostConfig,
         presence: impl FnOnce() -> Result<Box<dyn ShellBackend>>,
     ) -> Result<Self> {
-        let backend = presence()?;
+        let mut backend = presence()?;
         let (conn, mut queue, mut state) = match backend.kind() {
             BackendKind::Plasma => wayland::connect_plasma(config.target_monitor.as_deref())?,
             _ => wayland::connect()?,
@@ -155,6 +155,7 @@ impl DesktopHost {
             window.sync();
         }
 
+        backend.watch_windows(&config.pause_policy);
         let kind = backend.kind();
         let target = DesktopEmbedTarget {
             mode: embedding_mode(kind),
@@ -603,7 +604,10 @@ impl DesktopHost {
 
     /// Returns the window state of whichever source this compositor has.
     fn window_state(&self) -> (Option<ShellState>, bool) {
-        if self.backend.kind() == BackendKind::WlrLayerShell {
+        if matches!(
+            self.backend.kind(),
+            BackendKind::Plasma | BackendKind::WlrLayerShell
+        ) {
             let shell = self.backend.window_state();
             if shell.is_some() || !self.state.toplevels.available {
                 return (shell, true);
