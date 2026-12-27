@@ -1,11 +1,12 @@
 # shellcheck shell=bash
-# Shared by the native packages and AppImage: build the two programs and lay them out under a
+# Shared by the native packages and AppImage: build the manager and workers and lay them out under a
 # `usr/` tree. Source it; do not run it.
 #
 # Environment:
 #   CARGO_TARGET_DIR   cargo target directory (default: <repo>/target)
 #   FRAME_UI_BIN       prebuilt manager binary; skips building frame-ui (testing only)
-#   FRAME_TOOLS_BIN    prebuilt worker binary; skips building frame-tools
+#   FRAME_TOOLS_BIN    prebuilt standalone or split CLI; skips building frame-tools
+#   FRAME_WEB_BIN      matching frustless-kde-web when supplying a prebuilt split CLI
 #   SOURCE_DATE_EPOCH  timestamp recorded in the package (default: now)
 
 PACKAGING_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -22,13 +23,17 @@ workspace_version() {
     sed -n '/^\[workspace\.package\]/,/^\[/s/^version *= *"\([^"]*\)".*/\1/p' "$REPO_DIR/Cargo.toml"
 }
 
-# Sets UI_BIN and TOOLS_BIN, building whatever was not supplied.
+# Sets UI_BIN, TOOLS_BIN and WEB_BIN, building whatever was not supplied.
 build_binaries() {
     local packages=() out="$TARGET_DIR/$PROFILE" flags=()
     [[ "$PROFILE" == release ]] && flags=(--release)
     [[ "$PROFILE" == dev ]] && out="$TARGET_DIR/debug"
     [[ "$PROFILE" != release && "$PROFILE" != dev ]] && flags=(--profile "$PROFILE")
-    [[ -n "${FRAME_TOOLS_BIN:-}" ]] || packages+=(-p frame-tools)
+    WEB_BIN=${FRAME_WEB_BIN:-}
+    if [[ -z ${FRAME_TOOLS_BIN:-} ]]; then
+        packages+=(-p frame-tools --features frame-tools/split-web)
+        WEB_BIN="$out/frustless-kde-web"
+    fi
     [[ -n "${FRAME_UI_BIN:-}" ]] || packages+=(-p frame-ui)
     if ((${#packages[@]})); then
         # Panic messages name source files: keep the builder's home and checkout folders out.
@@ -43,6 +48,7 @@ build_binaries() {
     TOOLS_BIN="${FRAME_TOOLS_BIN:-$out/frame-tools}"
     UI_BIN="${FRAME_UI_BIN:-$out/frame-ui}"
     [[ -f "$TOOLS_BIN" ]] || die "worker binary not found: $TOOLS_BIN"
+    [[ -z $WEB_BIN || -f $WEB_BIN ]] || die "web worker binary not found: $WEB_BIN"
     [[ -f "$UI_BIN" ]] || die "manager binary not found: $UI_BIN"
 }
 
@@ -71,7 +77,7 @@ install_icons() {
     done
 }
 
-# Lays out the program files under $1 (a `usr` directory). Both programs live in the same
+# Lays out the program files under $1 (a `usr` directory). Programs live in the same
 # directory so the manager finds its worker next to its own (symlink-resolved) executable.
 install_tree() {
     local usr="$1" version date lib ext
@@ -82,13 +88,18 @@ install_tree() {
 
     install -Dm755 "$UI_BIN" "$lib/frustless-kde"
     install -Dm755 "$TOOLS_BIN" "$lib/frustless-kde-tools"
+    local -a bins=("$lib/frustless-kde" "$lib/frustless-kde-tools")
+    if [[ -n $WEB_BIN ]]; then
+        install -Dm755 "$WEB_BIN" "$lib/frustless-kde-web"
+        bins+=("$lib/frustless-kde-web")
+    fi
     if command -v strip >/dev/null; then
         local bin
-        for bin in "$lib/frustless-kde" "$lib/frustless-kde-tools"; do
+        for bin in "${bins[@]}"; do
             [[ "$(head -c4 "$bin" | tail -c3)" == ELF ]] && strip --strip-unneeded "$bin"
         done
     fi
-    if grep -aqF "$HOME/" "$lib/frustless-kde" "$lib/frustless-kde-tools"; then
+    if grep -aqF "$HOME/" "${bins[@]}"; then
         echo "packaging: the programs contain paths below $HOME" >&2
     fi
     mkdir -p "$usr/bin"

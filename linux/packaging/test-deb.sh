@@ -32,6 +32,7 @@ for lib in libmpv.so.2 libvulkan.so.1 libEGL.so.1 libwayland-client.so.0 libwayl
 done
 
 bash "$(dirname "$0")/check-plasma.sh"
+bash "$(dirname "$0")/check-workers.sh"
 
 echo "-- desktop files, metainfo and GNOME extension"
 # Installed only now, so that they cannot hide a missing dependency above.

@@ -1,9 +1,19 @@
 [package]
 name = "frame-tools"
+default-run = "frame-tools"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
+
+[features]
+# The Linux installers build both peers. Plain cargo run keeps a standalone CLI.
+split-web = []
+
+[[bin]]
+name = "frustless-kde-web"
+path = "src/web_worker.rs"
+required-features = ["split-web"]
 
 [lints]
 workspace = true

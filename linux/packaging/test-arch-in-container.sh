@@ -9,6 +9,7 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 mounts=(
     -v "$current:/tmp/current.pkg.tar.zst:ro"
     -v "$here/test-arch-install.sh:/tmp/test-arch-install.sh:ro"
+    -v "$here/check-workers.sh:/tmp/check-workers.sh:ro"
 )
 if [[ -n "${ARCH_PACMAN_CACHE:-}" ]]; then
     mkdir -p "$ARCH_PACMAN_CACHE"

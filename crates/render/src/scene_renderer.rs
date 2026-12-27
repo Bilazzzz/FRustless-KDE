@@ -6670,26 +6670,45 @@ impl SceneRenderer {
 
     /// Puts the current and the previous cover in the slots that show them.
     fn show_covers(&mut self, gpu: &GpuContext) {
+        // Keep the outgoing cover's actual GPU images for the previous-cover
+        // slots. Same-aspect crops need only one upload per cover change.
+        let mut crops = HashMap::new();
+        if self.previous_cover.is_some() {
+            for slot in &self.cover_slots {
+                if !slot.previous {
+                    crops.insert(
+                        (true, slot.aspect.to_bits()),
+                        GpuTexture::clone(&slot.shown),
+                    );
+                }
+            }
+        }
         for slot in &mut self.cover_slots {
             let cover = if slot.previous {
                 &self.previous_cover
             } else {
                 &self.cover
             };
-            let texture = Arc::new(match cover {
-                Some(cover) => {
-                    let (width, height, pixels) = cover.cropped(slot.aspect);
-                    GpuTexture::from_rgba_mipmapped(
-                        gpu,
-                        width,
-                        height,
-                        pixels,
-                        TEX_FLAG_CLAMP_UVS,
-                        "cover",
-                    )
-                }
-                None => GpuTexture::clone(&slot.placeholder),
-            });
+            let texture = if let Some(cover) = cover {
+                let crop = crops
+                    .entry((slot.previous, slot.aspect.to_bits()))
+                    .or_insert_with(|| {
+                        let (width, height, pixels) = cover.cropped(slot.aspect);
+                        GpuTexture::from_rgba_mipmapped(
+                            gpu,
+                            width,
+                            height,
+                            pixels,
+                            TEX_FLAG_CLAMP_UVS,
+                            "cover",
+                        )
+                    });
+                Arc::new(crop.clone())
+            } else if Arc::ptr_eq(&slot.shown, &slot.placeholder) {
+                continue;
+            } else {
+                Arc::clone(&slot.placeholder)
+            };
             for node in &mut self.nodes {
                 let SceneNode::Image(layer) = node else {
                     continue;
@@ -10263,6 +10282,7 @@ struct LoadStats {
     gif_textures: Vec<(Arc<GpuTexture>, RefCell<GifPlayer>)>,
     max_video_tex_dim: Option<u32>,
     cover_slots: Vec<CoverSlot>,
+    cover_placeholders: HashMap<Option<String>, GpuTexture>,
     property_images: HashMap<String, Option<Arc<GpuTexture>>>,
     /// Animated textures by file. `None` if the texture has a single image.
     sheets: HashMap<String, Option<Arc<SpriteSheet>>>,
@@ -11546,23 +11566,28 @@ impl LoadStats {
         placeholder: Option<&str>,
         aspect: f32,
     ) -> Arc<GpuTexture> {
-        // Without the padding of the file, so that covers can take its place in the same quad.
-        let image = placeholder
-            .and_then(|name| assets.read_texture_bytes(name))
-            .and_then(|(_, bytes)| TexFile::from_bytes(&bytes).ok())
-            .and_then(|tex| Some((tex.decode_image_to_rgba(0).ok()?, tex.header.flags_raw)));
-        let texture = match image {
-            Some((image, flags)) => GpuTexture::from_rgba_mipmapped(
-                gpu,
-                image.width,
-                image.height,
-                image.pixels,
-                flags,
-                "cover-placeholder",
-            ),
-            None => GpuTexture::solid_rgba(gpu, [255; 4], "cover-placeholder"),
-        };
-        let shown = Arc::new(texture);
+        // Share the device resources, not the Arc identity that replace_texture uses
+        // to distinguish current and previous covers or different crops.
+        let key = placeholder.map(str::to_owned);
+        let texture = self.cover_placeholders.entry(key).or_insert_with(|| {
+            // Without the padding of the file, so that covers can take its place in the same quad.
+            let image = placeholder
+                .and_then(|name| assets.read_texture_bytes(name))
+                .and_then(|(_, bytes)| TexFile::from_bytes(&bytes).ok())
+                .and_then(|tex| Some((tex.decode_image_to_rgba(0).ok()?, tex.header.flags_raw)));
+            match image {
+                Some((image, flags)) => GpuTexture::from_rgba_mipmapped(
+                    gpu,
+                    image.width,
+                    image.height,
+                    image.pixels,
+                    flags,
+                    "cover-placeholder",
+                ),
+                None => GpuTexture::solid_rgba(gpu, [255; 4], "cover-placeholder"),
+            }
+        });
+        let shown = Arc::new(texture.clone());
         self.cover_slots.push(CoverSlot {
             previous,
             aspect,
@@ -11610,6 +11635,56 @@ fn read_untouched_image(
         });
         input.is_copy = true;
     }
+}
+
+/// Two-pass temporal filter: read history -> draw result -> copy result to
+/// history -> display result. The display reads only the new image, so we can
+/// leave it in place and exchange both private targets for the *next* draw.
+/// Check the resolved bindings too: materials can override the declared slots.
+fn take_feedback_copy(
+    passes: &mut [CompiledPass],
+    effect: &EffectDefinition,
+    persistent: &HashSet<String>,
+    targets: &HashMap<String, Arc<GpuTexture>>,
+) -> Option<TexturePair> {
+    let [step, display] = passes else { return None };
+    let [_, copy, _] = effect.passes.as_slice() else {
+        return None;
+    };
+    let [a, b] = effect.fbos.as_slice() else {
+        return None;
+    };
+    if !copy.command.as_deref()?.eq_ignore_ascii_case("copy")
+        || a.uvs != b.uvs
+        || !persistent.contains(&a.name)
+        || !persistent.contains(&b.name)
+        || !step.pre_copies.is_empty()
+        || !step.page_fs_bind_groups.is_empty()
+        || !display.page_fs_bind_groups.is_empty()
+        || !matches!(step.geometry, PassGeometry::NdcQuad)
+    {
+        return None;
+    }
+    let [(result, history)] = display.pre_copies.as_slice() else {
+        return None;
+    };
+    let reads = |pass: &CompiledPass, t| pass.textures.iter().any(|v| Arc::ptr_eq(v, t));
+    let writes = |pass: &CompiledPass, t| matches!(&pass.target, PassTarget::Offscreen(v) if Arc::ptr_eq(v, t));
+    if !Arc::ptr_eq(result, targets.get(copy.source.as_ref()?)?)
+        || !Arc::ptr_eq(history, targets.get(copy.target.as_ref()?)?)
+        || history.texture_size != result.texture_size
+        || history.format != result.format
+        || !writes(step, result)
+        || !reads(step, history)
+        || reads(step, result)
+        || !reads(display, result)
+        || reads(display, history)
+        || writes(display, result)
+        || writes(display, history)
+    {
+        return None;
+    }
+    display.pre_copies.pop()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -12254,6 +12329,16 @@ fn build_layer_effect_passes(
         }
 
         if !effect_compiled_passes.is_empty() {
+            if swaps.is_empty()
+                && let Some(pair) = take_feedback_copy(
+                    &mut effect_compiled_passes,
+                    &eff_def,
+                    &stateful_fbos,
+                    &fbo_map,
+                )
+            {
+                swaps.push(pair);
+            }
             stats.effects_loaded += 1;
             stats.effect_passes_compiled += effect_compiled_passes.len();
             stats.we_shaders_compiled += effect_compiled_passes.len();
@@ -14252,13 +14337,25 @@ fn try_load_or_cache_texture(
         }
     };
     if let Some(mp4_bytes) = tf.video_mp4_bytes() {
-        match VideoTexturePlayer::from_mp4_bytes(
+        let cap = stats.max_video_tex_dim.or(max_uncompressed_dim);
+        #[cfg(target_os = "linux")]
+        let video = VideoTexturePlayer::open(
             gpu,
             mp4_bytes,
             tf.header.flags_raw,
             &resolved_path,
-            stats.max_video_tex_dim.or(max_uncompressed_dim),
-        ) {
+            cap,
+            Some((tf.header.texture_width, tf.header.texture_height)),
+        );
+        #[cfg(not(target_os = "linux"))]
+        let video = VideoTexturePlayer::from_mp4_bytes(
+            gpu,
+            mp4_bytes,
+            tf.header.flags_raw,
+            &resolved_path,
+            cap,
+        );
+        match video {
             Ok((player, gpu_tex)) => {
                 stats.uncompressed_textures += 1;
                 let arc = Arc::new(gpu_tex);
@@ -17946,6 +18043,28 @@ void main() {
 
     #[test]
     fn signed_fbo_persists_through_consecutive_swaps() {
+        test_feedback(
+            r#"{"material":"materials/show.json","bind":[{"index":0,"name":"_rt_B"}]},
+                {"command":"swap","source":"_rt_A","target":"_rt_B"}"#,
+            true,
+        );
+    }
+
+    #[test]
+    fn feedback_copy_is_elided_only_when_the_display_does_not_read_history() {
+        test_feedback(
+            r#"{"command":"copy","source":"_rt_B","target":"_rt_A"},
+                {"material":"materials/show.json","bind":[{"index":0,"name":"_rt_B"}]}"#,
+            true,
+        );
+        test_feedback(
+            r#"{"command":"copy","source":"_rt_B","target":"_rt_A"},
+                {"material":"materials/show.json","bind":[{"index":0,"name":"_rt_A"}]}"#,
+            false,
+        );
+    }
+
+    fn test_feedback(tail: &str, swap: bool) {
         let gpu = headless_gpu();
         let white = build_synthetic_tex_v3(0, 0, 4, 4, 4, 4, -1, false, &[255; 64]);
         let scene = br#"{
@@ -17953,14 +18072,13 @@ void main() {
             "objects":[{"name":"Simulation","image":"models/bg.json","origin":"32 32 0","size":"64 64",
                 "effects":[{"file":"effects/feedback/effect.json"}]}]}
         "#;
-        let effect = br#"{
+        let effect = r#"{
             "fbos":[{"name":"_rt_A","format":"rg1616f"},{"name":"_rt_B","format":"rg1616f"}],
             "passes":[
                 {"material":"materials/step.json","target":"_rt_B","bind":[{"index":0,"name":"_rt_A"}]},
-                {"material":"materials/show.json","bind":[{"index":0,"name":"_rt_B"}]},
-                {"command":"swap","source":"_rt_A","target":"_rt_B"}
+                TAIL
             ]}
-        "#;
+        "#.replace("TAIL", tail);
         let vertex = br#"
             uniform mat4 g_ModelViewProjectionMatrix;
             attribute vec3 a_Position;
@@ -17988,7 +18106,7 @@ void main() {
                     br#"{"passes":[{"shader":"fallback_test","textures":["bg"]}]}"#,
                 ),
                 ("materials/bg.tex", &white),
-                ("effects/feedback/effect.json", effect),
+                ("effects/feedback/effect.json", effect.as_bytes()),
                 (
                     "materials/step.json",
                     br#"{"passes":[{"shader":"effects/step"}]}"#,
@@ -18004,6 +18122,21 @@ void main() {
             ],
         );
         assert!(renderer.report().effects_skipped.is_empty());
+        let SceneNode::Image(layer) = &renderer.nodes[0] else {
+            panic!("expected feedback layer")
+        };
+        assert_eq!(
+            layer.passes.iter().filter(|p| p.swap.is_some()).count(),
+            if swap { 2 } else { 0 }
+        );
+        assert_eq!(
+            layer
+                .passes
+                .iter()
+                .map(|p| p.pre_copies.len())
+                .sum::<usize>(),
+            usize::from(!swap)
+        );
         for frame in 1..=4 {
             let rgba = renderer
                 .render_to_rgba(&gpu, 64, 64, frame as f32 / 30.0, None)
@@ -18775,6 +18908,11 @@ void main() {
             ],
         );
         assert!(renderer.uses_media());
+        assert_eq!(renderer.cover_slots.len(), 3);
+        for pair in renderer.cover_slots.windows(2) {
+            assert!(!Arc::ptr_eq(&pair[0].shown, &pair[1].shown));
+            assert_eq!(pair[0].shown.texture, pair[1].shown.texture);
+        }
         let mut frame = |media: Option<Option<Arc<MediaCover>>>| {
             if let Some(cover) = media {
                 let media = MediaMetadataSnapshot {

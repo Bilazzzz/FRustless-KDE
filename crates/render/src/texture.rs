@@ -692,6 +692,70 @@ fn upload_raw_2d(
     )
 }
 
+/// Width, height, texels, bytes per row and rows per image of one upload.
+type RawMip<'a> = (u32, u32, &'a [u8], u32, u32);
+
+/// An immutable RGBA asset may contain only one or two independent channels.
+/// A sampled view can reproduce equal channels and exact 0/1 constants.
+struct PackedChannels {
+    first: usize,
+    second: Option<usize>,
+    swizzle: wgpu::TextureComponentSwizzle,
+}
+
+impl PackedChannels {
+    fn detect(levels: &[RawMip<'_>]) -> Option<Self> {
+        use wgpu::ComponentSwizzle::{G, One, R, Zero};
+        // Matching bytes alone aren't a guarantee of identical mip filtering:
+        // the seven-level Clouds texture diverged in temporal feedback on RADV.
+        // Preserve the original format of every multi-level asset.
+        let [level] = levels else { return None };
+        let pixels = || level.2.as_chunks::<4>().0.iter();
+        let mut kept = [0; 2];
+        let mut count = 0;
+        let mut channel = |i: usize| {
+            if pixels().all(|p| p[i] == 0) {
+                return Some(Zero);
+            }
+            if pixels().all(|p| p[i] == 255) {
+                return Some(One);
+            }
+            for (slot, &source) in kept[..count].iter().enumerate() {
+                if pixels().all(|p| p[i] == p[source]) {
+                    return Some([R, G][slot]);
+                }
+            }
+            // Bail out early for ordinary colour photographs.
+            *kept.get_mut(count)? = i;
+            count += 1;
+            Some([R, G][count - 1])
+        };
+        let swizzle = wgpu::TextureComponentSwizzle {
+            r: channel(0)?,
+            g: channel(1)?,
+            b: channel(2)?,
+            a: channel(3)?,
+        };
+        Some(Self {
+            first: kept[0],
+            second: (count == 2).then_some(kept[1]),
+            swizzle,
+        })
+    }
+
+    fn pack(&self, data: &[u8]) -> Vec<u8> {
+        let pixels = data.as_chunks::<4>().0;
+        if let Some(second) = self.second {
+            pixels
+                .iter()
+                .flat_map(|p| [p[self.first], p[second]])
+                .collect()
+        } else {
+            pixels.iter().map(|p| p[self.first]).collect()
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn upload_raw_2d_mips(
     gpu: &GpuContext,
@@ -699,11 +763,29 @@ fn upload_raw_2d_mips(
     format: wgpu::TextureFormat,
     texture_size: (u32, u32),
     image_size: (u32, u32),
-    levels: &[(u32, u32, &[u8], u32, u32)],
+    levels: &[RawMip<'_>],
     tex_flags: u32,
     is_bc_compressed: bool,
     we_format_id: u32,
 ) -> GpuTexture {
+    // Below 64 KiB allocation granularity can eat the saving. Never touch BC
+    // blocks or dynamic uploads such as GIFs, text and render targets here.
+    let packed = if format == wgpu::TextureFormat::Rgba8Unorm
+        && levels.first().is_some_and(|m| m.2.len() >= 64 * 1024)
+        && gpu
+            .device()
+            .features()
+            .contains(wgpu::Features::TEXTURE_COMPONENT_SWIZZLE)
+    {
+        PackedChannels::detect(levels)
+    } else {
+        None
+    };
+    let format = match &packed {
+        Some(layout) if layout.second.is_some() => wgpu::TextureFormat::Rg8Unorm,
+        Some(_) => wgpu::TextureFormat::R8Unorm,
+        None => format,
+    };
     let mip_level_count = (levels.len() as u32).max(1);
     let extent = wgpu::Extent3d {
         width: texture_size.0,
@@ -723,6 +805,16 @@ fn upload_raw_2d_mips(
     });
     let mut staged_bytes: usize = 0;
     for (lvl, &(mw, mh, data, bytes_per_row, rows_per_image)) in levels.iter().enumerate() {
+        let storage;
+        let (data, bytes_per_row) = if let Some(layout) = &packed {
+            storage = layout.pack(data);
+            (
+                storage.as_slice(),
+                mw * if layout.second.is_some() { 2 } else { 1 },
+            )
+        } else {
+            (data, bytes_per_row)
+        };
         staged_bytes = staged_bytes.saturating_add(data.len());
         gpu.queue().write_texture(
             wgpu::TexelCopyTextureInfo {
@@ -745,7 +837,10 @@ fn upload_raw_2d_mips(
         );
     }
     gpu.record_texture_upload_bytes(staged_bytes);
-    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+    let view = texture.create_view(&wgpu::TextureViewDescriptor {
+        swizzle: packed.map(|layout| layout.swizzle).unwrap_or_default(),
+        ..Default::default()
+    });
     let sampler = create_sampler(gpu.device(), tex_flags, label);
     let uv_scale = [
         image_size.0 as f32 / texture_size.0 as f32,
@@ -909,6 +1004,89 @@ mod tests {
             bytes.extend_from_slice(data);
         }
         TexFile::from_bytes(&bytes).unwrap()
+    }
+
+    #[test]
+    fn channel_packing_preserves_alpha_and_never_changes_mip_chains() {
+        use wgpu::ComponentSwizzle::{G, One, R, Zero};
+        let test = |top: &[u8]| PackedChannels::detect(&[(2, 2, top, 8, 2)]);
+        let gray = [90, 90, 90, 255].repeat(4);
+        let chain = [(2, 2, gray.as_slice(), 8, 2), (1, 1, &gray[..4], 4, 1)];
+        assert!(PackedChannels::detect(&chain).is_none());
+        let mask = test(&gray).unwrap();
+        assert_eq!(
+            mask.swizzle,
+            wgpu::TextureComponentSwizzle {
+                r: R,
+                g: R,
+                b: R,
+                a: One
+            }
+        );
+        assert_eq!(mask.pack(&gray), [90; 4]);
+        let mask = test(&[8, 8, 8, 42].repeat(4)).unwrap();
+        assert_eq!(mask.swizzle.a, G);
+        assert_eq!(mask.pack(&[8, 8, 8, 42]), [8, 42]);
+        assert!(test(&[8, 8, 9, 42].repeat(4)).is_none());
+        let data = [255, 10, 0, 240].repeat(4);
+        let mask = test(&data).unwrap();
+        assert_eq!(
+            mask.swizzle,
+            wgpu::TextureComponentSwizzle {
+                r: One,
+                g: R,
+                b: Zero,
+                a: G
+            }
+        );
+        assert_eq!(mask.pack(&data), [10, 240].repeat(4));
+        assert!(test(&[254, 10, 0, 240].repeat(4)).is_none());
+        let solid = test(&[255; 16]).unwrap();
+        assert_eq!(solid.pack(&[255; 16]).len(), 4);
+    }
+
+    #[test]
+    fn packing_preserves_tex_dimensions_flags_and_logical_format() {
+        let cfg = crate::GpuContextConfig::default();
+        let gpu = GpuContext::new(GpuContext::create_instance(cfg), None, cfg).unwrap();
+        let hw = gpu
+            .device()
+            .features()
+            .contains(wgpu::Features::TEXTURE_COMPONENT_SWIZZLE);
+        for (color, compact) in [
+            ([55, 55, 55, 255], wgpu::TextureFormat::R8Unorm),
+            ([55, 77, 55, 255], wgpu::TextureFormat::Rg8Unorm),
+            ([55, 77, 88, 255], wgpu::TextureFormat::Rgba8Unorm),
+        ] {
+            let pixels = color.repeat(128 * 128);
+            let data = frame_pkg::build_synthetic_tex_v3(
+                0,
+                TEX_FLAG_CLAMP_UVS,
+                128,
+                128,
+                96,
+                112,
+                -1,
+                false,
+                &pixels,
+            );
+            let tex = TexFile::from_bytes(&data).unwrap();
+            let image = GpuTexture::from_tex_file(&gpu, &tex, "packed").unwrap();
+            assert_eq!(
+                image.format,
+                if hw {
+                    compact
+                } else {
+                    wgpu::TextureFormat::Rgba8Unorm
+                }
+            );
+            assert_eq!(image.texture_size, (128, 128));
+            assert_eq!(image.image_size, (96, 112));
+            assert_eq!(image.uv_scale, [0.75, 0.875]);
+            assert_eq!(image.flags, TEX_FLAG_CLAMP_UVS);
+            assert_eq!(image.we_format_id, 0);
+        }
+        gpu.flush_uploads();
     }
 
     #[test]

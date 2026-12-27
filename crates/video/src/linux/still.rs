@@ -76,7 +76,11 @@ pub fn render_still_picture(
         ("panscan", scaling.panscan),
         ("video-unscaled", scaling.video_unscaled),
     ];
-    for (name, value) in OPTIONS.into_iter().chain(scaling) {
+    for (name, value) in OPTIONS
+        .into_iter()
+        .chain(super::BUILTIN_SCRIPT_OPTIONS)
+        .chain(scaling)
+    {
         if let Err(error) = handle.set_option_string(name, value) {
             if name == "vo" {
                 return Err(error);

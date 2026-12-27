@@ -12,8 +12,13 @@ mod live2d;
 mod music;
 #[cfg(any(windows, target_os = "linux"))]
 mod own_music;
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, all(target_os = "linux", not(feature = "split-web"))))]
 mod phase3;
+#[cfg(all(target_os = "linux", feature = "split-web"))]
+#[path = "web_exec.rs"]
+mod phase3;
+mod worker;
+use worker::*;
 mod phase4a;
 mod phase4b;
 mod phase5;
@@ -37,7 +42,7 @@ use std::process::ExitCode;
 #[cfg(any(windows, target_os = "linux"))]
 use std::sync::Arc;
 #[cfg(any(windows, target_os = "linux"))]
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 #[cfg(any(windows, target_os = "linux"))]
 use std::thread;
 #[cfg(any(windows, target_os = "linux"))]
@@ -47,8 +52,8 @@ use std::time::{Duration, Instant};
 use frame_audio::OtherAudioMonitor;
 #[cfg(any(windows, target_os = "linux"))]
 use frame_desktop_host::{
-    AppPauseRule, AppRuleBehavior, DesktopHost, DesktopHostConfig, FullscreenPauseScope,
-    PausePolicy, SurfaceCompositionHint, WallpaperWindow,
+    DesktopHost, DesktopHostConfig, FullscreenPauseScope, PausePolicy, SurfaceCompositionHint,
+    WallpaperWindow,
 };
 #[cfg(windows)]
 use frame_desktop_host::{
@@ -86,26 +91,14 @@ fn attach_video(
 }
 
 fn main() -> ExitCode {
-    std::panic::set_hook(Box::new(|info| {
-        let loc = info
-            .location()
-            .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()))
-            .unwrap_or_else(|| "unknown".to_string());
-        let msg = info
-            .payload()
-            .downcast_ref::<&str>()
-            .copied()
-            .or_else(|| info.payload().downcast_ref::<String>().map(String::as_str))
-            .unwrap_or("unexpected panic");
-        eprintln!("Worker panic at {loc}: {msg}");
-    }));
+    install_panic_hook();
 
     // A video library that cannot load must end in our own message, not in a Windows box (#167).
     #[cfg(windows)]
     frame_desktop_host::system::suppress_loader_error_dialogs();
 
     #[cfg(target_os = "linux")]
-    linux::init_logging();
+    worker::linux::init_logging();
 
     // Lossy, so that a file name that is not Unicode is reported as missing instead of a panic.
     let args: Vec<String> = env::args_os()
@@ -201,95 +194,7 @@ fn main() -> ExitCode {
         }
     };
 
-    // The host turns a dead compositor into a quit request, and renderers fail in various ways;
-    // report either as the one real cause.
-    #[cfg(target_os = "linux")]
-    let result = if frame_desktop_host::compositor_connection_lost() {
-        Err("lost connection to the compositor".to_owned())
-    } else {
-        result
-    };
-
-    match result {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(err) => {
-            #[cfg(target_os = "linux")]
-            linux::mute_log();
-            eprintln!("Error: {err}");
-            ExitCode::FAILURE
-        }
-    }
-}
-
-pub(crate) fn parse_u64_flag(args: &[String], flag: &str, default_val: u64) -> u64 {
-    let mut iter = args.iter();
-    while let Some(arg) = iter.next() {
-        if arg == flag
-            && let Some(val) = iter.next()
-            && let Ok(parsed) = val.parse::<u64>()
-        {
-            return parsed;
-        }
-    }
-    default_val
-}
-
-#[cfg(any(windows, target_os = "linux", test))]
-pub(crate) fn parse_opt_u64_flag(args: &[String], flag: &str) -> Option<u64> {
-    let mut iter = args.iter();
-    while let Some(arg) = iter.next() {
-        if arg == flag
-            && let Some(val) = iter.next()
-            && let Ok(parsed) = val.parse::<u64>()
-        {
-            return Some(parsed);
-        }
-    }
-    None
-}
-
-pub(crate) fn parse_str_flag<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
-    let mut iter = args.iter();
-    while let Some(arg) = iter.next() {
-        if arg == flag
-            && let Some(val) = iter.next()
-        {
-            return Some(val.as_str());
-        }
-    }
-    None
-}
-
-pub(crate) fn has_flag(args: &[String], flag: &str) -> bool {
-    args.iter().any(|a| a == flag)
-}
-
-#[cfg(any(windows, target_os = "linux"))]
-pub(crate) fn install_ctrlc_flag() -> Result<Arc<AtomicBool>, String> {
-    let stop = Arc::new(AtomicBool::new(false));
-    let stop_handler = Arc::clone(&stop);
-    ctrlc::set_handler(move || {
-        stop_handler.store(true, Ordering::Release);
-    })
-    .map_err(|e| format!("failed to install Ctrl-C handler: {e}"))?;
-    Ok(stop)
-}
-
-/// Formats a desktop host error for the terminal; `target` is the `--monitor` argument.
-#[cfg(any(windows, target_os = "linux"))]
-pub(crate) fn host_error(
-    err: frame_desktop_host::DesktopHostError,
-    target: Option<&str>,
-) -> String {
-    #[cfg(target_os = "linux")]
-    {
-        linux::host_error(&err, target)
-    }
-    #[cfg(windows)]
-    {
-        let _ = target;
-        err.to_string()
-    }
+    finish(result)
 }
 
 #[cfg(windows)]
@@ -819,22 +724,6 @@ fn cmd_run_color(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// Starts the "mute when another app plays audio" monitor, exempting apps the user gave a
-/// `Keep Running` rule.
-#[cfg(any(windows, target_os = "linux"))]
-pub(crate) fn start_other_audio_monitor() -> frame_audio::OtherAudioMonitor {
-    let settings =
-        frame_scene::AppSettings::load_or_default(&frame_scene::AppSettings::default_path())
-            .unwrap_or_default();
-    let exempt = settings
-        .app_rules
-        .into_iter()
-        .filter(|r| r.action == frame_scene::AppRuleAction::KeepRunning)
-        .map(|r| r.exe_name)
-        .collect();
-    frame_audio::OtherAudioMonitor::start_ignoring(exempt)
-}
-
 /// Monitors owed one frame even while paused: all of them at the start and after every monitor
 /// change, because a new or resized Wayland surface shows nothing (or a stale picture) until it
 /// is painted. Always empty on Windows, where the runners behave as before.
@@ -847,34 +736,6 @@ pub(crate) fn unpainted_monitors(host: &DesktopHost) -> std::collections::HashSe
         .iter()
         .map(|w| w.monitor().device_name.clone())
         .collect()
-}
-
-#[cfg(any(windows, target_os = "linux"))]
-pub(crate) fn build_pause_policy(
-    settings: &frame_scene::AppSettings,
-    fullscreen_scope: FullscreenPauseScope,
-) -> PausePolicy {
-    let app_rules = settings
-        .app_rules
-        .iter()
-        .map(|r| AppPauseRule {
-            exe_name: r.exe_name.clone(),
-            behavior: match r.action {
-                frame_scene::AppRuleAction::Pause => AppRuleBehavior::Pause,
-                frame_scene::AppRuleAction::KeepRunning => AppRuleBehavior::KeepRunning,
-                frame_scene::AppRuleAction::Mute => AppRuleBehavior::Mute,
-            },
-        })
-        .collect();
-    PausePolicy {
-        pause_on_fullscreen: settings.pause_on_fullscreen,
-        pause_on_maximized: settings.pause_on_maximized,
-        pause_on_battery_saver: settings.pause_on_battery_saver,
-        pause_on_battery: settings.pause_on_battery,
-        fullscreen_scope,
-        app_rules,
-        ..PausePolicy::default()
-    }
 }
 
 #[cfg(any(windows, target_os = "linux"))]

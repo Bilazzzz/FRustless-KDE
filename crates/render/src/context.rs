@@ -298,14 +298,11 @@ impl GpuContext {
         );
 
         // Non-WebGPU sample counts (notably 2x and 8x) require this optional feature.
-        let mut required_features =
-            adapter.features() & wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES;
-        if adapter
-            .features()
-            .contains(wgpu::Features::TEXTURE_COMPRESSION_BC)
-        {
-            required_features |= wgpu::Features::TEXTURE_COMPRESSION_BC;
-        }
+        // Devices without component swizzles keep the full RGBA upload path.
+        let required_features = adapter.features()
+            & (wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES
+                | wgpu::Features::TEXTURE_COMPRESSION_BC
+                | wgpu::Features::TEXTURE_COMPONENT_SWIZZLE);
 
         // Only vertex + fragment stages are used. Native GL 3.x drivers need
         // not expose compute or storage buffers; this preset just sets limits.

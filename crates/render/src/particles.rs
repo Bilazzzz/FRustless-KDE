@@ -1437,11 +1437,9 @@ impl ParticleLayer {
                         tex_cache,
                         max_uncompressed_dim,
                     )?;
-                    normal_mode = if arc.format == wgpu::TextureFormat::Rg8Unorm {
-                        1.0
-                    } else {
-                        2.0
-                    };
+                    // A compact RGBA asset may also be stored in RG8. Its sampled view
+                    // still has all four components, unlike an actual WE Rg88 map.
+                    normal_mode = if arc.we_format_id == 8 { 1.0 } else { 2.0 };
                     Some(arc)
                 })
         } else {
@@ -1662,9 +1660,9 @@ impl ParticleLayer {
             mapped_at_creation: false,
         });
 
-        let channel_mode = match texture.format {
-            wgpu::TextureFormat::R8Unorm => 1.0,
-            wgpu::TextureFormat::Rg8Unorm => 2.0,
+        let channel_mode = match texture.we_format_id {
+            9 => 1.0, // R8
+            8 => 2.0, // Rg88
             _ => 0.0,
         };
         let emit_len = emitters.len();

@@ -64,6 +64,7 @@ struct Slot {
 
 #[derive(Default)]
 struct Shared {
+    rgbx: bool,
     slot: Mutex<Slot>,
     wake: Condvar,
 }
@@ -127,6 +128,17 @@ impl VideoTexturePlayer {
         label: &str,
         max_dim: Option<u32>,
     ) -> Result<(Self, GpuTexture), String> {
+        Self::open(gpu, mp4_bytes, flags_raw, label, max_dim, None)
+    }
+
+    pub(crate) fn open(
+        gpu: &GpuContext,
+        mp4_bytes: &[u8],
+        flags_raw: u32,
+        label: &str,
+        max_dim: Option<u32>,
+        source_size: Option<(u32, u32)>,
+    ) -> Result<(Self, GpuTexture), String> {
         if mp4_bytes.len() < 16 {
             return Err("MP4 buffer too small".to_string());
         }
@@ -139,9 +151,16 @@ impl VideoTexturePlayer {
             lib,
             source,
             vendor: gpu.adapter_vendor(),
+            source_size,
             max_dim,
         };
-        let shared = Arc::new(Shared::default());
+        let shared = Arc::new(Shared {
+            rgbx: gpu
+                .device()
+                .features()
+                .contains(wgpu::Features::TEXTURE_COMPONENT_SWIZZLE),
+            ..Shared::default()
+        });
         let worker_shared = Arc::clone(&shared);
         let (init_tx, init_rx) = std::sync::mpsc::sync_channel(1);
         let worker = thread::Builder::new()
@@ -161,7 +180,7 @@ impl VideoTexturePlayer {
             }
         };
 
-        let texture = GpuTexture::video_target(
+        let mut texture = GpuTexture::video_target(
             gpu,
             geometry.width,
             geometry.height,
@@ -169,6 +188,17 @@ impl VideoTexturePlayer {
             label,
             max_dim,
         );
+        if shared.rgbx {
+            // Only MP4 is opaque. GIFs use the same target constructor and need real alpha.
+            texture.view = texture.texture.create_view(&wgpu::TextureViewDescriptor {
+                usage: Some(wgpu::TextureUsages::TEXTURE_BINDING),
+                swizzle: wgpu::TextureComponentSwizzle {
+                    a: wgpu::ComponentSwizzle::One,
+                    ..Default::default()
+                },
+                ..Default::default()
+            });
+        }
         let player = Self {
             geometry,
             shared,
@@ -203,6 +233,9 @@ impl VideoTexturePlayer {
         let first_call = !self.has_presented_frame.replace(true);
         let time = f64::from(time_sec.max(0.0));
         let mut slot = self.shared.lock();
+        if !first_call && time == slot.target_time_sec {
+            return;
+        }
         if time > slot.target_time_sec + 1e-4 {
             slot.advanced_at = Some(Instant::now());
         }
@@ -281,7 +314,11 @@ type InitResult = Result<(Geometry, SoftwareFrame), String>;
 /// Renders the current frame into a recycled buffer.
 fn grab(video: &mut SoftwareVideo, shared: &Shared) -> Option<SoftwareFrame> {
     let buffer = shared.lock().recycle_frame.take();
-    video.render_owned(buffer)
+    if shared.rgbx {
+        video.render_rgbx_owned(buffer)
+    } else {
+        video.render_owned(buffer)
+    }
 }
 
 /// What it takes to open, and reopen, the decoder.
@@ -289,6 +326,7 @@ struct Settings {
     lib: Arc<MpvLibrary>,
     source: Arc<File>,
     vendor: u32,
+    source_size: Option<(u32, u32)>,
     max_dim: Option<u32>,
 }
 
@@ -299,10 +337,11 @@ fn open(
 ) -> Result<(SoftwareVideo, (u32, u32)), frame_video::VideoError> {
     // A weak reference: the callback must not keep the state alive.
     let weak = Arc::downgrade(shared);
-    let mut video = SoftwareVideo::open_source(
+    let mut video = SoftwareVideo::open_texture(
         &settings.lib,
         Arc::clone(&settings.source),
         Some(settings.vendor),
+        settings.source_size,
         move || {
             if let Some(shared) = weak.upgrade() {
                 shared.lock().dirty = true;
@@ -352,13 +391,21 @@ fn run_worker(
     loop {
         let (target, advancing, sync, dirty) = {
             let slot = shared.lock();
-            let mut slot = shared
-                .wake
-                .wait_timeout_while(slot, Duration::from_millis(100), |s| {
-                    !(s.stop || s.dirty || s.requested)
-                })
-                .unwrap_or_else(PoisonError::into_inner)
-                .0;
+            let idle = |s: &mut Slot| !(s.stop || s.dirty || s.requested);
+            let mut slot = if decoder.is_none() {
+                // Hidden layers may stay hidden for hours. Once mpv is closed
+                // only a clock change or shutdown needs to wake this thread.
+                shared
+                    .wake
+                    .wait_while(slot, idle)
+                    .unwrap_or_else(PoisonError::into_inner)
+            } else {
+                shared
+                    .wake
+                    .wait_timeout_while(slot, Duration::from_millis(100), idle)
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .0
+            };
             if slot.stop {
                 return;
             }
@@ -701,6 +748,93 @@ mod tests {
         let playlist = b"#EXTM3U\n#EXTINF:1,\n/etc/hostname\n";
         for bytes in [&[0u8; 4][..], &[7u8; 4096][..], &playlist[..]] {
             assert!(VideoTexturePlayer::from_mp4_bytes(&gpu, bytes, 0, "bad", None).is_err());
+        }
+    }
+
+    #[test]
+    fn sampled_packed_masks_preserve_all_four_channels() {
+        let Some(gpu) = headless() else { return };
+        for channels in [
+            [0, 0, 0, 255],
+            [255, 0, 0, 0],
+            [255, 0, 1, 0],
+            [0, 1, 0, 255],
+        ] {
+            let mut rgba = Vec::new();
+            for i in 0..128 * 128 {
+                let value = (i % 256) as u8;
+                rgba.extend(channels.map(|channel| match channel {
+                    0 => value,
+                    1 => 255 - value,
+                    _ => 255,
+                }));
+            }
+            let bytes =
+                frame_pkg::build_synthetic_tex_v3(0, 0, 128, 128, 128, 128, -1, false, &rgba);
+            let file = frame_pkg::TexFile::from_bytes(&bytes).unwrap();
+            let tex = GpuTexture::from_tex_file(&gpu, &file, "test-mask").unwrap();
+            assert!(read_back(&gpu, &tex) == rgba);
+        }
+    }
+
+    /// Poll faster than the source clock so that the test measures the three
+    /// decoders, not how often an independently paced renderer misses a frame.
+    #[test]
+    #[ignore = "real-time test: needs loop-360p.mp4, libmpv and an idle GPU (docs/BENCHMARKS.md)"]
+    fn three_small_decoders_advance_independently() {
+        let mp4 = std::fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/linux/media/loop-360p.mp4"
+        ))
+        .unwrap();
+        let gpu = headless().unwrap();
+        for hint in [None, Some((640, 360))] {
+            let streams = [(); 3].map(|()| {
+                let (player, texture) =
+                    VideoTexturePlayer::open(&gpu, &mp4, 0, "small", None, hint).unwrap();
+                assert_eq!(texture.texture_size, (640, 360));
+                (player, texture)
+            });
+            let mut changes = [0; 3];
+            let mut samples = [const { Vec::new() }; 3];
+            let start = Instant::now();
+            for tick in 1..=240 {
+                let deadline = start + Duration::from_secs_f64(f64::from(tick) / 60.0);
+                thread::sleep(deadline.saturating_duration_since(Instant::now()));
+                for (i, (player, texture)) in streams.iter().enumerate() {
+                    player.request_time(start.elapsed().as_secs_f32());
+                    let ready = player.shared.lock().latest_frame.take();
+                    if let Some(frame) = ready {
+                        // Sample RGB only. The X padding byte is unspecified.
+                        let rgb: Vec<_> = frame
+                            .pixels()
+                            .as_chunks::<4>()
+                            .0
+                            .iter()
+                            .step_by(127)
+                            .map(|p| [p[0], p[1], p[2]])
+                            .collect();
+                        if samples[i] != rgb {
+                            changes[i] += 1;
+                            samples[i] = rgb;
+                        }
+                        player.upload_frame(&gpu, texture, frame);
+                    }
+                }
+                gpu.queue().submit([]);
+            }
+            eprintln!("source hint {hint:?}: distinct updates in 4 s {changes:?}");
+            // Allow scheduling jitter. A stalled or badly starved stream must fail on its own.
+            assert!(changes.iter().all(|&updates| updates >= 100));
+            for (_, texture) in &streams {
+                assert!(
+                    read_back(&gpu, texture)
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .all(|p| p[3] == 255)
+                );
+            }
         }
     }
 

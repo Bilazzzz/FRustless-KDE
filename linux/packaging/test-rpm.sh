@@ -12,6 +12,7 @@ installed=$(rpm -ql frustless-kde)
 frustless-kde-tools --help >/dev/null
 frustless-kde --help >/dev/null
 bash "$(dirname "$0")/check-plasma.sh"
+bash "$(dirname "$0")/check-workers.sh"
 cache=$(ldconfig -p)
 for lib in libmpv.so.2 libvulkan.so.1 libEGL.so.1 libwayland-client.so.0 libwayland-egl.so.1; do
     grep -qF "$lib " <<<"$cache" || { echo "missing $lib" >&2; exit 1; }

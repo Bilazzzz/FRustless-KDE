@@ -14,7 +14,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock, PoisonError, Weak};
 
 use fontdue::layout::{
-    CoordinateSystem, HorizontalAlign, Layout, LayoutSettings, TextStyle, VerticalAlign, WrapStyle,
+    CoordinateSystem, GlyphPosition, GlyphRasterConfig, HorizontalAlign, Layout, LayoutSettings,
+    TextStyle, VerticalAlign, WrapStyle,
 };
 use fontdue::{Font, FontSettings};
 use frame_scene::{DynamicValue, SceneObject, parse_vec2_str};
@@ -198,6 +199,7 @@ pub struct TextQuadRenderer {
     initial_extent: (u32, u32),
     gpu_res: RefCell<Option<TextGpuResources>>,
     last_text: RefCell<Option<String>>,
+    last_glyphs: Cell<Option<Box<[GlyphStamp]>>>,
     uploaded: Cell<bool>,
     last_tint: RefCell<Option<[u8; 3]>>,
     text_size: Cell<[f32; 2]>,
@@ -574,6 +576,7 @@ impl<'a> SceneText<'a> {
             initial_extent: (tex_width, tex_height),
             gpu_res: RefCell::new(None),
             last_text: RefCell::new(None),
+            last_glyphs: Cell::new(None),
             uploaded: Cell::new(false),
             last_tint: RefCell::new(None),
             text_size: Cell::new(box_size),
@@ -772,45 +775,58 @@ impl TextQuadRenderer {
                 )
             });
 
-            // Allocate transiently only when the string changes (zero permanent RAM when idle).
-            let stride = res.tex_width * if self.pipeline.mask { 1 } else { 4 };
-            let mut buf = vec![0u8; (stride * res.tex_height) as usize];
-            let rasterize = if self.pipeline.mask {
-                rasterize_text::<true>
-            } else {
-                rasterize_text::<false>
+            let font = self.font.for_text(text);
+            let run = GlyphRun::new(&font, &self.config, text, width, height);
+            // Newly allocated textures and changes to the RGB of transparent
+            // padding require a full upload. Never retain a full CPU bitmap.
+            let previous = self.last_glyphs.take().filter(|_| {
+                old_extent == (width, height) && *self.last_tint.borrow() == Some(q_tint)
+            });
+            let stamps = self
+                .last_text
+                .borrow()
+                .is_some()
+                .then(|| run.stamps())
+                .flatten();
+            let rect = match (previous, &stamps) {
+                (Some(old), Some(new)) => changed_area(&old, new, width, height),
+                _ => Some(TextRect::full(width, height)),
             };
-            rasterize(
-                &self.font.for_text(text),
-                &self.config,
-                text,
-                res.tex_width,
-                res.tex_height,
-                q_tint,
-                &mut buf,
-            );
-
-            gpu.queue().write_texture(
-                wgpu::TexelCopyTextureInfo {
-                    texture: &res.gpu_texture.texture,
-                    mip_level: 0,
-                    origin: wgpu::Origin3d::ZERO,
-                    aspect: wgpu::TextureAspect::All,
-                },
-                &buf,
-                wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(stride),
-                    rows_per_image: Some(res.tex_height),
-                },
-                wgpu::Extent3d {
-                    width: res.tex_width,
-                    height: res.tex_height,
-                    depth_or_array_layers: 1,
-                },
-            );
+            self.last_glyphs.set(stamps);
+            if let Some(rect) = rect {
+                let stride = rect.width * if self.pipeline.mask { 1 } else { 4 };
+                let mut buf = vec![0; (stride * rect.height) as usize];
+                if self.pipeline.mask {
+                    run.paint::<true>(&self.config, rect, q_tint, &mut buf);
+                } else {
+                    run.paint::<false>(&self.config, rect, q_tint, &mut buf);
+                }
+                gpu.queue().write_texture(
+                    wgpu::TexelCopyTextureInfo {
+                        texture: &res.gpu_texture.texture,
+                        mip_level: 0,
+                        origin: wgpu::Origin3d {
+                            x: rect.x,
+                            y: rect.y,
+                            z: 0,
+                        },
+                        aspect: wgpu::TextureAspect::All,
+                    },
+                    &buf,
+                    wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(stride),
+                        rows_per_image: Some(rect.height),
+                    },
+                    wgpu::Extent3d {
+                        width: rect.width,
+                        height: rect.height,
+                        depth_or_array_layers: 1,
+                    },
+                );
+                self.uploaded.set(true);
+            }
         }
-        self.uploaded.set(true);
         *self.last_text.borrow_mut() = Some(text.to_string());
         *self.last_tint.borrow_mut() = Some(q_tint);
         !is_empty
@@ -1200,151 +1216,276 @@ fn rasterize_text<const MASK: bool>(
     glyph_rgb: [u8; 3],
     out_rgba: &mut [u8],
 ) {
-    let w = width as usize;
-    let h = height as usize;
-    debug_assert_eq!(out_rgba.len(), w * h * if MASK { 1 } else { 4 });
+    GlyphRun::new(font, cfg, text, width, height).paint::<MASK>(
+        cfg,
+        TextRect::full(width, height),
+        glyph_rgb,
+        out_rgba,
+    );
+}
 
-    if MASK {
-        debug_assert!(!cfg.opaque_background);
-        debug_assert_eq!(glyph_rgb, [255; 3]);
-        out_rgba.fill(0);
-    } else if cfg.opaque_background {
-        let r = (cfg.bg_color[0] * 255.0).round().clamp(0.0, 255.0) as u8;
-        let g = (cfg.bg_color[1] * 255.0).round().clamp(0.0, 255.0) as u8;
-        let b = (cfg.bg_color[2] * 255.0).round().clamp(0.0, 255.0) as u8;
-        for px in out_rgba.as_chunks_mut::<4>().0 {
-            px[0] = r;
-            px[1] = g;
-            px[2] = b;
-            px[3] = 255;
-        }
-    } else {
-        // Clear, but already in the colour of the glyphs: an effect that blurs the text mixes
-        // neighbouring pixels, and black ones would give the letters a dark edge.
-        for px in out_rgba.as_chunks_mut::<4>().0 {
-            *px = [glyph_rgb[0], glyph_rgb[1], glyph_rgb[2], 0];
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct TextRect {
+    x: u32,
+    y: u32,
+    width: u32,
+    height: u32,
+}
+
+impl TextRect {
+    fn full(width: u32, height: u32) -> Self {
+        Self {
+            x: 0,
+            y: 0,
+            width,
+            height,
         }
     }
+}
 
-    if text.is_empty() {
-        return;
-    }
+/// Compare what was actually laid out, not the byte range edited in the
+/// string. Even a single digit can move the whole line or change wrapping.
+#[derive(PartialEq, Eq)]
+struct GlyphStamp {
+    key: GlyphRasterConfig,
+    bounds: [i32; 4],
+}
 
-    // Wallpaper Engine rasterizes `pointsize` at 300 DPI (`pt * 300/72`).
-    let px_size = (cfg.point_size * WE_TEXT_PX_PER_PT).clamp(6.0, 1024.0);
-    let layout_w = cfg.max_width.unwrap_or(width as f32).min(width as f32);
-    let layout_x = match cfg.align_h {
-        TextAlignH::Left => 0.0,
-        TextAlignH::Right => (width as f32 - layout_w).max(0.0),
-        TextAlignH::Center => ((width as f32 - layout_w) * 0.5).max(0.0),
-    };
-
-    let horizontal_align = match cfg.align_h {
-        TextAlignH::Left => HorizontalAlign::Left,
-        TextAlignH::Center => HorizontalAlign::Center,
-        TextAlignH::Right => HorizontalAlign::Right,
-    };
-    let vertical_align = match cfg.align_v {
-        TextAlignV::Top => VerticalAlign::Top,
-        TextAlignV::Center => VerticalAlign::Middle,
-        TextAlignV::Bottom => VerticalAlign::Bottom,
-    };
-
-    let settings = LayoutSettings {
-        x: layout_x,
-        y: 0.0,
-        max_width: Some(layout_w.max(8.0)),
-        max_height: Some(height as f32),
-        horizontal_align,
-        vertical_align,
-        line_height: 1.0,
-        wrap_style: WrapStyle::Word,
-        wrap_hard_breaks: true,
-    };
-
-    let text = &*drawable(text);
-    let fallbacks = fallbacks_for(font, text);
-    let fonts: Vec<&Font> = std::iter::once(font)
-        .chain(fallbacks.iter().map(|fallback| &**fallback))
-        .collect();
-    let mut layout = Layout::new(CoordinateSystem::PositiveYDown);
-    layout.reset(&settings);
-    append_text_with_fallback(&mut layout, &fonts, text, px_size);
-
-    // Enforce `limitrows` / `maxrows` (and optional `"..."` ellipsis) on wrapped visual lines.
-    if let Some(max_r) = cfg.max_rows
-        && let Some(lines) = layout.lines()
-        && lines.len() > max_r
-    {
-        let end_glyph = lines[max_r - 1].glyph_end;
-        let glyphs = layout.glyphs();
-        let mut kept = String::new();
-        for g in glyphs.iter().take(end_glyph) {
-            kept.push(g.parent);
+impl From<&GlyphPosition> for GlyphStamp {
+    fn from(glyph: &GlyphPosition) -> Self {
+        let x = glyph.x.round() as i32;
+        let y = glyph.y.round() as i32;
+        Self {
+            key: glyph.key,
+            bounds: [
+                x,
+                y,
+                x.saturating_add(glyph.width as i32),
+                y.saturating_add(glyph.height as i32),
+            ],
         }
-        let mut trimmed = kept.trim_end().to_string();
-        if cfg.use_ellipsis {
-            if trimmed.chars().count() > 3 {
-                let target_chars = trimmed.chars().count() - 3;
-                trimmed = trimmed.chars().take(target_chars).collect();
-                trimmed = trimmed.trim_end().to_string();
-            }
-            trimmed.push_str("...");
-        }
-        layout.reset(&settings);
-        append_text_with_fallback(&mut layout, &fonts, &trimmed, px_size);
     }
+}
 
-    let coverage_gamma = &*COVERAGE_GAMMA;
-    for glyph in layout.glyphs() {
-        if glyph.width == 0 || glyph.height == 0 {
+fn changed_area(
+    old: &[GlyphStamp],
+    new: &[GlyphStamp],
+    width: u32,
+    height: u32,
+) -> Option<TextRect> {
+    let (mut left, mut top, mut right, mut bottom) = (width as i32, height as i32, 0, 0);
+    for i in 0..old.len().max(new.len()) {
+        if old.get(i) == new.get(i) {
             continue;
         }
-        let raster_font = fonts.get(glyph.font_index).copied().unwrap_or(font);
-        let (metrics, bitmap) = raster_font.rasterize_indexed(glyph.key.glyph_index, glyph.key.px);
-        let gx = glyph.x.round() as i32;
-        let gy = glyph.y.round() as i32;
+        for glyph in old.get(i).into_iter().chain(new.get(i)) {
+            let [x, y, r, b] = glyph.bounds;
+            left = left.min(x.max(0));
+            top = top.min(y.max(0));
+            right = right.max(r.min(width as i32));
+            bottom = bottom.max(b.min(height as i32));
+        }
+    }
+    (left < right && top < bottom).then(|| TextRect {
+        x: left as u32,
+        y: top as u32,
+        width: (right - left) as u32,
+        height: (bottom - top) as u32,
+    })
+}
 
-        for row in 0..metrics.height {
-            let py = gy + row as i32;
-            if py < 0 || py >= h as i32 {
+struct GlyphRun<'a> {
+    primary: &'a Font,
+    fallbacks: Vec<Arc<Font>>,
+    layout: Layout,
+}
+
+impl<'a> GlyphRun<'a> {
+    fn new(font: &'a Font, cfg: &TextLayerConfig, text: &str, width: u32, height: u32) -> Self {
+        // Wallpaper Engine rasterizes `pointsize` at 300 DPI (`pt * 300/72`).
+        let px_size = (cfg.point_size * WE_TEXT_PX_PER_PT).clamp(6.0, 1024.0);
+        let layout_w = cfg.max_width.unwrap_or(width as f32).min(width as f32);
+        let layout_x = match cfg.align_h {
+            TextAlignH::Left => 0.0,
+            TextAlignH::Right => (width as f32 - layout_w).max(0.0),
+            TextAlignH::Center => ((width as f32 - layout_w) * 0.5).max(0.0),
+        };
+
+        let horizontal_align = match cfg.align_h {
+            TextAlignH::Left => HorizontalAlign::Left,
+            TextAlignH::Center => HorizontalAlign::Center,
+            TextAlignH::Right => HorizontalAlign::Right,
+        };
+        let vertical_align = match cfg.align_v {
+            TextAlignV::Top => VerticalAlign::Top,
+            TextAlignV::Center => VerticalAlign::Middle,
+            TextAlignV::Bottom => VerticalAlign::Bottom,
+        };
+
+        let settings = LayoutSettings {
+            x: layout_x,
+            y: 0.0,
+            max_width: Some(layout_w.max(8.0)),
+            max_height: Some(height as f32),
+            horizontal_align,
+            vertical_align,
+            line_height: 1.0,
+            wrap_style: WrapStyle::Word,
+            wrap_hard_breaks: true,
+        };
+
+        let text = &*drawable(text);
+        let fallbacks = fallbacks_for(font, text);
+        let fonts: Vec<&Font> = std::iter::once(font)
+            .chain(fallbacks.iter().map(|fallback| &**fallback))
+            .collect();
+        let mut layout = Layout::new(CoordinateSystem::PositiveYDown);
+        layout.reset(&settings);
+        append_text_with_fallback(&mut layout, &fonts, text, px_size);
+
+        // Enforce `limitrows` / `maxrows` (and optional `"..."` ellipsis) on wrapped visual lines.
+        if let Some(max_r) = cfg.max_rows
+            && let Some(lines) = layout.lines()
+            && lines.len() > max_r
+        {
+            let end_glyph = lines[max_r - 1].glyph_end;
+            let glyphs = layout.glyphs();
+            let mut kept = String::new();
+            for g in glyphs.iter().take(end_glyph) {
+                kept.push(g.parent);
+            }
+            let mut trimmed = kept.trim_end().to_string();
+            if cfg.use_ellipsis {
+                if trimmed.chars().count() > 3 {
+                    let target_chars = trimmed.chars().count() - 3;
+                    trimmed = trimmed.chars().take(target_chars).collect();
+                    trimmed = trimmed.trim_end().to_string();
+                }
+                trimmed.push_str("...");
+            }
+            layout.reset(&settings);
+            append_text_with_fallback(&mut layout, &fonts, &trimmed, px_size);
+        }
+
+        Self {
+            primary: font,
+            fallbacks,
+            layout,
+        }
+    }
+
+    fn stamps(&self) -> Option<Box<[GlyphStamp]>> {
+        // Only short, changing labels. Don't keep arbitrarily large script output.
+        let glyphs = self.layout.glyphs();
+        (glyphs.len() <= 256).then(|| {
+            glyphs
+                .iter()
+                .filter(|g| g.width > 0 && g.height > 0)
+                .map(GlyphStamp::from)
+                .collect()
+        })
+    }
+
+    fn paint<const MASK: bool>(
+        &self,
+        cfg: &TextLayerConfig,
+        rect: TextRect,
+        glyph_rgb: [u8; 3],
+        out_rgba: &mut [u8],
+    ) {
+        let TextRect { width, height, .. } = rect;
+        let w = width as usize;
+        let h = height as usize;
+        debug_assert_eq!(out_rgba.len(), w * h * if MASK { 1 } else { 4 });
+
+        if MASK {
+            debug_assert!(!cfg.opaque_background);
+            debug_assert_eq!(glyph_rgb, [255; 3]);
+            out_rgba.fill(0);
+        } else if cfg.opaque_background {
+            let r = (cfg.bg_color[0] * 255.0).round().clamp(0.0, 255.0) as u8;
+            let g = (cfg.bg_color[1] * 255.0).round().clamp(0.0, 255.0) as u8;
+            let b = (cfg.bg_color[2] * 255.0).round().clamp(0.0, 255.0) as u8;
+            for px in out_rgba.as_chunks_mut::<4>().0 {
+                px[0] = r;
+                px[1] = g;
+                px[2] = b;
+                px[3] = 255;
+            }
+        } else {
+            // Clear, but already in the colour of the glyphs: an effect that blurs the text mixes
+            // neighbouring pixels, and black ones would give the letters a dark edge.
+            for px in out_rgba.as_chunks_mut::<4>().0 {
+                *px = [glyph_rgb[0], glyph_rgb[1], glyph_rgb[2], 0];
+            }
+        }
+
+        let coverage_gamma = &*COVERAGE_GAMMA;
+        for glyph in self.layout.glyphs() {
+            if glyph.width == 0 || glyph.height == 0 {
                 continue;
             }
-            for col in 0..metrics.width {
-                let px = gx + col as i32;
-                if px < 0 || px >= w as i32 {
+            // Redraw all intersecting glyphs, including unchanged ones which
+            // overlap a changed glyph (kerning, combining marks, italic text).
+            let gx = (glyph.x.round() as i32).saturating_sub(rect.x as i32);
+            let gy = (glyph.y.round() as i32).saturating_sub(rect.y as i32);
+            if gx >= w as i32
+                || gy >= h as i32
+                || gx <= -(glyph.width as i32)
+                || gy <= -(glyph.height as i32)
+            {
+                continue;
+            }
+            let raster_font = if glyph.font_index == 0 {
+                self.primary
+            } else {
+                &self.fallbacks[glyph.font_index - 1]
+            };
+            let (metrics, bitmap) =
+                raster_font.rasterize_indexed(glyph.key.glyph_index, glyph.key.px);
+
+            for row in 0..metrics.height {
+                let py = gy + row as i32;
+                if py < 0 || py >= h as i32 {
                     continue;
                 }
-                let cov = bitmap[row * metrics.width + col];
-                if cov == 0 {
-                    continue;
-                }
-                // Apply DirectWrite-style gamma boost so thin light-on-dark glyphs (`RobotoMono`)
-                // retain full stroke weight through post-processing / ACES tonemapping.
-                let cov_gamma = coverage_gamma[usize::from(cov)];
-                let pixel = py as usize * w + px as usize;
-                if MASK {
-                    out_rgba[pixel] = out_rgba[pixel].max(cov_gamma);
-                    continue;
-                }
-                let dst_idx = pixel * 4;
-                if cfg.opaque_background {
-                    let a = f32::from(cov_gamma) / 255.0;
-                    let inv = 1.0 - a;
-                    out_rgba[dst_idx] =
-                        (f32::from(glyph_rgb[0]) * a + f32::from(out_rgba[dst_idx]) * inv) as u8;
-                    out_rgba[dst_idx + 1] = (f32::from(glyph_rgb[1]) * a
-                        + f32::from(out_rgba[dst_idx + 1]) * inv)
-                        as u8;
-                    out_rgba[dst_idx + 2] = (f32::from(glyph_rgb[2]) * a
-                        + f32::from(out_rgba[dst_idx + 2]) * inv)
-                        as u8;
-                    out_rgba[dst_idx + 3] = 255;
-                } else {
-                    out_rgba[dst_idx] = glyph_rgb[0];
-                    out_rgba[dst_idx + 1] = glyph_rgb[1];
-                    out_rgba[dst_idx + 2] = glyph_rgb[2];
-                    out_rgba[dst_idx + 3] = out_rgba[dst_idx + 3].max(cov_gamma);
+                for col in 0..metrics.width {
+                    let px = gx + col as i32;
+                    if px < 0 || px >= w as i32 {
+                        continue;
+                    }
+                    let cov = bitmap[row * metrics.width + col];
+                    if cov == 0 {
+                        continue;
+                    }
+                    // Apply DirectWrite-style gamma boost so thin light-on-dark glyphs (`RobotoMono`)
+                    // retain full stroke weight through post-processing / ACES tonemapping.
+                    let cov_gamma = coverage_gamma[usize::from(cov)];
+                    let pixel = py as usize * w + px as usize;
+                    if MASK {
+                        out_rgba[pixel] = out_rgba[pixel].max(cov_gamma);
+                        continue;
+                    }
+                    let dst_idx = pixel * 4;
+                    if cfg.opaque_background {
+                        let a = f32::from(cov_gamma) / 255.0;
+                        let inv = 1.0 - a;
+                        out_rgba[dst_idx] = (f32::from(glyph_rgb[0]) * a
+                            + f32::from(out_rgba[dst_idx]) * inv)
+                            as u8;
+                        out_rgba[dst_idx + 1] = (f32::from(glyph_rgb[1]) * a
+                            + f32::from(out_rgba[dst_idx + 1]) * inv)
+                            as u8;
+                        out_rgba[dst_idx + 2] = (f32::from(glyph_rgb[2]) * a
+                            + f32::from(out_rgba[dst_idx + 2]) * inv)
+                            as u8;
+                        out_rgba[dst_idx + 3] = 255;
+                    } else {
+                        out_rgba[dst_idx] = glyph_rgb[0];
+                        out_rgba[dst_idx + 1] = glyph_rgb[1];
+                        out_rgba[dst_idx + 2] = glyph_rgb[2];
+                        out_rgba[dst_idx + 3] = out_rgba[dst_idx + 3].max(cov_gamma);
+                    }
                 }
             }
         }
@@ -1533,6 +1674,85 @@ fn a_moon_sign_with_a_variation_selector_draws_one_glyph() {
             .iter()
             .any(|f| f.lookup_glyph_index('\u{263E}') != 0)
     );
+}
+
+#[cfg(all(test, any(windows, target_os = "linux")))]
+#[test]
+fn partial_label_uploads_match_full_rasterization() {
+    let Some(bytes) =
+        load_system_font_candidates(&[r"C:\Windows\Fonts\arial.ttf", "DejaVuSans.ttf"])
+    else {
+        return;
+    };
+    let font = Font::from_bytes(bytes, FontSettings::default()).expect("latin font");
+    const W: u32 = 320;
+    const H: u32 = 88;
+    for (mask, opaque) in [(true, false), (false, true), (false, false)] {
+        let mut cfg = TextLayerConfig {
+            initial_text: String::new(),
+            box_size: [W as f32, H as f32],
+            padding: 0.0,
+            point_size: 8.0,
+            align_h: TextAlignH::Left,
+            align_v: TextAlignV::Top,
+            max_width: Some(255.0),
+            max_rows: Some(2),
+            use_ellipsis: true,
+            opaque_background: opaque,
+            bg_color: [0.1, 0.55, 0.2],
+        };
+        let stride = if mask { 1 } else { 4 };
+        let color = if mask { [255; 3] } else { [120, 250, 0] };
+        let mut canvas = vec![0xff; W as usize * H as usize * stride];
+        let mut reference = canvas.clone();
+        let mut previous = None;
+        for align in [TextAlignH::Left, TextAlignH::Center, TextAlignH::Right] {
+            cfg.align_h = align;
+            for text in [
+                "12:34:51",
+                "12:34:52",
+                "12:34:52",
+                "12:34",
+                "12:34\n00:03",
+                "fif\u{301}",
+                "fil\u{301}",
+                "a long caption with words that wrap onto the next line",
+                "",
+                "  ",
+                "A",
+            ] {
+                let run = GlyphRun::new(&font, &cfg, text, W, H);
+                let next = run.stamps().unwrap();
+                let rect = match previous.replace(next) {
+                    Some(old) => changed_area(&old, previous.as_ref().unwrap(), W, H),
+                    None => Some(TextRect::full(W, H)),
+                };
+                if text == "12:34:52" {
+                    assert!(rect.is_none_or(|r| r.width * r.height < W * H / 2));
+                }
+                let render = if mask {
+                    GlyphRun::paint::<true>
+                } else {
+                    GlyphRun::paint::<false>
+                };
+                render(&run, &cfg, TextRect::full(W, H), color, &mut reference);
+                if let Some(rect) = rect {
+                    let row_len = rect.width as usize * stride;
+                    let mut buf = vec![0; row_len * rect.height as usize];
+                    render(&run, &cfg, rect, color, &mut buf);
+                    for (dy, row) in buf.chunks_exact(row_len).enumerate() {
+                        let start =
+                            ((rect.y as usize + dy) * W as usize + rect.x as usize) * stride;
+                        canvas[start..start + row_len].copy_from_slice(row);
+                    }
+                }
+                assert!(
+                    canvas == reference,
+                    "{text:?} mask={mask} opaque={opaque} {rect:?}"
+                );
+            }
+        }
+    }
 }
 
 #[cfg(all(test, any(windows, target_os = "linux")))]

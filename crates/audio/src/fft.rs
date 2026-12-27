@@ -1,4 +1,4 @@
-//! Pure-Rust, zero-allocation 1024-point radix-2 FFT and 64-band logarithmic stereo
+//! Pure-Rust, zero-allocation 2048-point radix-2 FFT and 64-band logarithmic stereo
 //! spectrum extractor matching Wallpaper Engine's 128-element audio array layout.
 
 use std::f32::consts::TAU;
@@ -254,11 +254,13 @@ impl SpectrumAnalyzer {
     fn analyze_channel(&mut self, left: bool) -> [f32; BANDS_PER_CHANNEL] {
         let ring = if left { &self.ring_l } else { &self.ring_r };
         let start = self.write_pos;
-        for i in 0..FFT_SIZE {
-            let idx = (start + i) & (FFT_SIZE - 1);
-            self.scratch_re[i] = ring[idx] * self.hann[i];
-            self.scratch_im[i] = 0.0;
+        // Fuse bit reversal with the window read. The imaginary channel starts
+        // at zero, so it never needs a separate permutation.
+        for (sample, &i) in self.scratch_re.iter_mut().zip(&FFT_ORDER) {
+            let i = usize::from(i);
+            *sample = ring[(start + i) & (FFT_SIZE - 1)] * self.hann[i];
         }
+        self.scratch_im.fill(0.0);
 
         fft_radix2_in_place(&mut self.scratch_re, &mut self.scratch_im);
 
@@ -291,58 +293,93 @@ fn smooth_band(prev: f32, target: f32) -> f32 {
     if next < 1e-4 { 0.0 } else { next }
 }
 
-/// Standard iterative Cooley-Tukey radix-2 DIT FFT (in-place, power-of-two length).
-fn fft_radix2_in_place(re: &mut [f32; FFT_SIZE], im: &mut [f32; FFT_SIZE]) {
-    // 1. Bit-reversal permutation.
-    let mut j = 0usize;
-    for i in 1..FFT_SIZE {
-        let mut bit = FFT_SIZE >> 1;
-        while (j & bit) != 0 {
-            j ^= bit;
-            bit >>= 1;
-        }
-        j ^= bit;
-        if i < j {
-            re.swap(i, j);
-            im.swap(i, j);
-        }
+static FFT_ORDER: [u16; FFT_SIZE] = {
+    let mut order = [0; FFT_SIZE];
+    let mut i = 0;
+    while i < FFT_SIZE {
+        order[i] = (i.reverse_bits() >> (usize::BITS - FFT_SIZE.ilog2())) as u16;
+        i += 1;
     }
+    order
+};
 
-    // 2. Butterfly stages.
-    let mut len = 2usize;
-    while len <= FFT_SIZE {
-        let half = len >> 1;
-        let angle = -TAU / len as f32;
-        let wlen_re = angle.cos();
-        let wlen_im = angle.sin();
-        for start in (0..FFT_SIZE).step_by(len) {
-            let mut w_re = 1.0f32;
-            let mut w_im = 0.0f32;
-            for k in 0..half {
-                let u_idx = start + k;
-                let v_idx = u_idx + half;
-                let u_re = re[u_idx];
-                let u_im = im[u_idx];
-                let v_re = re[v_idx] * w_re - im[v_idx] * w_im;
-                let v_im = re[v_idx] * w_im + im[v_idx] * w_re;
-                re[u_idx] = u_re + v_re;
-                im[u_idx] = u_im + v_im;
-                re[v_idx] = u_re - v_re;
-                im[v_idx] = u_im - v_im;
+/// Exactly the same f32 recurrence as the per-block calculation. The fixed
+/// window lets both channels and all analyzers share one set of coefficients.
+static FFT_TWIDDLES: std::sync::LazyLock<[(f32, f32); FFT_SIZE - 1]> =
+    std::sync::LazyLock::new(|| {
+        let mut factors = [(1.0, 0.0); FFT_SIZE - 1];
+        let mut half = 1;
+        while half < FFT_SIZE {
+            let angle = -TAU / (half * 2) as f32;
+            let (wlen_re, wlen_im) = (angle.cos(), angle.sin());
+            let (mut w_re, mut w_im) = (1.0, 0.0);
+            for factor in &mut factors[half - 1..half * 2 - 1] {
+                *factor = (w_re, w_im);
+                (w_re, w_im) = (
+                    w_re * wlen_re - w_im * wlen_im,
+                    w_re * wlen_im + w_im * wlen_re,
+                );
+            }
+            half *= 2;
+        }
+        factors
+    });
 
-                let next_re = w_re * wlen_re - w_im * wlen_im;
-                let next_im = w_re * wlen_im + w_im * wlen_re;
-                w_re = next_re;
-                w_im = next_im;
+/// Iterative radix-2 DIT FFT. Input is already in bit-reversed order.
+fn fft_radix2_in_place(re: &mut [f32; FFT_SIZE], im: &mut [f32; FFT_SIZE]) {
+    let factors = &*FFT_TWIDDLES;
+    // A fixed stride per stage lets the compiler vectorize independent butterflies.
+    fn stage<const N: usize>(
+        re: &mut [f32; FFT_SIZE],
+        im: &mut [f32; FFT_SIZE],
+        factors: &[(f32, f32); FFT_SIZE - 1],
+    ) {
+        let half = N / 2;
+        let stage = &factors[half - 1..N - 1];
+        for (real, imag) in re
+            .as_chunks_mut::<N>()
+            .0
+            .iter_mut()
+            .zip(im.as_chunks_mut::<N>().0)
+        {
+            let (lo_re, hi_re) = real.split_at_mut(half);
+            let (lo_im, hi_im) = imag.split_at_mut(half);
+            for (k, &(w_re, w_im)) in stage.iter().enumerate() {
+                let u_re = lo_re[k];
+                let u_im = lo_im[k];
+                let v_re = hi_re[k] * w_re - hi_im[k] * w_im;
+                let v_im = hi_re[k] * w_im + hi_im[k] * w_re;
+                lo_re[k] = u_re + v_re;
+                lo_im[k] = u_im + v_im;
+                hi_re[k] = u_re - v_re;
+                hi_im[k] = u_im - v_im;
             }
         }
-        len <<= 1;
     }
+    macro_rules! stages {
+        ($($len:literal),*) => { $(stage::<$len>(re, im, factors);)* };
+    }
+    const { assert!(FFT_SIZE == 2048) };
+    stages!(2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fft_impulse_has_the_expected_phase_in_every_bin() {
+        for delay in [0, 1, 23] {
+            let mut re = FFT_ORDER.map(|n| if n == delay { 1.0 } else { 0.0 });
+            let mut im = [0.0; FFT_SIZE];
+            fft_radix2_in_place(&mut re, &mut im);
+            for (k, (r, i)) in re.into_iter().zip(im).enumerate() {
+                let phase = -TAU * f32::from(delay) * k as f32 / FFT_SIZE as f32;
+                assert!((r - phase.cos()).abs() < 1e-4, "real bin {k}");
+                assert!((i - phase.sin()).abs() < 1e-4, "imaginary bin {k}");
+            }
+        }
+    }
 
     #[test]
     fn separates_stereo_sine_frequencies_and_decays_to_silence() {

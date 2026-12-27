@@ -112,6 +112,7 @@ plugin=/usr/share/plasma/wallpapers/io.github.Bilazzzz.frustless_kde.wallpaper/c
 fi
 
 verify_programs
+bash "$(dirname "$0")/check-workers.sh"
 verify_user_files
 verify_render
 

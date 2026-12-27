@@ -43,7 +43,7 @@ prepare() {
 build() {
     cd "$srcdir/frustless-kde"
     export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$srcdir/target}"
-    unset FRAME_UI_BIN FRAME_TOOLS_BIN
+    unset FRAME_UI_BIN FRAME_TOOLS_BIN FRAME_WEB_BIN
     source linux/packaging/common.sh
     CARGO_NET_OFFLINE=true build_binaries
 }
@@ -53,6 +53,7 @@ package() {
     export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$srcdir/target}"
     source linux/packaging/common.sh
     FRAME_UI_BIN="$TARGET_DIR/release/frame-ui" \
+        FRAME_WEB_BIN="$TARGET_DIR/release/frustless-kde-web" \
         FRAME_TOOLS_BIN="$TARGET_DIR/release/frame-tools" build_binaries
     install_tree "$pkgdir/usr"
     install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"

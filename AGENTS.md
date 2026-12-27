@@ -18,6 +18,8 @@ cargo fmt --all -- --check
 cargo test --locked --workspace -- --test-threads=1
 cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo build --release --locked -p frame-ui -p frame-tools
+# Linux: дополнительно проверить конфигурацию установщика
+cargo test --locked -p frame-tools --features split-web -- --test-threads=1
 ./linux/plasma/tests/input.sh
 git diff --check
 ```
@@ -28,4 +30,4 @@ git diff --check
 - Библиотека: `linux/scripts/test-library-grid.py` в тестовом графическом сеансе (PyGObject, Gtk 3, WebKit2 4.1, Pillow). Проверить прокрутку, фильтрацию и замену списка.
 - Изменения порядка проходов: `linux/scripts/compare-scenes.py` сравнивает две сборки, используя локальные сцены (Python + Pillow). `--warm-pointer` рисует ещё 18 кадров с мышью и нажатием перед сравнением итогового кадра. Для изменений кэша проверять оба варианта, смену текста, цвета, времени, перемотку и запрет повторного использования общих целей. Не считать различия случайными без повторов на той же сборке; отдельно проверять движение и реакцию. Для теста видео нужны libmpv и сгенерированные локально MP4, см. [методику](docs/BENCHMARKS.md).
 - Производительность: [методика](docs/BENCHMARKS.md), одинаковые release-бинарники, параметры и входные файлы, прогрев, проверьте число кадров, PSS и DRM-клиенты. Отдельно отмечайте скрытые/приостановленные обои и вклад менеджера.
-- Проверьте метаданные и локальную установку в тестовой папке (`PREFIX`), если меняли имена. Обновите документацию, список проверок и HANDOFF в том же изменении. Не коммитьте `target/` и `dist/`.
+- Проверьте метаданные и локальную установку в тестовой папке (`PREFIX`), если меняли имена. Для Linux-пакетов и локального установщика проверяйте `linux/packaging/check-workers.sh "$PREFIX"` и `WORKER="$PREFIX/lib/frustless-kde/frustless-kde-tools" ./linux/plasma/tests/input.sh`: у обычной Cargo-сборки без `split-web` другое связывание. Обновите документацию, список проверок и HANDOFF в том же изменении. Не коммитьте `target/` и `dist/`.

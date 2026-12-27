@@ -34,8 +34,18 @@ unsafe extern "C" {
     fn memfd_create(name: *const c_char, flags: c_uint) -> c_int;
 }
 
+/// Frame threading keeps additional decoded references for *each* mpv instance.
+/// Only use the smaller budget for a known small source, never the output cap.
+/// The hint is not used to size buffers or choose hardware acceleration.
+fn decoder_threads(source: Option<(u32, u32)>) -> &'static str {
+    match source {
+        Some((w @ 1..=1280, h @ 1..=1280)) if w * h <= 1080 * 1080 => "2",
+        _ => "4",
+    }
+}
+
 /// Options every software video is created with.
-const OPTIONS: [(&str, &str); 25] = [
+const OPTIONS: [(&str, &str); 24] = [
     ("config", "no"),
     ("load-scripts", "no"),
     ("ytdl", "no"),
@@ -44,9 +54,6 @@ const OPTIONS: [(&str, &str); 25] = [
     // Changed after loading for videos above 1080p: a hardware decoder costs far more memory
     // than it saves below that, as every frame is copied back to CPU memory anyway.
     ("hwdec", "no"),
-    // Several independent textures can play in one scene. FFmpeg auto mode can
-    // keep one decoded reference frame per logical CPU for *each* mpv instance.
-    ("vd-lavc-threads", "4"),
     ("ao", "null"),
     ("aid", "no"),
     ("sid", "no"),
@@ -225,7 +232,7 @@ impl SoftwareFrame {
         &mut self.bytes[self.offset..self.offset + len]
     }
 
-    /// Rows of RGBA including stride padding, without the alignment prefix.
+    /// Rows of RGBA (RGBX for `render_rgbx_owned`) including stride padding.
     #[must_use]
     pub fn pixels(&self) -> &[u8] {
         &self.bytes[self.offset..self.offset + self.len]
@@ -269,11 +276,32 @@ impl SoftwareVideo {
         render_vendor: Option<u32>,
         wake: impl Fn() + Send + Sync + 'static,
     ) -> Result<Self> {
+        Self::open_texture(lib, file, render_vendor, None, wake)
+    }
+
+    /// As [`Self::open_source`], with optional source dimensions from the TEX header.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::open`].
+    pub fn open_texture(
+        lib: &Arc<MpvLibrary>,
+        file: Arc<File>,
+        render_vendor: Option<u32>,
+        source_size: Option<(u32, u32)>,
+        wake: impl Fn() + Send + Sync + 'static,
+    ) -> Result<Self> {
         let api = *lib
             .render_api()
             .ok_or(VideoError::Unsupported("libmpv render API"))?;
         let handle = lib.create_handle()?;
-        for (name, value) in OPTIONS {
+        // `load-scripts=no` alone still starts the interactive built-in Lua scripts
+        // in every video texture, even though none has a window or input.
+        for (name, value) in OPTIONS
+            .into_iter()
+            .chain(super::BUILTIN_SCRIPT_OPTIONS)
+            .chain([("vd-lavc-threads", decoder_threads(source_size))])
+        {
             if let Err(error) = handle.set_option_string(name, value) {
                 if matches!(name, "vo" | "demuxer" | "demuxer-lavf-format" | "pause") {
                     return Err(error);
@@ -448,6 +476,18 @@ impl SoftwareVideo {
     /// Renders the current frame and returns it: `height` rows of [`Self::stride`] bytes, each
     /// starting with `width` RGBA pixels with opaque alpha. `None` if mpv fails to render.
     pub fn render(&mut self) -> Option<&[u8]> {
+        let stride = self.stride;
+        let target = self.render_rgbx()?;
+        // The fourth byte of `rgb0` is undefined; make it opaque.
+        for row in target.chunks_exact_mut(stride) {
+            for pixel in row.as_chunks_mut::<4>().0 {
+                pixel[3] = 255;
+            }
+        }
+        Some(target)
+    }
+
+    fn render_rgbx(&mut self) -> Option<&mut [u8]> {
         let target = self.buffer.prepare(self.stride * self.height as usize);
         let code = self.context.render(
             (self.width, self.height),
@@ -459,13 +499,17 @@ impl SoftwareVideo {
             tracing::debug!(code, "mpv software render failed");
             return None;
         }
-        // The fourth byte of `rgb0` is undefined; make it opaque.
-        for row in target.chunks_exact_mut(self.stride) {
-            for pixel in row.as_chunks_mut::<4>().0 {
-                pixel[3] = 255;
-            }
-        }
         Some(target)
+    }
+
+    /// Like `render_owned`, but the caller must ignore the fourth byte of each pixel.
+    /// A GPU texture view can supply constant alpha without a CPU pass over the frame.
+    pub fn render_rgbx_owned(&mut self, recycled: Option<SoftwareFrame>) -> Option<SoftwareFrame> {
+        if let Some(frame) = recycled {
+            self.buffer = frame;
+        }
+        self.render_rgbx()?;
+        Some(std::mem::take(&mut self.buffer))
     }
 
     /// Render directly into recycled storage, returning ownership for asynchronous upload.
@@ -513,6 +557,24 @@ mod tests {
             assert_eq!(moved.pixels(), vec![0x81; len]);
             frame = moved;
             assert_eq!(frame.prepare(len).as_ptr(), ptr);
+        }
+    }
+
+    #[test]
+    fn small_texture_budget_does_not_apply_to_large_or_unknown_videos() {
+        for size in [(1280, 720), (1080, 1080), (638, 746), (336, 336)] {
+            assert_eq!(decoder_threads(Some(size)), "2");
+        }
+        assert_eq!(decoder_threads(None), "4");
+        for size in [
+            (0, 0),
+            (0, 32),
+            (1080, 1920),
+            (1920, 1080),
+            (3840, 2160),
+            (u32::MAX, u32::MAX),
+        ] {
+            assert_eq!(decoder_threads(Some(size)), "4");
         }
     }
 
