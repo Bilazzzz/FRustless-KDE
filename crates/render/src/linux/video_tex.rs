@@ -17,7 +17,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use frame_video::{MpvLibrary, SoftwareVideo};
+use frame_video::{MpvLibrary, SoftwareFrame, SoftwareVideo};
 
 use crate::texture::reduced_size;
 use crate::{GpuContext, GpuTexture};
@@ -50,8 +50,8 @@ struct Slot {
     advanced_at: Option<Instant>,
     sync_request_seq: u64,
     completed_sync_seq: u64,
-    latest_frame: Option<Vec<u8>>,
-    recycle_frame: Option<Vec<u8>>,
+    latest_frame: Option<SoftwareFrame>,
+    recycle_frame: Option<SoftwareFrame>,
     /// mpv signalled a render update.
     dirty: bool,
     /// The renderer sent a new time.
@@ -245,13 +245,13 @@ impl VideoTexturePlayer {
         }
     }
 
-    fn upload_frame(&self, gpu: &GpuContext, target: &GpuTexture, frame: Vec<u8>) {
+    fn upload_frame(&self, gpu: &GpuContext, target: &GpuTexture, frame: SoftwareFrame) {
         let Geometry {
             output: (width, height),
             stride,
             ..
         } = self.geometry;
-        if frame.len() >= stride as usize * height as usize {
+        if frame.pixels().len() >= stride as usize * height as usize {
             gpu.queue().write_texture(
                 wgpu::TexelCopyTextureInfo {
                     texture: &target.texture,
@@ -259,7 +259,7 @@ impl VideoTexturePlayer {
                     origin: wgpu::Origin3d::ZERO,
                     aspect: wgpu::TextureAspect::All,
                 },
-                &frame,
+                frame.pixels(),
                 wgpu::TexelCopyBufferLayout {
                     offset: 0,
                     bytes_per_row: Some(stride),
@@ -276,14 +276,12 @@ impl VideoTexturePlayer {
     }
 }
 
-type InitResult = Result<(Geometry, Vec<u8>), String>;
+type InitResult = Result<(Geometry, SoftwareFrame), String>;
 
 /// Renders the current frame into a recycled buffer.
-fn grab(video: &mut SoftwareVideo, shared: &Shared) -> Option<Vec<u8>> {
-    let mut buffer = shared.lock().recycle_frame.take().unwrap_or_default();
-    buffer.clear();
-    buffer.extend_from_slice(video.render()?);
-    Some(buffer)
+fn grab(video: &mut SoftwareVideo, shared: &Shared) -> Option<SoftwareFrame> {
+    let buffer = shared.lock().recycle_frame.take();
+    video.render_owned(buffer)
 }
 
 /// What it takes to open, and reopen, the decoder.
@@ -378,6 +376,7 @@ fn run_worker(
             used_at = Instant::now();
         } else if used_at.elapsed() > IDLE_DECODER && decoder.is_some() {
             decoder = None;
+            shared.lock().recycle_frame = None;
             playing = false;
             // glibc keeps what mpv and its decoder freed unless asked to return it.
             // SAFETY: `malloc_trim` may be called at any time from any thread.
@@ -468,7 +467,11 @@ fn run_worker(
             && video.update()
             && let Some(frame) = grab(video, shared)
         {
-            shared.lock().latest_frame = Some(frame);
+            // If mpv runs faster than the wallpaper FPS, reuse the superseded frame too.
+            let mut slot = shared.lock();
+            if let Some(previous) = slot.latest_frame.replace(frame) {
+                slot.recycle_frame = Some(previous);
+            }
         }
     }
 }

@@ -21,7 +21,7 @@ use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, Raw
 
 pub(crate) use hwdec::set_high_performance;
 pub(crate) use render::RenderThread;
-pub use software::SoftwareVideo;
+pub use software::{SoftwareFrame, SoftwareVideo};
 pub use still::{StillPicture, render_still_picture};
 
 use crate::error::{Result, VideoError};

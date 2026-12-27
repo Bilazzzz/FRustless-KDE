@@ -1933,18 +1933,28 @@ impl CompiledPass {
         self.swap.as_deref().filter(|swap| swap.alternate.get())
     }
 
-    fn bind_groups(&self, input: PassInput, page: usize) -> [&wgpu::BindGroup; 2] {
+    fn bound_input(&self, input: PassInput) -> Option<&BoundTextures> {
         let swap = self.alternate();
         let untouched = self.untouched.as_ref().and_then(|u| u.bound.as_ref());
-        let bound = match input {
+        match input {
             PassInput::Own => None,
             PassInput::Tinted => swap
                 .and_then(|s| s.tinted.as_ref())
                 .or(self.tinted.as_ref()),
             PassInput::Untouched => swap.and_then(|s| s.untouched.as_ref()).or(untouched),
         }
-        .or_else(|| swap.and_then(|s| s.bound.as_ref()));
-        match bound {
+        .or_else(|| swap.and_then(|s| s.bound.as_ref()))
+    }
+
+    fn samples(&self, input: PassInput, texture: &GpuTexture) -> bool {
+        self.bound_input(input)
+            .map_or(&self.textures, |b| &b.textures)
+            .iter()
+            .any(|t| t.texture == texture.texture)
+    }
+
+    fn bind_groups(&self, input: PassInput, page: usize) -> [&wgpu::BindGroup; 2] {
+        match self.bound_input(input) {
             Some(bound) => [&bound.vs_bind_group, &bound.fs_bind_group],
             None => {
                 let of_page = self.page_fs_bind_groups.get(page);
@@ -8182,6 +8192,19 @@ impl SceneRenderer {
             },
         }
 
+        impl SceneOutputDraw<'_> {
+            fn may_read_target(&self, target: &GpuTexture) -> bool {
+                match self {
+                    Self::ImagePass { pass, input, .. } => pass.samples(*input, target),
+                    Self::ModelSubmesh { submesh } => submesh.pass.samples(PassInput::Own, target),
+                    // Opaque bind groups, so keep a conservative barrier.
+                    Self::DynamicImage { .. } => true,
+                    // Plain text and particles never read from the layer effect pool.
+                    Self::Particle { .. } | Self::Text { .. } => false,
+                }
+            }
+        }
+
         let mut pending_draws: Vec<SceneOutputDraw<'_>> = Vec::with_capacity(self.nodes.len());
         let mut scene_cleared = !self.clear_enabled;
         let mut depth_cleared = false;
@@ -9232,13 +9255,30 @@ impl SceneRenderer {
                             }
                         }
                         PassTarget::Offscreen(rt) => {
-                            flush_scene_draws(
-                                &mut pending_draws,
-                                &mut encoder,
-                                &mut scene_cleared,
-                                &mut depth_cleared,
-                                self.clear_color,
-                            );
+                            // An independent effect can run before the pending scene batch. Keep
+                            // painter order *within* the batch and flush for both hazards: sampling
+                            // the scene, or overwriting a pooled texture a queued draw still needs.
+                            // Pre-copies, refraction and explicit snapshots have their own barriers.
+                            // Bound the scan and be conservative for secondary puppet outputs.
+                            let uses_scene = self.scene_rt.as_ref().is_some_and(|scene| {
+                                scene.texture == rt.texture || cpass.samples(input, scene)
+                            });
+                            let needs_previous = !pending_draws.is_empty()
+                                && (!layer.secondary_puppets.is_empty()
+                                    || pending_draws.len() > 64
+                                    || pending_draws
+                                        .iter()
+                                        .rev()
+                                        .any(|draw| draw.may_read_target(rt)));
+                            if uses_scene || needs_previous {
+                                flush_scene_draws(
+                                    &mut pending_draws,
+                                    &mut encoder,
+                                    &mut scene_cleared,
+                                    &mut depth_cleared,
+                                    self.clear_color,
+                                );
+                            }
                             let offscreen_load = if matches!(
                                 cpass.geometry,
                                 PassGeometry::NdcQuad | PassGeometry::LocalComposeCapture
@@ -16889,31 +16929,43 @@ void main() {
     gl_FragColor = vec4(1.0 - c.rgb, 1.0);
 }
 "#;
-        let pkg_bytes = build_synthetic_pkg(
-            "PKGV0002",
-            &[
-                ("scene.json", scene_json),
-                ("models/bg.json", br#"{"material":"materials/bg.json"}"#),
-                (
-                    "materials/bg.json",
-                    br#"{"passes":[{"shader":"fallback_test","textures":["bg"]}]}"#,
-                ),
-                ("materials/bg.tex", &blue_tex),
-                (
-                    "effects/invert/effect.json",
-                    br#"{"passes":[{"material":"materials/inv.json"}]}"#,
-                ),
-                (
-                    "materials/inv.json",
-                    br#"{"passes":[{"shader":"effects/inv"}]}"#,
-                ),
-                ("shaders/effects/inv.vert", invert_vert),
-                ("shaders/effects/inv.frag", invert_frag),
-            ],
-        );
-        let pkg = PkgArchive::from_bytes(pkg_bytes).unwrap();
-        let assets = SceneAssetSource::from_parts(Some(pkg), None, None);
-        let renderer = SceneRenderer::load_offscreen(&gpu, &assets).expect("load compose scene");
+        let load = |scene_json: &[u8], scene_aa| {
+            let pkg_bytes = build_synthetic_pkg(
+                "PKGV0002",
+                &[
+                    ("scene.json", scene_json),
+                    ("models/bg.json", br#"{"material":"materials/bg.json"}"#),
+                    (
+                        "materials/bg.json",
+                        br#"{"passes":[{"shader":"fallback_test","textures":["bg"]}]}"#,
+                    ),
+                    ("materials/bg.tex", &blue_tex),
+                    (
+                        "effects/invert/effect.json",
+                        br#"{"passes":[{"material":"materials/inv.json"}]}"#,
+                    ),
+                    (
+                        "materials/inv.json",
+                        br#"{"passes":[{"shader":"effects/inv"}]}"#,
+                    ),
+                    ("shaders/effects/inv.vert", invert_vert),
+                    ("shaders/effects/inv.frag", invert_frag),
+                ],
+            );
+            let pkg = PkgArchive::from_bytes(pkg_bytes).unwrap();
+            let assets = SceneAssetSource::from_parts(Some(pkg), None, None);
+            SceneRenderer::load_offscreen_for_viewport_with_quality(
+                &gpu,
+                &assets,
+                None,
+                SceneQualityConfig {
+                    scene_aa,
+                    ..Default::default()
+                },
+            )
+            .expect("load compose scene")
+        };
+        let renderer = load(scene_json, SceneAa::Off);
         assert!(
             renderer.scene_rt.is_some(),
             "expected scene_rt allocated for fullscreen compose"
@@ -16929,6 +16981,19 @@ void main() {
         assert!((rgba[center] as i32 - 235).abs() <= 3);
         assert!((rgba[center + 1] as i32 - 215).abs() <= 3);
         assert!((rgba[center + 2] as i32 - 55).abs() <= 3);
+
+        // Two effects read the scene directly in their first offscreen pass. If the
+        // batch hasn't flushed and resolved the BG first, inversion twice gives black.
+        let mut double: Value = serde_json::from_slice(scene_json).unwrap();
+        let effects = double["objects"][1]["effects"].as_array_mut().unwrap();
+        effects.push(effects[0].clone());
+        let double = serde_json::to_vec(&double).unwrap();
+        for aa in [SceneAa::Off, SceneAa::Msaa4x] {
+            let renderer = load(&double, aa);
+            assert_eq!(renderer.report().effect_passes_compiled, 2);
+            let rgba = renderer.render_to_rgba(&gpu, 64, 64, 0.0, None).unwrap();
+            assert_eq!(&rgba[center..center + 3], &[20, 40, 200]);
+        }
     }
 
     #[test]
@@ -18687,6 +18752,31 @@ void main() {
         renderer.follow_cursor(None);
         assert_eq!(log(), "Back.leave");
         assert_eq!(renderer.layers_under(0.6, 0.9), ["Back"]);
+    }
+
+    #[test]
+    fn hidden_plain_text_keeps_metrics_and_allocates_on_first_visible_frame() {
+        let gpu = headless_gpu();
+        let scene = br#"{
+            "general":{"clearcolor":"0 0 0","orthogonalprojection":{"width":256,"height":128}},
+            "objects":[{"name":"Label","origin":"128 64 0","size":"240 100","pointsize":24,
+             "visible":{"value":false,"script":"export function update(){return engine.runtime > 0.5;}"},
+             "text":"Overlay", "color":"1 1 1"}]
+        }"#;
+        let renderer = load_test_scene(&gpu, &[("scene.json", scene)]);
+        let SceneNode::Text(label) = &renderer.nodes[0] else {
+            panic!("expected label")
+        };
+        let metrics = label.renderer.text_size();
+        assert!(metrics[0] > 0.0);
+        let render = |t| renderer.render_to_rgba(&gpu, 256, 128, t, None).unwrap();
+        let hidden = render(0.1);
+        assert!(!label.renderer.allocated());
+        let visible = render(1.0);
+        assert!(label.renderer.allocated());
+        assert_eq!(metrics, label.renderer.text_size());
+        assert!(hidden != visible);
+        assert!(render(1.5) == visible);
     }
 
     #[test]

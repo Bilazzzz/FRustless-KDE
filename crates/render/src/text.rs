@@ -184,7 +184,7 @@ struct TextGpuResources {
     bind_group: wgpu::BindGroup,
 }
 
-/// Pre-allocated GPU text rasterizer and quad draw pipeline for one `Text` scene object.
+/// GPU text rasterizer and quad draw pipeline for one `Text` scene object.
 pub struct TextQuadRenderer {
     font: Arc<LazyFont>,
     config: TextLayerConfig,
@@ -193,7 +193,10 @@ pub struct TextQuadRenderer {
     pipeline: Arc<TextPipeline>,
     uniform_buffer: wgpu::Buffer,
     last_uniforms: Cell<TextUniforms>,
-    gpu_res: RefCell<TextGpuResources>,
+    // Hidden scene labels only need metrics for scripts. Effects and the public
+    // constructors always materialize their texture before handing it out.
+    initial_extent: (u32, u32),
+    gpu_res: RefCell<Option<TextGpuResources>>,
     last_text: RefCell<Option<String>>,
     last_tint: RefCell<Option<[u8; 3]>>,
     text_size: Cell<[f32; 2]>,
@@ -387,7 +390,7 @@ impl<'a> SceneText<'a> {
         obj: &SceneObject,
         initial_text: String,
         fixed_size: bool,
-        allow_mask: bool,
+        plain_scene_label: bool,
     ) -> Result<TextQuadRenderer, String> {
         let gpu = self.gpu;
         let user_props = self.user_props;
@@ -554,7 +557,7 @@ impl<'a> SceneText<'a> {
 
         // Effect shaders and opaque backgrounds sample actual RGB; only plain labels
         // whose tint is supplied in uniforms can use single-channel coverage.
-        let mask = allow_mask && !config.opaque_background;
+        let mask = plain_scene_label && !config.opaque_background;
         let slot = if mask {
             &mut self.coverage
         } else {
@@ -568,16 +571,6 @@ impl<'a> SceneText<'a> {
                 mask,
             ))
         }));
-        let gpu_res = build_text_gpu_resources(
-            gpu,
-            &obj.name,
-            &config,
-            tex_width,
-            tex_height,
-            &pipeline,
-            &uniform_buffer,
-        );
-
         let renderer = TextQuadRenderer {
             font,
             config,
@@ -586,13 +579,23 @@ impl<'a> SceneText<'a> {
             uniform_buffer,
             last_uniforms: Cell::new(init_uniforms),
             pipeline,
-            gpu_res: RefCell::new(gpu_res),
+            initial_extent: (tex_width, tex_height),
+            gpu_res: RefCell::new(None),
             last_text: RefCell::new(None),
             last_tint: RefCell::new(None),
             text_size: Cell::new(box_size),
         };
 
-        // Rasterize initial text once at load time.
+        if plain_scene_label {
+            // Compute bounds even for invisible layers, including the original
+            // growth from a placeholder wider than the authored box.
+            let initial = renderer.initial_text();
+            let extent = renderer.measure_extent(initial, renderer.initial_extent);
+            return Ok(TextQuadRenderer {
+                initial_extent: extent,
+                ..renderer
+            });
+        }
         renderer.sync_text_if_changed(gpu, renderer.initial_text());
         Ok(renderer)
     }
@@ -647,14 +650,50 @@ impl TextQuadRenderer {
     /// Returns a shared handle to the backing `GpuTexture` (stable when created with `new_for_effects`).
     #[must_use]
     pub fn gpu_texture(&self) -> Arc<GpuTexture> {
-        Arc::clone(&self.gpu_res.borrow().gpu_texture)
+        Arc::clone(
+            &self
+                .gpu_res
+                .borrow()
+                .as_ref()
+                .expect("eager text texture")
+                .gpu_texture,
+        )
     }
 
     /// Returns the aligned local-space quad bounds `(x0, x1, y0, y1)` matching this layer's alignment.
     #[must_use]
     pub fn quad_bounds(&self) -> (f32, f32, f32, f32) {
-        let res = self.gpu_res.borrow();
-        self.aligned_bounds(res.tex_width as f32, res.tex_height as f32)
+        let (width, height) = self.extent();
+        self.aligned_bounds(width as f32, height as f32)
+    }
+
+    fn extent(&self) -> (u32, u32) {
+        self.gpu_res
+            .borrow()
+            .as_ref()
+            .map_or(self.initial_extent, |res| (res.tex_width, res.tex_height))
+    }
+
+    /// Unbounded labels grow to avoid wrapping wide dynamic text. Never shrink
+    /// or resize an effect input, whose texture is already bound to its passes.
+    fn measure_extent(&self, text: &str, extent: (u32, u32)) -> (u32, u32) {
+        if self.config.max_width.is_some() {
+            return extent;
+        }
+        let (w, h) = measure_unwrapped_text(&self.font.for_text(text), &self.config, text);
+        self.text_size.set([w, h]);
+        if self.fixed_size || text.is_empty() {
+            return extent;
+        }
+        (
+            extent.0.max((w.ceil() as u32 + 16).clamp(16, 4096)),
+            extent.1.max((h.ceil() as u32 + 12).clamp(16, 2048)),
+        )
+    }
+
+    #[cfg(test)]
+    pub(crate) fn allocated(&self) -> bool {
+        self.gpu_res.borrow().is_some()
     }
 
     /// Like [`Self::quad_bounds`], without the empty room around the text.
@@ -712,35 +751,28 @@ impl TextQuadRenderer {
             return !is_empty;
         }
 
-        if self.config.max_width.is_none() && self.last_text.borrow().as_deref() != Some(text) {
-            let (width, height) =
-                measure_unwrapped_text(&self.font.for_text(text), &self.config, text);
-            self.text_size.set([width, height]);
-        }
-
-        // When `limitwidth: false` (and not locked to a fixed effect texture), grow the backing
-        // texture if a dynamic script widens the text beyond the placeholder `scene.json` box so
-        // `fontdue` never wraps it onto a clipped second line.
+        let old_extent = self.extent();
+        let (width, height) = if self.last_text.borrow().as_deref() != Some(text) {
+            self.measure_extent(text, old_extent)
+        } else {
+            old_extent
+        };
         {
-            let mut res = self.gpu_res.borrow_mut();
-            if !self.fixed_size && self.config.max_width.is_none() && !text.is_empty() {
-                let [req_w, req_h] = self.text_size.get();
-                let needed_w = (req_w.ceil() as u32 + 16).clamp(16, 4096);
-                let needed_h = (req_h.ceil() as u32 + 12).clamp(16, 2048);
-                if needed_w > res.tex_width || needed_h > res.tex_height {
-                    let new_w = res.tex_width.max(needed_w);
-                    let new_h = res.tex_height.max(needed_h);
-                    *res = build_text_gpu_resources(
-                        gpu,
-                        &self.label,
-                        &self.config,
-                        new_w,
-                        new_h,
-                        &self.pipeline,
-                        &self.uniform_buffer,
-                    );
-                }
+            let mut slot = self.gpu_res.borrow_mut();
+            if old_extent != (width, height) {
+                *slot = None;
             }
+            let res = slot.get_or_insert_with(|| {
+                build_text_gpu_resources(
+                    gpu,
+                    &self.label,
+                    &self.config,
+                    width,
+                    height,
+                    &self.pipeline,
+                    &self.uniform_buffer,
+                )
+            });
 
             // Allocate transiently only when the string changes (zero permanent RAM when idle).
             let stride = res.tex_width * if self.pipeline.mask { 1 } else { 4 };
@@ -812,15 +844,11 @@ impl TextQuadRenderer {
 
     /// Records the text quad draw call into an active render pass (after [`Self::upload_uniforms`]).
     pub fn record_draw<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>) {
-        // `wgpu` stores handles internally so cloning the cheap `BindGroup`/`Buffer` handles avoids
-        // holding a `RefCell` borrow across `'a`.
-        let res = self.gpu_res.borrow();
-        let bg = res.bind_group.clone();
-        let vb = res.vertex_buffer.clone();
-        drop(res);
+        let slot = self.gpu_res.borrow();
+        let res = slot.as_ref().expect("text must be synced before drawing");
         pass.set_pipeline(&self.pipeline.pipeline);
-        pass.set_bind_group(0, &bg, &[]);
-        pass.set_vertex_buffer(0, vb.slice(..));
+        pass.set_bind_group(0, &res.bind_group, &[]);
+        pass.set_vertex_buffer(0, res.vertex_buffer.slice(..));
         pass.draw(0..6, 0..1);
     }
 

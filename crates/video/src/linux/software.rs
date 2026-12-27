@@ -35,7 +35,7 @@ unsafe extern "C" {
 }
 
 /// Options every software video is created with.
-const OPTIONS: [(&str, &str); 24] = [
+const OPTIONS: [(&str, &str); 25] = [
     ("config", "no"),
     ("load-scripts", "no"),
     ("ytdl", "no"),
@@ -44,6 +44,9 @@ const OPTIONS: [(&str, &str); 24] = [
     // Changed after loading for videos above 1080p: a hardware decoder costs far more memory
     // than it saves below that, as every frame is copied back to CPU memory anyway.
     ("hwdec", "no"),
+    // Several independent textures can play in one scene. FFmpeg auto mode can
+    // keep one decoded reference frame per logical CPU for *each* mpv instance.
+    ("vd-lavc-threads", "4"),
     ("ao", "null"),
     ("aid", "no"),
     ("sid", "no"),
@@ -202,7 +205,31 @@ pub struct SoftwareVideo {
     width: u32,
     height: u32,
     stride: usize,
-    buffer: Vec<u8>,
+    buffer: SoftwareFrame,
+}
+
+/// Reusable, aligned storage for a decoded embedded video frame. Move the allocation
+/// across threads rather than copying the full RGBA image between worker and renderer.
+#[derive(Default)]
+pub struct SoftwareFrame {
+    bytes: Vec<u8>,
+    offset: usize,
+    len: usize,
+}
+
+impl SoftwareFrame {
+    fn prepare(&mut self, len: usize) -> &mut [u8] {
+        self.bytes.resize(len + ALIGN - 1, 0);
+        self.offset = self.bytes.as_ptr().align_offset(ALIGN);
+        self.len = len;
+        &mut self.bytes[self.offset..self.offset + len]
+    }
+
+    /// Rows of RGBA including stride padding, without the alignment prefix.
+    #[must_use]
+    pub fn pixels(&self) -> &[u8] {
+        &self.bytes[self.offset..self.offset + self.len]
+    }
 }
 
 impl SoftwareVideo {
@@ -265,7 +292,7 @@ impl SoftwareVideo {
             width: 0,
             height: 0,
             stride: 0,
-            buffer: Vec::new(),
+            buffer: SoftwareFrame::default(),
         };
         let path = format!("/proc/self/fd/{}", video.file.as_raw_fd());
         video.handle.command(&["loadfile", &path])?;
@@ -276,7 +303,7 @@ impl SoftwareVideo {
         Ok(video)
     }
 
-    /// Waits for the first frame and sizes the target buffer from it.
+    /// Waits for the first frame and determines the output geometry.
     fn wait_loaded(&mut self) -> Result<()> {
         let deadline = Instant::now() + LOAD_TIMEOUT;
         let failed = || VideoError::Render("the video could not be decoded".to_string());
@@ -297,7 +324,6 @@ impl SoftwareVideo {
                 self.width = clamp(width);
                 self.height = clamp(height);
                 self.stride = (self.width as usize * 4).next_multiple_of(ALIGN);
-                self.buffer = vec![0; self.stride * self.height as usize + ALIGN];
                 return Ok(());
             }
             if Instant::now() > deadline {
@@ -352,7 +378,6 @@ impl SoftwareVideo {
             self.width = width;
             self.height = height;
             self.stride = (width as usize * 4).next_multiple_of(ALIGN);
-            self.buffer = vec![0; self.stride * height as usize + ALIGN];
         }
     }
 
@@ -423,9 +448,7 @@ impl SoftwareVideo {
     /// Renders the current frame and returns it: `height` rows of [`Self::stride`] bytes, each
     /// starting with `width` RGBA pixels with opaque alpha. `None` if mpv fails to render.
     pub fn render(&mut self) -> Option<&[u8]> {
-        let len = self.stride * self.height as usize;
-        let offset = self.buffer.as_ptr().align_offset(ALIGN);
-        let target = self.buffer.get_mut(offset..offset + len)?;
+        let target = self.buffer.prepare(self.stride * self.height as usize);
         let code = self.context.render(
             (self.width, self.height),
             c"rgb0",
@@ -443,6 +466,16 @@ impl SoftwareVideo {
             }
         }
         Some(target)
+    }
+
+    /// Render directly into recycled storage, returning ownership for asynchronous upload.
+    /// This also reuses any buffer retained by a synchronous seek.
+    pub fn render_owned(&mut self, recycled: Option<SoftwareFrame>) -> Option<SoftwareFrame> {
+        if let Some(frame) = recycled {
+            self.buffer = frame;
+        }
+        self.render()?;
+        Some(std::mem::take(&mut self.buffer))
     }
 }
 
@@ -467,6 +500,21 @@ fn memory_file(bytes: &[u8]) -> Result<File> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn owned_frame_stays_aligned_and_reuses_its_allocation() {
+        let mut frame = SoftwareFrame::default();
+        for len in [4096, 8192, 4096] {
+            let output = frame.prepare(len);
+            assert_eq!(output.as_ptr().align_offset(ALIGN), 0);
+            output.fill(0x81);
+            let moved = std::mem::take(&mut frame);
+            let ptr = moved.pixels().as_ptr();
+            assert_eq!(moved.pixels(), vec![0x81; len]);
+            frame = moved;
+            assert_eq!(frame.prepare(len).as_ptr(), ptr);
+        }
+    }
 
     #[test]
     fn hardware_is_only_used_above_1080p() {
