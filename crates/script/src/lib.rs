@@ -134,6 +134,8 @@ pub struct ScriptLayerInfo {
     pub color: [f32; 3],
     /// Optional layer text (`thisLayer.text`).
     pub text: String,
+    /// Virtual asset path of the text face.
+    pub font: Option<String>,
     /// Optional explicit spritesheet frame set via `thisLayer.getTextureAnimation().setFrame(idx)`.
     pub tex_frame: Option<usize>,
     /// Point of the layer that sits on its origin (`thisLayer.alignment`, e.g. `"bottom"`).
@@ -279,6 +281,8 @@ pub struct ScriptLayerChanges {
     pub color: Option<[f32; 3]>,
     /// New text.
     pub text: Option<String>,
+    /// New font selected by a text script.
+    pub font: Option<String>,
     /// Frame of the texture animation to show.
     pub tex_frame: Option<usize>,
     /// New alignment.
@@ -301,6 +305,7 @@ impl ScriptLayerChanges {
         self.visible = newer.visible.or(self.visible);
         self.color = newer.color.or(self.color);
         self.text = newer.text.or(self.text.take());
+        self.font = newer.font.or(self.font.take());
         self.tex_frame = newer.tex_frame.or(self.tex_frame);
         self.alignment = newer.alignment.or(self.alignment.take());
         self.solid = newer.solid.or(self.solid);
@@ -320,6 +325,7 @@ impl Default for ScriptLayerInfo {
             visible: true,
             color: [1.0; 3],
             text: String::new(),
+            font: None,
             tex_frame: None,
             alignment: None,
             solid: true,
@@ -848,6 +854,7 @@ impl SceneScriptEngine {
                     visible: item.get("visible").and_then(JsonValue::as_bool),
                     color: vec3("color"),
                     text: string("text"),
+                    font: string("font"),
                     tex_frame: number("texFrame").map(|n| n as usize),
                     alignment: string("alignment"),
                     solid: item.get("solid").and_then(JsonValue::as_bool),
@@ -1686,6 +1693,7 @@ fn layer_info_to_json(info: &ScriptLayerInfo, parent: Option<&str>) -> String {
         "visible": info.visible,
         "color": info.color,
         "text": info.text,
+        "font": info.font,
         "alignment": info.alignment,
         "solid": info.solid,
         "effects": effects,
@@ -2319,6 +2327,40 @@ export function update() {
             after_tick["vita_jump"].origin
         );
         assert!(engine.has_cursor_handlers());
+    }
+
+    #[test]
+    fn text_script_can_switch_to_a_registered_font_without_repeated_mutations() {
+        let props = BTreeMap::new();
+        let mut engine = SceneScriptEngine::new((320, 200), &props).unwrap();
+        let info = ScriptLayerInfo {
+            name: "Label".into(),
+            font: Some("fonts/editor.ttf".into()),
+            ..Default::default()
+        };
+        engine.register_layer_snapshot(&info, None);
+        let script = "export function update() {
+            const old = thisLayer.font;
+            thisLayer.font = engine.registerAsset('fonts/next.ttf');
+            return old;
+        }";
+        let (handle, _) = engine
+            .compile_property(
+                "Label.text",
+                script,
+                None,
+                &props,
+                &ScriptValue::String(String::new()),
+                &info,
+            )
+            .unwrap();
+        assert_eq!(engine.update_string(handle, ""), "fonts/editor.ttf");
+        assert_eq!(
+            engine.take_layer_mutations()["Label"].font.as_deref(),
+            Some("fonts/next.ttf")
+        );
+        assert_eq!(engine.update_string(handle, ""), "fonts/next.ttf");
+        assert!(engine.take_layer_mutations().is_empty());
     }
 
     #[test]

@@ -19,10 +19,73 @@ use crate::error::{RenderError, Result};
 /// Layered read-only virtual asset resolver for a Wallpaper Engine scene.
 pub struct SceneAssetSource {
     pkg: Option<PkgArchive>,
+    package_path: Option<PathBuf>,
     scene_dir: Option<PathBuf>,
     we_assets_dir: Option<PathBuf>,
     preset_dir: Option<PathBuf>,
     property_overrides: std::collections::BTreeMap<String, serde_json::Value>,
+}
+
+/// Retain only the locations of font files, not a whole scene.pkg or all its fonts.
+/// Scripts can register assets after startup, including dynamically built names.
+pub(crate) struct FontAssets {
+    roots: [Option<PathBuf>; 2],
+    package: Option<PathBuf>,
+    ranges: std::collections::BTreeMap<String, (usize, usize)>,
+}
+
+fn is_font(path: &str) -> bool {
+    path.rsplit_once('.')
+        .is_some_and(|(_, ext)| matches!(ext.to_ascii_lowercase().as_str(), "ttf" | "otf" | "ttc"))
+}
+
+impl SceneAssetSource {
+    pub(crate) fn font_assets(&self) -> FontAssets {
+        FontAssets {
+            roots: [self.scene_dir.clone(), self.we_assets_dir.clone()],
+            package: self.package_path.clone(),
+            ranges: self
+                .pkg
+                .iter()
+                .flat_map(|pkg| pkg.entries())
+                .filter(|e| is_font(&e.normalized_path))
+                .map(|e| {
+                    (
+                        e.normalized_path.to_ascii_lowercase(),
+                        (e.absolute_offset, e.length),
+                    )
+                })
+                .collect(),
+        }
+    }
+}
+
+impl FontAssets {
+    pub(crate) fn read(&self, path: &str) -> Option<Vec<u8>> {
+        use std::io::{Read, Seek, SeekFrom};
+        const LIMIT: u64 = 64 * 1024 * 1024;
+        let name = normalize_virtual_path(path)?;
+        if !is_font(&name) {
+            return None;
+        }
+        if let Some(&(offset, len)) = self.ranges.get(&name.to_ascii_lowercase()) {
+            let mut file = fs::File::open(self.package.as_ref()?).ok()?;
+            if len as u64 > LIMIT || !file.metadata().ok()?.is_file() {
+                return None;
+            }
+            file.seek(SeekFrom::Start(offset as u64)).ok()?;
+            let mut bytes = vec![0; len];
+            file.read_exact(&mut bytes).ok()?;
+            return Some(bytes);
+        }
+        self.roots.iter().flatten().find_map(|root| {
+            let full = find_asset_file(root, &name)?.canonicalize().ok()?;
+            if !full.starts_with(root.canonicalize().ok()?) {
+                return None;
+            }
+            read_file(&full, LIMIT).ok()
+        })
+    }
 }
 
 fn open_package(path: &Path) -> std::result::Result<PkgArchive, String> {
@@ -38,17 +101,20 @@ impl SceneAssetSource {
     /// unless overridden by `we_assets_override`.
     pub fn open(scene_path: &Path, we_assets_override: Option<&Path>) -> Result<Self> {
         let mut pkg = None;
+        let mut package_path = None;
         let scene_dir = if scene_path.is_dir() {
             if let Some(pkg_path) = find_scene_pkg_in_dir(scene_path) {
                 pkg = Some(open_package(&pkg_path).map_err(|e| {
                     RenderError::SceneAsset(format!("open {}: {e}", pkg_path.display()))
                 })?);
+                package_path = Some(pkg_path);
             }
             Some(scene_path.to_path_buf())
         } else if scene_path
             .extension()
             .is_some_and(|e| e.eq_ignore_ascii_case("pkg"))
         {
+            package_path = Some(scene_path.to_path_buf());
             pkg = Some(
                 open_package(scene_path)
                     .map_err(|e| RenderError::SceneAsset(format!("open pkg: {e}")))?,
@@ -60,6 +126,7 @@ impl SceneAssetSource {
 
         let we_assets_dir = resolve_we_assets_dir(we_assets_override);
         Ok(Self {
+            package_path,
             pkg,
             scene_dir,
             we_assets_dir,
@@ -76,6 +143,7 @@ impl SceneAssetSource {
         we_assets_dir: Option<PathBuf>,
     ) -> Self {
         Self {
+            package_path: None,
             pkg,
             scene_dir,
             we_assets_dir,

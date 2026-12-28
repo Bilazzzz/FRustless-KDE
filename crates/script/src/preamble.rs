@@ -901,6 +901,7 @@ globalThis.__weRegisterLayer = function(d) {
         __visible: d.visible,
         __color: new Vec3(d.color[0], d.color[1], d.color[2]),
         __text: d.text,
+        __font: d.font || '',
         __alignment: d.alignment || 'center',
         __solid: d.solid !== false,
         // `null` if what the layer has is not known.
@@ -929,6 +930,13 @@ globalThis.__weRegisterLayer = function(d) {
         set visible(v) { this.__visible = Boolean(v); markDirty('visible'); },
         get color() { return this.__color.copy(); },
         set color(v) { this.__color = new Vec3(v); markDirty('color'); },
+        get font() { return this.__font; },
+        set font(v) {
+            if (typeof v === 'string' && v !== this.__font) {
+                this.__font = v;
+                markDirty('font');
+            }
+        },
         get text() { return this.__text; },
         set text(v) { this.__text = String(v == null ? '' : v); markDirty('text'); },
         get alignment() { return this.__alignment; },

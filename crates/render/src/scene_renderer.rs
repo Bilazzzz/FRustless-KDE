@@ -10,6 +10,8 @@
 //! - Deterministic off-screen PNG export (`render_to_png`) and live multi-monitor
 //!   DX12 DirectComposition swapchains (`SceneMonitorSurface`).
 
+mod ambient;
+
 use frame_scene::config::SceneAa;
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -3210,8 +3212,7 @@ struct SsaoPass {
     depth_ubo: wgpu::Buffer,
     depth_bg: wgpu::BindGroup,
     ao_tex: Arc<GpuTexture>,
-    ao_pipeline: wgpu::RenderPipeline,
-    ao_bg: wgpu::BindGroup,
+    filter: ambient::Filter,
 }
 
 struct DynamicImageTemplate {
@@ -3485,6 +3486,7 @@ pub struct SceneRenderer {
     dynamic_templates: HashMap<String, DynamicAssetTemplate>,
     dynamic_nodes: RefCell<Vec<DynamicSceneNode>>,
     pending_layer_ops: RefCell<Vec<ScriptLayerOp>>,
+    font_assets: crate::assets::FontAssets,
     /// What scripts set on the layers that are still to be created.
     pending_layer_changes: RefCell<HashMap<String, ScriptLayerChanges>>,
     pending_sound_ops: RefCell<Vec<ScriptSoundOp>>,
@@ -3898,22 +3900,10 @@ impl SceneRenderer {
 
         let has_color_adjust = !quality.color.is_identity();
         // Determine if any visible fullscreen composition layer (or scene bloom / color grading / planar reflection / refractive particle) requires `scene_rt`.
-        let ssao_enabled = has_depth
-            && quality.ssao_enabled
-            && doc
-                .general
-                .ssao
-                .as_ref()
-                .and_then(|d| dynamic_to_bool(d, &user_props))
-                .unwrap_or(false);
-        // SSAO reads depth directly and planar reflections replay main geometry at 1x.
-        // Keep those features intact rather than silently removing them to enable MSAA.
-        let (scene_aa, samples) = resolve_scene_aa(
-            gpu,
-            quality.scene_aa,
-            has_depth,
-            ssao_enabled || needs_reflection,
-        );
+        // The independent AO prepass never samples the multisampled scene depth.
+        // Planar reflections still replay the main material pipelines at 1x.
+        let (scene_aa, samples) =
+            resolve_scene_aa(gpu, quality.scene_aa, has_depth, needs_reflection);
         if scene_aa != quality.scene_aa {
             tracing::warn!(requested=?quality.scene_aa, actual=?scene_aa, "Antialiasing fallback for this adapter/scene");
         }
@@ -4072,7 +4062,12 @@ impl SceneRenderer {
             None
         };
 
-        let ssao_pass = if ssao_enabled {
+        let ssao_override = doc
+            .general
+            .ssao
+            .as_ref()
+            .and_then(|d| dynamic_to_bool(d, &user_props));
+        let ssao_pass = if has_depth && quality.ssao_enabled && ssao_override != Some(false) {
             let (base_w, base_h) = scaled_viewport.unwrap_or((ortho_w, ortho_h));
             let ao_w = (base_w / 2).clamp(64, 960);
             let ao_h = (base_h / 2).clamp(64, 540);
@@ -4097,13 +4092,35 @@ impl SceneRenderer {
                 .and_then(|d| dynamic_to_f32(d, &user_props))
                 .unwrap_or(0.02)
                 .clamp(0.001, 1.0);
-            Some(create_ssao_pass(
-                gpu,
-                (ao_w, ao_h),
-                strength,
-                radius_px,
-                bias,
-            ))
+            let size = (ao_w, ao_h);
+            let stock = if matches!(camera_mode, SceneCameraMode::Perspective { .. })
+                && doc.general.ssaobias.is_none()
+                && strength == 1.0
+            {
+                let radius = doc
+                    .general
+                    .ssaoradius
+                    .as_ref()
+                    .and_then(|d| dynamic_to_f32(d, &user_props))
+                    .unwrap_or(1.0);
+                ambient::prepare(gpu, assets, size, (base_w, base_h), radius)
+            } else {
+                None
+            };
+            if let Some(filter) = stock {
+                Some(create_ssao_pass(
+                    gpu,
+                    size,
+                    strength,
+                    radius_px,
+                    bias,
+                    Some(filter),
+                ))
+            } else if ssao_override == Some(true) {
+                Some(create_ssao_pass(gpu, size, strength, radius_px, bias, None))
+            } else {
+                None
+            }
         } else {
             None
         };
@@ -4796,10 +4813,10 @@ impl SceneRenderer {
                     // placeholder editor box (#93).
                     if let (Some(s), Some(se)) = (scripts.text.as_ref(), script_engine.as_mut()) {
                         let evaluated = se.update_string(s.handle, &effective_text);
-                        if !evaluated.is_empty() {
-                            *s.current.borrow_mut() = evaluated.clone();
-                            effective_text = evaluated;
-                        }
+                        // An empty init() result clears the editor placeholder. Keeping it
+                        // would make typewriter effects append to e.g. "Song Title".
+                        *s.current.borrow_mut() = evaluated.clone();
+                        effective_text = evaluated;
                     }
                     // The effects read the text itself unless its opacity is not always full.
                     let is_always_opaque = (alpha - 1.0).abs() < 1e-3
@@ -4858,6 +4875,7 @@ impl SceneRenderer {
                                     visible: init_vis,
                                     color,
                                     text: effective_text,
+                                    font: obj.font.clone(),
                                     tex_frame: None,
                                     alignment: obj.alignment.clone(),
                                     ..Default::default()
@@ -6591,6 +6609,7 @@ impl SceneRenderer {
         let mut initial_layer_ops = Vec::new();
         let mut initial_sound_ops = Vec::new();
         let mut initial_layer_changes = HashMap::new();
+        let font_assets = assets.font_assets();
         let mut read_puppets = Vec::new();
         let mut cursor_targets = Vec::new();
         if let Some(ref mut se) = script_engine {
@@ -6650,7 +6669,7 @@ impl SceneRenderer {
             for (layer, newer) in se.take_layer_mutations() {
                 changes.entry(layer).or_default().update(newer);
             }
-            apply_layer_mutations(&nodes, &mut [], &cursor_targets, &changes);
+            apply_layer_mutations(&font_assets, &nodes, &mut [], &cursor_targets, &changes);
             keep_changes_of_new_layers(&initial_layer_ops, changes, &mut initial_layer_changes);
         }
 
@@ -6912,6 +6931,7 @@ impl SceneRenderer {
             dynamic_templates,
             dynamic_nodes: RefCell::new(Vec::new()),
             pending_layer_ops: RefCell::new(initial_layer_ops),
+            font_assets,
             pending_layer_changes: RefCell::new(initial_layer_changes),
             pending_sound_ops: RefCell::new(initial_sound_ops),
             sound_volume_scripts,
@@ -7150,6 +7170,7 @@ impl SceneRenderer {
         }
         let changes = se.take_layer_mutations();
         apply_layer_mutations(
+            &self.font_assets,
             &self.nodes,
             &mut self.dynamic_nodes.borrow_mut(),
             &self.cursor_targets,
@@ -8209,6 +8230,7 @@ impl SceneRenderer {
             changes.entry(layer).or_default().update(newer);
         }
         apply_layer_mutations(
+            &self.font_assets,
             &self.nodes,
             &mut self.dynamic_nodes.borrow_mut(),
             &self.cursor_targets,
@@ -8628,7 +8650,7 @@ impl SceneRenderer {
                         resolve_target: None,
                         ops: wgpu::Operations {
                             load: wgpu::LoadOp::Clear(wgpu::Color {
-                                r: 100000.0,
+                                r: 0.0,
                                 g: 0.0,
                                 b: 0.0,
                                 a: 1.0,
@@ -8656,32 +8678,19 @@ impl SceneRenderer {
                     rp.draw_indexed(0..sub.index_count, 0, 0..1);
                 }
             }
-            {
-                // SAFETY: Fullscreen triangle (`0..3`) covers 100% of `ssao.ao_tex` with `REPLACE`.
-                let ao_load = wgpu::LoadOp::DontCare(unsafe { wgpu::LoadOpDontCare::enabled() });
-                let mut rp = ao_enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("scene-ssao-compute-pass"),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: &ssao.ao_tex.view,
-                        depth_slice: None,
-                        resolve_target: None,
-                        ops: wgpu::Operations {
-                            load: ao_load,
-                            store: wgpu::StoreOp::Store,
-                        },
-                    })],
-                    depth_stencil_attachment: None,
-                    timestamp_writes: None,
-                    occlusion_query_set: None,
-                    multiview_mask: None,
-                });
-                rp.set_pipeline(&ssao.ao_pipeline);
-                rp.set_bind_group(0, &ssao.ao_bg, &[]);
-                rp.draw(0..3, 0..1);
-            }
-            let ao_w = ssao.size.0 as f32;
-            let ao_h = ssao.size.1 as f32;
-            [ao_w, ao_h, vw / ao_w.max(1.0), vh / ao_h.max(1.0)]
+            ssao.draw_visibility(
+                gpu.queue(),
+                ao_enc,
+                &self.ndc_quad_vb,
+                persp_cam_frame.map(|c| c.0),
+                &mut self.ubo_scratch.borrow_mut(),
+            );
+            [
+                ssao.size.0 as f32,
+                ssao.size.1 as f32,
+                vw / ssao.size.0 as f32,
+                vh / ssao.size.1 as f32,
+            ]
         } else {
             [1.0, 1.0, 1.0, 1.0]
         };
@@ -11295,6 +11304,7 @@ fn keep_changes_of_new_layers(
 
 /// Applies what scripts changed in the layers. Every other property keeps its current value.
 fn apply_layer_mutations(
+    font_assets: &crate::assets::FontAssets,
     nodes: &[SceneNode],
     dynamic_nodes: &mut [DynamicSceneNode],
     cursor_targets: &[CursorTarget],
@@ -11371,6 +11381,11 @@ fn apply_layer_mutations(
                     s.current.set(value);
                 }
             }
+        }
+        if let Some(path) = &c.font
+            && let Some(renderer) = node.text()
+        {
+            renderer.set_font(font_assets, path);
         }
         if let Some(text) = &c.text {
             let shown = match node {
@@ -11492,6 +11507,7 @@ fn ensure_script_engine<'a>(
                         visible,
                         color,
                         text,
+                        font: obj.font.clone(),
                         tex_frame: None,
                         alignment: obj.alignment.clone(),
                         solid: obj.solid.unwrap_or(true),
@@ -11647,6 +11663,7 @@ fn compile_layer_scripts(
         visible: initial_visible,
         color,
         text: initial_text.to_string(),
+        font: obj.font.clone(),
         tex_frame: None,
         alignment: obj.alignment.clone(),
         ..Default::default()
@@ -13581,11 +13598,16 @@ fn build_compiled_pass(
         _ => None,
     };
     let multisample = scene_samples(matches!(target, PassTarget::SceneOutput));
+    // R32Float view depth is sampled at pixel centers. Do not require the
+    // optional FLOAT32_FILTERABLE feature, even on drivers that expose it.
+    let point_only = textures
+        .first()
+        .is_some_and(|t| t.format == wgpu::TextureFormat::R32Float);
     let key: PipelineKey = (
         vs_meta.wgsl.clone(),
         fs_meta.wgsl.clone(),
         format!(
-            "{} {target_format:?} {blend:?} {write_mask:?} {depth_stencil:?} {cull_mode:?} {:?}",
+            "{} {point_only} {target_format:?} {blend:?} {write_mask:?} {depth_stencil:?} {cull_mode:?} {:?}",
             multisample.count, vs_meta.attribute_locations
         ),
     );
@@ -13600,8 +13622,8 @@ fn build_compiled_pass(
     let (vs_layout, fs_layout) = match &shared {
         Some(built) => (built.vs_layout.clone(), built.fs_layout.clone()),
         None => (
-            create_stage_layout(device, &vs_meta, wgpu::ShaderStages::VERTEX),
-            create_stage_layout(device, &fs_meta, wgpu::ShaderStages::FRAGMENT),
+            create_stage_layout(device, &vs_meta, wgpu::ShaderStages::VERTEX, point_only),
+            create_stage_layout(device, &fs_meta, wgpu::ShaderStages::FRAGMENT, point_only),
         ),
     };
     let (vs_ubo, vs_bind_group) =
@@ -13967,60 +13989,34 @@ fn create_ssao_pass(
     strength: f32,
     radius_px: f32,
     bias: f32,
+    stock: Option<ambient::Stock>,
 ) -> SsaoPass {
     let device = gpu.device();
     let (w, h) = (size.0.max(1), size.1.max(1));
 
-    let make_rg16_rt = |label: &str, filter: wgpu::FilterMode| -> Arc<GpuTexture> {
-        let texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some(label),
-            size: wgpu::Extent3d {
-                width: w,
-                height: h,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba16Float,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-            view_formats: &[],
-            texture_binding_view_dimension: None,
-        });
-        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some(&format!("{label}-sampler")),
-            mag_filter: filter,
-            min_filter: filter,
-            mipmap_filter: wgpu::MipmapFilterMode::Nearest,
-            address_mode_u: wgpu::AddressMode::ClampToEdge,
-            address_mode_v: wgpu::AddressMode::ClampToEdge,
-            ..Default::default()
-        });
-        Arc::new(GpuTexture {
-            texture,
-            view,
-            sampler,
-            texture_size: (w, h),
-            image_size: (w, h),
-            natural_size: (w, h),
-            shader_size: None,
-            flags: 0,
-            uv_scale: [1.0, 1.0],
-            is_bc_compressed: false,
-            format: wgpu::TextureFormat::Rgba16Float,
-            we_format_id: 0,
-        })
+    let (depth_tex, ao_tex) = match &stock {
+        Some(s) => (s.depth.clone(), s.output.clone()),
+        None => (
+            ambient::target(
+                device,
+                "scene-ssao-depth-rt",
+                size,
+                wgpu::TextureFormat::Rg16Float,
+            ),
+            ambient::target(
+                device,
+                "scene-ssao-ao-rt",
+                size,
+                wgpu::TextureFormat::Rg16Float,
+            ),
+        ),
     };
-
-    let depth_tex = make_rg16_rt("scene-ssao-depth-rt", wgpu::FilterMode::Nearest);
-    let ao_tex = make_rg16_rt("scene-ssao-ao-rt", wgpu::FilterMode::Linear);
-
+    let (width, height) = depth_tex.texture_size;
     let d_tex = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("scene-ssao-zbuf"),
         size: wgpu::Extent3d {
-            width: w,
-            height: h,
+            width,
+            height,
             depth_or_array_layers: 1,
         },
         mip_level_count: 1,
@@ -14033,7 +14029,7 @@ fn create_ssao_pass(
     });
     let d_view = d_tex.create_view(&wgpu::TextureViewDescriptor::default());
     let depth_attach = DepthTarget {
-        size: (w, h),
+        size: (width, height),
         _texture: d_tex,
         view: d_view,
     };
@@ -14100,8 +14096,8 @@ fn create_ssao_pass(
             module: &depth_shader,
             entry_point: Some("fs_main"),
             targets: &[Some(wgpu::ColorTargetState {
-                format: wgpu::TextureFormat::Rgba16Float,
-                blend: Some(wgpu::BlendState::REPLACE),
+                format: depth_tex.format,
+                blend: None,
                 write_mask: wgpu::ColorWrites::ALL,
             })],
             compilation_options: wgpu::PipelineCompilationOptions::default(),
@@ -14124,6 +14120,31 @@ fn create_ssao_pass(
         cache: None,
     });
 
+    let filter = match stock {
+        Some(stock) => ambient::Filter::Stock(Box::new(stock)),
+        None => legacy_ssao_filter(gpu, &depth_tex, strength, radius_px, bias),
+    };
+    SsaoPass {
+        size: (w, h),
+        depth_tex,
+        depth_attach,
+        depth_pipeline,
+        depth_ubo,
+        depth_bg,
+        ao_tex,
+        filter,
+    }
+}
+
+fn legacy_ssao_filter(
+    gpu: &GpuContext,
+    depth_tex: &GpuTexture,
+    strength: f32,
+    radius_px: f32,
+    bias: f32,
+) -> ambient::Filter {
+    let device = gpu.device();
+    let (w, h) = depth_tex.texture_size;
     let params_data: [f32; 8] = [
         1.0 / w as f32,
         1.0 / h as f32,
@@ -14214,7 +14235,7 @@ fn create_ssao_pass(
             module: &ao_shader,
             entry_point: Some("fs_main"),
             targets: &[Some(wgpu::ColorTargetState {
-                format: wgpu::TextureFormat::Rgba16Float,
+                format: wgpu::TextureFormat::Rg16Float,
                 blend: Some(wgpu::BlendState::REPLACE),
                 write_mask: wgpu::ColorWrites::ALL,
             })],
@@ -14227,17 +14248,7 @@ fn create_ssao_pass(
         cache: None,
     });
 
-    SsaoPass {
-        size: (w, h),
-        depth_tex,
-        depth_attach,
-        depth_pipeline,
-        depth_ubo,
-        depth_bg,
-        ao_tex,
-        ao_pipeline,
-        ao_bg,
-    }
+    ambient::Filter::Legacy(ao_pipeline, ao_bg)
 }
 
 fn create_scene_blit_pass(
@@ -15861,6 +15872,7 @@ fn create_stage_layout(
     device: &wgpu::Device,
     shader: &TranslatedShader,
     visibility: wgpu::ShaderStages,
+    point_only: bool,
 ) -> wgpu::BindGroupLayout {
     let mut layout_entries = Vec::new();
     if !shader.uniforms.is_empty() {
@@ -15881,7 +15893,9 @@ fn create_stage_layout(
             binding: s.texture_binding,
             visibility,
             ty: wgpu::BindingType::Texture {
-                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                sample_type: wgpu::TextureSampleType::Float {
+                    filterable: !point_only,
+                },
                 view_dimension: if s.is_cube {
                     wgpu::TextureViewDimension::Cube
                 } else {
@@ -15894,7 +15908,11 @@ fn create_stage_layout(
         layout_entries.push(wgpu::BindGroupLayoutEntry {
             binding: s.sampler_binding,
             visibility,
-            ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+            ty: wgpu::BindingType::Sampler(if point_only {
+                wgpu::SamplerBindingType::NonFiltering
+            } else {
+                wgpu::SamplerBindingType::Filtering
+            }),
             count: None,
         });
     }
@@ -18149,6 +18167,25 @@ void main() {
     }
 
     #[test]
+    fn effect_text_respects_an_empty_script_initializer() {
+        let gpu = headless_gpu();
+        let renderer = load_test_scene(&gpu, &[("scene.json", br#"{
+            "general":{"orthogonalprojection":{"width":256,"height":128}},
+            "objects":[{"id":1,"name":"Shadow","origin":"128 64 0","size":"240 100","colorBlendMode": 1,
+                "text":{"value":"Placeholder","script":"export function init(){return '';} export function update(value){return value;}"},
+                "effects":[{"file":"effects/test/effect.json","passes":[{}]}]}]
+        }"#), ("effects/test/effect.json",br#"{"passes":[{"material":"materials/test.json"}]}"#),
+        ("materials/test.json", br#"{"passes":[{"shader":"test"}]}"#),
+        ("shaders/test.vert", FALLBACK_SPRITE_VERT_WE.as_bytes()), ("shaders/test.frag", LAYER_COPY_FRAG_WE.as_bytes())]);
+        renderer.render_to_rgba(&gpu, 256, 128, 0.25, None).unwrap();
+        let SceneNode::Image(layer) = &renderer.nodes[0] else {
+            panic!("missing effect layer");
+        };
+        let (_, value) = layer.text_source.as_ref().unwrap();
+        assert_eq!(value.borrow().as_deref(), Some(""));
+    }
+
+    #[test]
     fn private_text_pass_is_reused_until_text_or_uniforms_change() {
         let gpu = headless_gpu();
         let scene = br#"{
@@ -19011,7 +19048,7 @@ uniform sampler2D g_Texture2; // {"combo":"PBRMASKS","components":[{"combo":"MET
             sm4.depth_tex.texture_size,
             (SHADOW_TILE_DIM * 2, SHADOW_TILE_DIM * 2)
         );
-        let ssao = create_ssao_pass(&gpu, (320, 180), 1.0, 12.0, 0.02);
+        let ssao = create_ssao_pass(&gpu, (320, 180), 1.0, 12.0, 0.02, None);
         assert_eq!(ssao.ao_tex.texture_size, (320, 180));
 
         let vert = r#"

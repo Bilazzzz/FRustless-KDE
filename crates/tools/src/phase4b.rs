@@ -83,6 +83,7 @@ fn play_pointer(
     size: (u32, u32),
     steps: &str,
     until_sec: f32,
+    fps: u32,
 ) -> Result<Option<(f32, f32)>, String> {
     let mut pending = Vec::new();
     for step in steps.split(';').map(str::trim).filter(|s| !s.is_empty()) {
@@ -105,7 +106,7 @@ fn play_pointer(
     }
     let mut frame = 0u32;
     loop {
-        let time = frame as f32 / 30.0;
+        let time = frame as f32 / fps as f32;
         while let Some((_, (x, y), action)) = pending.next_if(|(at, ..)| *at <= time) {
             cursor = Some((x, y));
             renderer.dispatch_cursor_move(x, y);
@@ -169,14 +170,14 @@ fn play_pointer(
     }
 }
 
-/// `frame-tools render-scene <scene-dir-or-pkg> --out <out.png> [--aa off|fxaa|msaa2x|msaa4x|msaa8x] [--size WxH] [--time 0.0] [--we-assets <path>]`
+/// `frame-tools render-scene <scene-dir-or-pkg> --out <out.png> [--aa off|fxaa|msaa2x|msaa4x|msaa8x] [--size WxH] [--time 0.0] [--we-assets <path>] [--pointer <steps> [--pointer-fps 30]] [--demo-media [--demo-title <text>] [--demo-artist <text>]]`
 pub(crate) fn cmd_render_scene(args: &[String]) -> Result<(), String> {
     let scene_path = args
         .first()
         .filter(|a| !a.starts_with("--"))
         .map(PathBuf::from)
         .ok_or_else(|| {
-            "Usage: frame-tools render-scene <scene-dir-or-pkg> --out <out.png> [--aa off|fxaa|msaa2x|msaa4x|msaa8x] [--size 1920x1080] [--time 0.0] [--we-assets <path>]".to_string()
+            "Usage: frame-tools render-scene <scene-dir-or-pkg> --out <out.png> [--aa off|fxaa|msaa2x|msaa4x|msaa8x] [--size 1920x1080] [--time 0.0] [--we-assets <path>] [--pointer <steps> [--pointer-fps 30]] [--demo-media [--demo-title <text>] [--demo-artist <text>]]".to_string()
         })?;
 
     let out_path = parse_str_flag(args, "--out")
@@ -281,11 +282,17 @@ pub(crate) fn cmd_render_scene(args: &[String]) -> Result<(), String> {
             (false, false) => [40, 200, 120, 255],
         });
         let media = MediaMetadataSnapshot {
-            title: "Bohemian Rhapsody - Remastered 2011".to_string(),
-            artist: "Queen".to_string(),
+            title: parse_str_flag(args, "--demo-title")
+                .unwrap_or("Bohemian Rhapsody - Remastered 2011")
+                .to_string(),
+            artist: parse_str_flag(args, "--demo-artist")
+                .unwrap_or("Queen")
+                .to_string(),
             sub_title: String::new(),
             album_title: "A Night at the Opera".to_string(),
-            album_artist: "Queen".to_string(),
+            album_artist: parse_str_flag(args, "--demo-artist")
+                .unwrap_or("Queen")
+                .to_string(),
             state: AudioMediaPlaybackState::Playing,
             position_sec: 42.0,
             duration_sec: 354.0,
@@ -314,7 +321,8 @@ pub(crate) fn cmd_render_scene(args: &[String]) -> Result<(), String> {
     }
     let mut final_cursor = None;
     if let Some(steps) = parse_str_flag(args, "--pointer") {
-        final_cursor = play_pointer(&mut renderer, &gpu, (width, height), steps, time_sec)?;
+        let fps = parse_u64_flag(args, "--pointer-fps", 30).clamp(1, 240) as u32;
+        final_cursor = play_pointer(&mut renderer, &gpu, (width, height), steps, time_sec, fps)?;
     }
     if demo_pointer_move {
         let steps = 18usize;

@@ -187,7 +187,8 @@ struct TextGpuResources {
 
 /// GPU text rasterizer and quad draw pipeline for one `Text` scene object.
 pub struct TextQuadRenderer {
-    font: Arc<LazyFont>,
+    font: RefCell<Arc<LazyFont>>,
+    font_path: RefCell<Option<String>>,
     config: TextLayerConfig,
     label: String,
     fixed_size: bool,
@@ -573,7 +574,8 @@ impl<'a> SceneText<'a> {
             ))
         }));
         let renderer = TextQuadRenderer {
-            font,
+            font: RefCell::new(font),
+            font_path: RefCell::new(obj.font.clone()),
             config,
             label: obj.name.clone(),
             fixed_size,
@@ -605,6 +607,23 @@ impl<'a> SceneText<'a> {
 }
 
 impl TextQuadRenderer {
+    pub(crate) fn set_font(&self, assets: &crate::assets::FontAssets, path: &str) {
+        if self.font_path.borrow().as_deref() == Some(path) {
+            return;
+        }
+        let Some(font) = assets.read(path).and_then(|bytes| shared_font(bytes).ok()) else {
+            tracing::warn!(%path, "Unable to load scripted font, retaining current face");
+            return;
+        };
+        tracing::debug!(%path, layer=%self.label, "Using scripted font");
+        self.font.replace(font);
+        self.font_path.replace(Some(path.to_owned()));
+        // Glyph ids are local to a face. Force a fresh layout and full upload
+        // even when both the string and its tint are unchanged.
+        self.last_text.take();
+        self.last_glyphs.take();
+    }
+
     /// Resolves the requested font from `.pkg` / scene dir / WE assets / Windows system fonts
     /// and prepares a pre-allocated `wgpu` text texture and render pipeline.
     pub fn new(
@@ -699,7 +718,7 @@ impl TextQuadRenderer {
         if self.config.max_width.is_some() {
             return extent;
         }
-        let (w, h) = measure_unwrapped_text(&self.font.for_text(text), &self.config, text);
+        let (w, h) = measure_unwrapped_text(&self.font.borrow().for_text(text), &self.config, text);
         self.text_size.set([w, h]);
         if self.fixed_size || text.is_empty() {
             return extent;
@@ -707,7 +726,8 @@ impl TextQuadRenderer {
         (
             extent.0.max((w.ceil() as u32 + 16).clamp(16, 4096)),
             extent.1.max(
-                ((h + 2.0 * center_drop(&self.font.for_text(text), &self.config)).ceil() as u32
+                ((h + 2.0 * center_drop(&self.font.borrow().for_text(text), &self.config)).ceil()
+                    as u32
                     + 12)
                     .clamp(16, 2048),
             ),
@@ -724,7 +744,7 @@ impl TextQuadRenderer {
     pub fn text_bounds(&self) -> (f32, f32, f32, f32) {
         let [width, height] = self.text_size.get();
         let (x0, x1, y0, y1) = self.aligned_bounds(width, height);
-        let drop = center_drop(&self.font.for_text(""), &self.config);
+        let drop = center_drop(&self.font.borrow().for_text(""), &self.config);
         (x0, x1, y0 - drop, y1 - drop)
     }
 
@@ -804,7 +824,7 @@ impl TextQuadRenderer {
                 )
             });
 
-            let font = self.font.for_text(text);
+            let font = self.font.borrow().for_text(text);
             let run = GlyphRun::new(&font, &self.config, text, width, height);
             // Newly allocated textures and changes to the RGB of transparent
             // padding require a full upload. Never retain a full CPU bitmap.
@@ -1096,6 +1116,7 @@ pub(crate) fn fallbacks_for(primary: &Font, text: &str) -> Vec<Arc<Font>> {
     for (index, fallback) in [
         cjk_fallback_font,
         korean_fallback_font,
+        general_fallback_font,
         symbol_fallback_font,
     ]
     .into_iter()
@@ -1134,6 +1155,22 @@ fn korean_fallback_font() -> Option<&'static LazyFont> {
                 ..FontSettings::default()
             };
             LazyFont::new(FontSource::File(path), settings).ok()
+        })
+        .as_ref()
+}
+
+// A symbols-only font is not a fallback for missing Cyrillic, Greek or Latin.
+fn general_fallback_font() -> Option<&'static LazyFont> {
+    static FALLBACK: OnceLock<Option<LazyFont>> = OnceLock::new();
+    FALLBACK
+        .get_or_init(|| {
+            let path = system_font_path(&[
+                "DejaVuSans.ttf",
+                "NotoSans-Regular.ttf",
+                "LiberationSans-Regular.ttf",
+                r"C:\Windows\Fonts\segoeui.ttf",
+            ])?;
+            LazyFont::new(FontSource::File(path), FontSettings::default()).ok()
         })
         .as_ref()
 }
@@ -1424,26 +1461,50 @@ impl<'a> GlyphRun<'a> {
         layout.reset(&settings);
         append_text_with_fallback(&mut layout, &fonts, text, px_size);
 
-        // Enforce `limitrows` / `maxrows` (and optional `"..."` ellipsis) on wrapped visual lines.
+        // Enforce `limitrows` / `maxrows` and optional ellipsis on wrapped visual lines.
         if let Some(max_r) = cfg.max_rows
             && let Some(lines) = layout.lines()
             && lines.len() > max_r
         {
-            let end_glyph = lines[max_r - 1].glyph_end;
+            // fontdue's glyph_end is inclusive. For an ellipsized final line WE
+            // fits individual letters, including part of the next word, after
+            // reserving the actual advance of the dots in the selected face.
+            let line = &lines[max_r - 1];
             let glyphs = layout.glyphs();
-            let mut kept = String::new();
-            for g in glyphs.iter().take(end_glyph) {
-                kept.push(g.parent);
-            }
-            let mut trimmed = kept.trim_end().to_string();
+            let mut end = (line.glyph_end + 1).min(glyphs.len());
+            let mut suffix = "";
             if cfg.use_ellipsis {
-                if trimmed.chars().count() > 3 {
-                    let target_chars = trimmed.chars().count() - 3;
-                    trimmed = trimmed.chars().take(target_chars).collect();
-                    trimmed = trimmed.trim_end().to_string();
+                let mut room = layout_w;
+                if let Some(face) = fonts.iter().find(|f| f.lookup_glyph_index('…') != 0) {
+                    let width = face.metrics('…', px_size).advance_width.ceil();
+                    if width <= room {
+                        suffix = "…";
+                        room -= width;
+                    }
+                } else if let Some(face) = fonts.iter().find(|f| f.lookup_glyph_index('.') != 0) {
+                    let advance = face.metrics('.', px_size).advance_width.ceil().max(1.0);
+                    let dots = (room / advance).min(3.0) as usize;
+                    suffix = &"..."[..dots];
+                    room -= advance * dots as f32;
                 }
-                trimmed.push_str("...");
+                end = line.glyph_start;
+                for glyph in &glyphs[end..] {
+                    if matches!(glyph.parent, '\n' | '\r') {
+                        break;
+                    }
+                    room -= fonts[glyph.font_index]
+                        .metrics(glyph.parent, px_size)
+                        .advance_width
+                        .ceil();
+                    if room < 0.0 {
+                        break;
+                    }
+                    end += 1;
+                }
             }
+            let mut trimmed: String = glyphs[..end].iter().map(|g| g.parent).collect();
+            trimmed.truncate(trimmed.trim_end().len());
+            trimmed.push_str(suffix);
             layout.reset(&settings);
             append_text_with_fallback(&mut layout, &fonts, &trimmed, px_size);
         }
@@ -1804,6 +1865,47 @@ fn a_moon_sign_with_a_variation_selector_draws_one_glyph() {
             .iter()
             .any(|f| f.lookup_glyph_index('\u{263E}') != 0)
     );
+}
+
+#[cfg(all(test, any(windows, target_os = "linux")))]
+#[test]
+fn ellipsis_reserves_the_selected_glyph_and_fits_part_of_a_word() {
+    let Some(bytes) =
+        load_system_font_candidates(&[r"C:\Windows\Fonts\arial.ttf", "DejaVuSans.ttf"])
+    else {
+        return;
+    };
+    let font = Font::from_bytes(bytes, FontSettings::default()).unwrap();
+    let size = 8.0 * WE_TEXT_PX_PER_PT;
+    let width: f32 = "Title mi…"
+        .chars()
+        .map(|ch| font.metrics(ch, size).advance_width.ceil())
+        .sum();
+    let mut cfg = TextLayerConfig {
+        initial_text: String::new(),
+        box_size: [width, 88.0],
+        padding: 0.0,
+        point_size: 8.0,
+        align_h: TextAlignH::Left,
+        align_v: TextAlignV::Top,
+        max_width: Some(width),
+        max_rows: Some(1),
+        use_ellipsis: true,
+        opaque_background: false,
+        bg_color: [0.0; 3],
+    };
+    let show = |cfg: &TextLayerConfig, text| {
+        GlyphRun::new(&font, cfg, text, 512, 88)
+            .layout
+            .glyphs()
+            .iter()
+            .map(|g| g.parent)
+            .collect::<String>()
+    };
+    assert_eq!(show(&cfg, "Title midnight"), "Title mi…");
+    assert_eq!(show(&cfg, "Title"), "Title");
+    cfg.use_ellipsis = false;
+    assert_eq!(show(&cfg, "Title midnight"), "Title");
 }
 
 #[cfg(all(test, any(windows, target_os = "linux")))]

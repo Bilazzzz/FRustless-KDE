@@ -1011,6 +1011,21 @@ enum RendererKind {
     },
 }
 
+#[derive(Clone, Copy)]
+struct CursorMotion {
+    start: [f32; 3],
+    end: [f32; 3],
+    duration: f32,
+    remaining: f32,
+}
+
+impl CursorMotion {
+    fn at_birth(self, anchor: [f32; 3], since_birth: f32) -> [f32; 3] {
+        let back = ((self.remaining + since_birth) / self.duration).clamp(0.0, 1.0);
+        std::array::from_fn(|i| anchor[i] + (self.start[i] - self.end[i]) * back)
+    }
+}
+
 struct ParticleSimState {
     particles: Vec<LiveParticle>,
     emit_accum: Vec<f32>,
@@ -1019,6 +1034,7 @@ struct ParticleSimState {
     emitted: u64,
     sim_time: f32,
     last_render_time: Option<f32>,
+    last_cursor: Option<[f32; 3]>,
     rng: FastRng,
     scratch_instances: Vec<ParticleInstance>,
     scratch_custom_verts: Vec<ParticleCustomVertex>,
@@ -1843,6 +1859,7 @@ impl ParticleLayer {
                 did_burst: false,
                 emitted: 0,
                 sim_time: 0.0,
+                last_cursor: None,
                 last_render_time: None,
                 rng: FastRng::new(seed),
                 scratch_instances: Vec::with_capacity(max_count),
@@ -1891,7 +1908,7 @@ impl ParticleLayer {
             layer.advance_by(prewarm, None);
         } else {
             // Trigger instantaneous bursts at t=0 without advancing positions.
-            layer.step_once(0.0, None);
+            layer.step_once(0.0, None, None);
         }
 
         Some((layer, uploaded_bc))
@@ -2031,6 +2048,7 @@ impl ParticleLayer {
                 did_burst: false,
                 emitted: 0,
                 sim_time: 0.0,
+                last_cursor: None,
                 last_render_time: Some(spawn_time),
                 rng: FastRng::new(seed),
                 scratch_instances: Vec::with_capacity(self.max_count.min(64)),
@@ -2067,7 +2085,7 @@ impl ParticleLayer {
                 .collect(),
             name,
         };
-        inst.step_once(0.0, None);
+        inst.step_once(0.0, None, None);
         inst
     }
 
@@ -2273,8 +2291,19 @@ impl ParticleLayer {
             let seg_count = last.max(1) as f32;
             for seg_idx in 0..last {
                 let (p0, p1) = (&particles[seg_idx], &particles[seg_idx + 1]);
+                // A stationary pointer produces coincident knots. A Catmull-Rom
+                // segment between them is not necessarily stationary: its two tangents
+                // can send it backwards, drawing an additive streak several times.
+                if p0.pos == p1.pos {
+                    continue;
+                }
                 let before = particles[seg_idx.saturating_sub(1)].pos;
                 let after = particles[(seg_idx + 2).min(last)].pos;
+                let (before, after) = if self.resolved_cps.iter().any(|&(_, locked, _)| locked) {
+                    ribbon_neighbors(before, p0.pos, p1.pos, after)
+                } else {
+                    (before, after)
+                };
                 let step = 1.0 / ROPE_STEPS as f32;
                 // The ribbon turns evenly from the direction at one particle to that at the next,
                 // and narrows where they differ much, as in Wallpaper Engine's shader.
@@ -2524,10 +2553,24 @@ impl ParticleLayer {
         } else {
             1.0 / 30.0
         };
+        let previous = if matches!(self.renderer_kind, RendererKind::Rope) {
+            std::mem::replace(&mut self.state.borrow_mut().last_cursor, cursor_local)
+        } else {
+            None
+        };
+        let duration = total_dt;
         while total_dt > 1e-5 {
             let step = total_dt.min(max_step);
             total_dt -= step;
-            self.step_once(step, cursor_local);
+            // Keep other operators on the actual frame sample. Only interpolate
+            // births of pointer-bound ribbons, including across simulation substeps.
+            let motion = previous.zip(cursor_local).map(|(a, b)| CursorMotion {
+                start: a,
+                end: b,
+                duration,
+                remaining: total_dt,
+            });
+            self.step_once(step, cursor_local, motion);
         }
     }
 
@@ -2597,7 +2640,7 @@ impl ParticleLayer {
         Some(std::array::from_fn(|i| from[i] + (to[i] - from[i]) * t))
     }
 
-    fn step_once(&self, dt: f32, cursor_local: Option<[f32; 3]>) {
+    fn step_once(&self, dt: f32, cursor_local: Option<[f32; 3]>, motion: Option<CursorMotion>) {
         if self.max_count == 0 {
             return;
         }
@@ -2640,7 +2683,14 @@ impl ParticleLayer {
             let to_spawn = (st.emit_accum[idx].floor() as u32).saturating_add(burst);
             st.emit_accum[idx] -= st.emit_accum[idx].floor();
 
-            for _ in 0..to_spawn {
+            let motion = motion.filter(|_| {
+                rate > 0.0
+                    && self
+                        .resolved_cps
+                        .iter()
+                        .any(|&(id, locked, _)| id == self.emitter_cps[idx] && locked)
+            });
+            for ordinal in 0..to_spawn {
                 if st.particles.len() >= self.max_count {
                     break;
                 }
@@ -2665,6 +2715,14 @@ impl ParticleLayer {
                         *vel += dir * speed;
                     }
                 }
+                let anchor = if let Some(path) = motion
+                    && ordinal >= burst
+                {
+                    let since_birth = ((to_spawn - 1 - ordinal) as f32 + st.emit_accum[idx]) / rate;
+                    path.at_birth(anchor, since_birth)
+                } else {
+                    anchor
+                };
                 let anchor = self
                     .place_in_line(st.emitted, cursor_local)
                     .unwrap_or(anchor);
@@ -3338,6 +3396,23 @@ fn lerp(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
 }
 
+/// Keep a fast pointer sample from pulling a short neighboring span back
+/// over itself. Bound each end tangent by both adjacent chords, using the
+/// same bound on either side of a joint so the ribbon stays continuous.
+fn ribbon_neighbors(a: [f32; 3], b: [f32; 3], c: [f32; 3], d: [f32; 3]) -> ([f32; 3], [f32; 3]) {
+    let limit = |a: [f32; 3], b: [f32; 3], c: [f32; 3]| {
+        let length = |p: [f32; 3], q: [f32; 3]| (p[0] - q[0]).hypot(p[1] - q[1]);
+        let max = 4.0 * length(a, b).min(length(b, c));
+        let span = length(a, c);
+        if span > max {
+            std::array::from_fn(|i| c[i] + (a[i] - c[i]) * (max / span))
+        } else {
+            a
+        }
+    };
+    (limit(a, b, c), limit(d, c, b))
+}
+
 /// Point at `t` (0 to 1) of the Catmull-Rom curve from `b` to `c`, with `a` and `d` around them.
 fn catmull_rom(a: [f32; 3], b: [f32; 3], c: [f32; 3], d: [f32; 3], t: f32) -> [f32; 3] {
     let (t2, t3) = (t * t, t * t * t);
@@ -3660,6 +3735,34 @@ mod tests {
             speed = [-pos[1] * 12.5, pos[0] * 12.5, 0.0];
         }
         assert!((length3(pos) - 200.0).abs() < 0.01, "{pos:?}");
+    }
+
+    #[test]
+    fn pointer_births_include_substeps_and_preserve_control_point_offset() {
+        let motion = CursorMotion {
+            start: [0.0; 3],
+            end: [100.0, 0.0, 0.0],
+            duration: 0.125,
+            remaining: 0.0625,
+        };
+        let anchor = [105.0, 3.0, 0.0];
+        assert_eq!(motion.at_birth(anchor, 0.0), [55.0, 3.0, 0.0]);
+        assert_eq!(motion.at_birth(anchor, 1.0 / 32.0), [30.0, 3.0, 0.0]);
+    }
+
+    #[test]
+    fn uneven_pointer_samples_never_double_back_on_a_straight_line() {
+        for (x, y) in [(-100., 120.), (0., 120.), (-100., 1.)] {
+            let b = [0.; 3];
+            let c = [1., 0., 0.];
+            let (a, d) = ribbon_neighbors([x, 0., 0.], b, c, [y, 0., 0.]);
+            let mut prev = 0.;
+            for i in 1..=64 {
+                let curr = catmull_rom(a, b, c, d, i as f32 / 64.)[0];
+                assert!(curr >= prev && curr <= 1.);
+                prev = curr;
+            }
+        }
     }
 
     #[test]
