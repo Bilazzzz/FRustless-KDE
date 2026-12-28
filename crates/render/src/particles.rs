@@ -1169,6 +1169,60 @@ pub struct ParticleLayer {
     children: Vec<ChildParticleLayer>,
 }
 
+const MAX_CHILD_DEPTH: u8 = 4;
+
+fn first_pass(
+    assets: &SceneAssetSource,
+    def: &ParticleDefinition,
+) -> Option<frame_scene::MaterialPass> {
+    def.material
+        .as_deref()
+        .and_then(|p| assets.read_text(p))
+        .and_then(|txt| MaterialDefinition::parse_str(&txt).ok())
+        .and_then(|m| m.passes.into_iter().next())
+}
+
+fn refracts(pass: &frame_scene::MaterialPass) -> bool {
+    pass.combos.iter().any(|(k, v)| {
+        k.eq_ignore_ascii_case("REFRACT")
+            && match v {
+                Value::Number(n) => n.as_i64().unwrap_or(0) != 0,
+                Value::Bool(b) => *b,
+                Value::String(s) => s.trim().parse::<i64>().unwrap_or(0) != 0,
+                _ => false,
+            }
+    })
+}
+
+fn is_static_child(child: &frame_scene::ParticleChild) -> bool {
+    !child.name.is_empty()
+        && child
+            .child_type
+            .as_deref()
+            .is_none_or(|t| t.eq_ignore_ascii_case("static") || t.is_empty())
+}
+
+/// Plan the framebuffer before creating any bind groups. Mirror the loader's
+/// attachment rules: a plain parent can have a refractive child (and vice versa).
+pub(crate) fn needs_refraction(assets: &SceneAssetSource, path: &str) -> bool {
+    fn visit(assets: &SceneAssetSource, path: &str, depth: u8) -> bool {
+        let Some(def) = assets
+            .read_text(path)
+            .and_then(|s| ParticleDefinition::parse_str(&s).ok())
+        else {
+            return false;
+        };
+        first_pass(assets, &def).as_ref().is_some_and(refracts)
+            || (depth < MAX_CHILD_DEPTH
+                && def
+                    .children
+                    .iter()
+                    .flatten()
+                    .any(|child| is_static_child(child) && visit(assets, &child.name, depth + 1)))
+    }
+    visit(assets, path, 0)
+}
+
 impl ParticleLayer {
     /// Loads a `particles/*.json` preset (and its material/texture) and prepares its GPU resources.
     #[allow(clippy::too_many_arguments)]
@@ -1260,7 +1314,7 @@ impl ParticleLayer {
         seed: u64,
         depth: u8,
     ) -> Option<(Self, bool)> {
-        if depth > 4 {
+        if depth > MAX_CHILD_DEPTH {
             return None;
         }
         let json = assets.read_text(particle_path)?;
@@ -1270,13 +1324,7 @@ impl ParticleLayer {
         ov.count *= density;
 
         // Load material & texture (including optional TEXS spritesheet UV frames).
-        let mat_pass = def
-            .material
-            .as_deref()
-            .and_then(|p| assets.read_text(p))
-            .and_then(|txt| MaterialDefinition::parse_str(&txt).ok())
-            .and_then(|m| m.passes.into_iter().next())
-            .unwrap_or_default();
+        let mat_pass = first_pass(assets, &def).unwrap_or_default();
 
         // Resolve `mat_pass.usershadervalues` (`{ "<user_prop_key>": "<shader_material_key>" }`).
         let mut effective_color = color;
@@ -1411,16 +1459,7 @@ impl ParticleLayer {
         }
         let renderer_kind = parse_renderer(&def.renderer);
 
-        let has_refract_combo = mat_pass.combos.iter().any(|(k, v)| {
-            k.eq_ignore_ascii_case("REFRACT")
-                && match v {
-                    Value::Number(n) => n.as_i64().unwrap_or(0) != 0,
-                    Value::Bool(b) => *b,
-                    Value::String(s) => s.trim().parse::<i64>().unwrap_or(0) != 0,
-                    _ => false,
-                }
-        });
-        let uses_refract = has_refract_combo && refract_bg_rt.is_some();
+        let uses_refract = refracts(&mat_pass) && refract_bg_rt.is_some();
         let mut normal_mode = 0.0f32;
         let normal_texture = if uses_refract {
             mat_pass
@@ -1669,14 +1708,7 @@ impl ParticleLayer {
         let mut children = Vec::new();
         if let Some(child_defs) = def.children.as_ref() {
             for (ci, child_def) in child_defs.iter().enumerate() {
-                if child_def.name.is_empty() {
-                    continue;
-                }
-                let is_static_child = child_def
-                    .child_type
-                    .as_deref()
-                    .is_none_or(|t| t.eq_ignore_ascii_case("static") || t.is_empty());
-                if !is_static_child {
+                if !is_static_child(child_def) {
                     continue;
                 }
                 let c_origin = child_def
@@ -1869,7 +1901,19 @@ impl ParticleLayer {
     /// (`REFRACT=1`), requiring a scene snapshot copy prior to drawing.
     #[must_use]
     pub fn needs_scene_capture(&self) -> bool {
-        self.uses_refract || self.children.iter().any(|c| c.layer.needs_scene_capture())
+        (self.last_self_count.get() != 0 && self.uses_refract)
+            || self.children.iter().any(|c| c.layer.needs_scene_capture())
+    }
+
+    /// A queued draw may still need the previous layer's snapshot. Check attached
+    /// emitters too, even when this parent has no live instances of its own.
+    pub(crate) fn reads_snapshot(&self, target: &GpuTexture) -> bool {
+        (self.last_self_count.get() != 0
+            && self
+                .refract_bg_texture
+                .as_ref()
+                .is_some_and(|t| t.texture == target.texture))
+            || self.children.iter().any(|c| c.layer.reads_snapshot(target))
     }
 
     /// Spawns a fresh runtime particle instance sharing this template's compiled pipeline and texture

@@ -3882,34 +3882,18 @@ impl SceneRenderer {
                 .iter()
                 .any(|o| o.kind() == SceneObjectKind::Model3D && o.reflected == Some(true));
 
+        let has_dynamic_layer_scripts = scene_has_dynamic_layer_scripts(&doc);
         let needs_refract_particles = doc.objects.iter().any(|obj| {
-            let visible = obj
-                .visible
-                .as_ref()
-                .and_then(|d| dynamic_to_bool(d, &user_props))
-                .unwrap_or(true);
-            if !visible || obj.kind() != SceneObjectKind::Particle {
+            if obj.kind() != SceneObjectKind::Particle
+                || !(has_dynamic_layer_scripts
+                    || obj_is_visible(obj, &user_props)
+                    || obj_can_become_visible(obj))
+            {
                 return false;
             }
             obj.particle
                 .as_deref()
-                .and_then(|p| assets.read_text(p))
-                .and_then(|txt| frame_scene::ParticleDefinition::parse_str(&txt).ok())
-                .and_then(|def| def.material)
-                .and_then(|m| assets.read_text(&m))
-                .and_then(|txt| MaterialDefinition::parse_str(&txt).ok())
-                .and_then(|mat| mat.passes.into_iter().next())
-                .is_some_and(|pass| {
-                    pass.combos.iter().any(|(k, v)| {
-                        k.eq_ignore_ascii_case("REFRACT")
-                            && match v {
-                                Value::Number(n) => n.as_i64().unwrap_or(0) != 0,
-                                Value::Bool(b) => *b,
-                                Value::String(s) => s.trim().parse::<i64>().unwrap_or(0) != 0,
-                                _ => false,
-                            }
-                    })
-                })
+                .is_some_and(|path| crate::particles::needs_refraction(assets, path))
         });
 
         let has_color_adjust = !quality.color.is_identity();
@@ -3934,7 +3918,6 @@ impl SceneRenderer {
             tracing::warn!(requested=?quality.scene_aa, actual=?scene_aa, "Antialiasing fallback for this adapter/scene");
         }
         SCENE_SAMPLES.set(samples);
-        let has_dynamic_layer_scripts = scene_has_dynamic_layer_scripts(&doc);
         let needs_scene_pixels = active_bloom
             || has_color_adjust
             || needs_reflection
@@ -4007,17 +3990,14 @@ impl SceneRenderer {
             (None, target_format)
         };
 
-        let refract_bg_rt = if needs_refract_particles && let Some(ref rt) = scene_rt {
-            Some(Arc::new(GpuTexture::render_target(
-                gpu,
-                rt.texture_size.0,
-                rt.texture_size.1,
-                OFFSCREEN_FORMAT,
-                "scene-refract-bg-snapshot",
-            )))
-        } else {
-            None
-        };
+        // A refraction snapshot lives only from a copy through its particle draw.
+        // Pre-copies flush the batch; may_read_target also protects this slot from
+        // a later independent effect running ahead of the queued particles.
+        let mut rt_pool = RenderTargetPool::default();
+        let refract_bg_rt = scene_rt
+            .as_ref()
+            .filter(|_| needs_refract_particles)
+            .map(|rt| rt_pool.get_or_alloc(gpu, rt.texture_size, 0));
 
         let msaa_view = scene_rt.as_ref().filter(|_| samples > 1).map(|rt| {
             gpu.device()
@@ -4153,8 +4133,6 @@ impl SceneRenderer {
                 | SceneObjectKind::Other => None,
             }
         });
-
-        let mut rt_pool = RenderTargetPool::default();
 
         let fallback_white = Arc::new(GpuTexture::solid_rgba(
             gpu,
@@ -8993,8 +8971,8 @@ impl SceneRenderer {
                     Self::ModelSubmesh { submesh } => submesh.pass.samples(PassInput::Own, target),
                     // Opaque bind groups, so keep a conservative barrier.
                     Self::DynamicImage { .. } => true,
-                    // Plain text and particles never read from the layer effect pool.
-                    Self::Particle { .. } | Self::Text { .. } => false,
+                    Self::Particle { layer, .. } => layer.reads_snapshot(target),
+                    Self::Text { .. } => false,
                 }
             }
         }
@@ -9306,6 +9284,30 @@ impl SceneRenderer {
                         continue;
                     }
                     let pl = &pn.layer;
+                    let origin = pn.origin.get();
+                    let scale = pn.scale.get();
+                    let angles = pn.angles.get();
+                    let [px, py] = parallax_shift.moved(origin, pl.parallax_depth);
+                    let local = Mat4::mul(
+                        Mat4::translate(px, py, origin[2]),
+                        Mat4::mul(
+                            Mat4::rotate_euler_xyz(angles[0], angles[1], angles[2]),
+                            Mat4::scale(scale[0], scale[1], scale[2]),
+                        ),
+                    );
+                    let model = Mat4::mul(pn.parent_transform.get(), local);
+                    let world_mvp = Mat4::mul(vp, model);
+                    let p_ctx = ParticleFrameContext {
+                        mvp: world_mvp.0,
+                        model: model.0,
+                        vp: vp.0,
+                        eye_position,
+                        view_right,
+                        view_up,
+                        view_forward,
+                        cursor_world: cursor_norm.map(|_| cursor_world),
+                    };
+                    let inst_count = pl.update_and_upload(gpu, &p_ctx, time_sec);
                     if pl.needs_scene_capture()
                         && let (Some(src_rt), Some(dst_rt)) = (&self.scene_rt, &self.refract_bg_rt)
                         && src_rt.texture_size == dst_rt.texture_size
@@ -9337,30 +9339,6 @@ impl SceneRenderer {
                             },
                         );
                     }
-                    let origin = pn.origin.get();
-                    let scale = pn.scale.get();
-                    let angles = pn.angles.get();
-                    let [px, py] = parallax_shift.moved(origin, pl.parallax_depth);
-                    let local = Mat4::mul(
-                        Mat4::translate(px, py, origin[2]),
-                        Mat4::mul(
-                            Mat4::rotate_euler_xyz(angles[0], angles[1], angles[2]),
-                            Mat4::scale(scale[0], scale[1], scale[2]),
-                        ),
-                    );
-                    let model = Mat4::mul(pn.parent_transform.get(), local);
-                    let world_mvp = Mat4::mul(vp, model);
-                    let p_ctx = ParticleFrameContext {
-                        mvp: world_mvp.0,
-                        model: model.0,
-                        vp: vp.0,
-                        eye_position,
-                        view_right,
-                        view_up,
-                        view_forward,
-                        cursor_world: cursor_norm.map(|_| cursor_world),
-                    };
-                    let inst_count = pl.update_and_upload(gpu, &p_ctx, time_sec);
                     if inst_count > 0 {
                         pending_draws.push(SceneOutputDraw::Particle {
                             layer: pl,
@@ -17646,6 +17624,76 @@ void main() {
 
         let diff = compare_rgba_images(64, 64, &frame_t0, &frame_t1, None).unwrap();
         assert!(diff.mae > 30.0);
+    }
+
+    #[test]
+    fn hidden_glass_particles_sample_the_scene_on_their_first_draw() {
+        let gpu = headless_gpu();
+        let tex = build_synthetic_tex_v3(0, 0, 4, 4, 4, 4, -1, false, &[255; 64]);
+        // Refraction shifts the vertical red/blue boundary to the left.
+        let stripes = [
+            255, 0, 0, 255, 255, 0, 0, 255, 0, 0, 255, 255, 0, 0, 255, 255,
+        ]
+        .repeat(4);
+        let bg = build_synthetic_tex_v3(0, 0, 4, 4, 4, 4, -1, false, &stripes);
+        let make = |visible, particle| {
+            let scene = serde_json::json!({
+                "general":{"orthogonalprojection":{"width":64,"height":64}},
+                "objects":[{"name":"Stripes","image":"models/bg.json","origin":"32 32 0","size":"64 64"},
+                    {"id":10,"name":"Glass","particle":particle,"origin":"32 32 0",
+                    "visible":{"value":visible,"script":"export function update(v) {return v || engine.runtime > 0.5;}"}}]
+            }).to_string();
+            load_test_scene(
+                &gpu,
+                &[
+                    ("scene.json", scene.as_bytes()),
+                    ("models/bg.json", br#"{"material":"materials/bg.json"}"#),
+                    (
+                        "materials/bg.json",
+                        br#"{"passes":[{"shader":"genericimage2","textures":["bg"]}]}"#,
+                    ),
+                    ("materials/bg.tex", &bg),
+                    (
+                        "particles/parent.json",
+                        br#"{"maxcount":1,"emitter":[{"name":"boxrandom","rate":0}],
+                    "children":[{"name":"particles/glass.json","type":"static"}]}"#,
+                    ),
+                    (
+                        "particles/glass.json",
+                        br#"{
+                    "material":"materials/glass.json","maxcount":4,
+                    "emitter":[{"name":"boxrandom","rate":0,"instantaneous":1,"distancemax":"0 0 0"}],
+                    "initializer":[{"name":"lifetimerandom","min":5,"max":5},
+                                   {"name":"sizerandom","min":24,"max":24}],
+                    "renderer":[{"name":"sprite"}]}"#,
+                    ),
+                    (
+                        "materials/glass.json",
+                        br#"{"passes":[{"combos":{"REFRACT":1},"textures":["glass","glass"],
+                    "constantshadervalues":{"refractamount":0.2},"blending":"translucent"}]}"#,
+                    ),
+                    ("materials/glass.tex", &tex),
+                ],
+            )
+        };
+        let draw = |r: &SceneRenderer, t| r.render_to_rgba(&gpu, 64, 64, t, None).unwrap();
+        let reference = draw(&make(true, "particles/glass.json"), 0.6);
+        for path in ["particles/glass.json", "particles/parent.json"] {
+            let hidden = make(false, path);
+            let plain = draw(&hidden, 0.1);
+            let glass = draw(&hidden, 0.6);
+            assert!(glass != plain);
+            assert!(glass == reference);
+            assert!(color_at(&glass, 30, 32)[2] > color_at(&plain, 30, 32)[2]);
+            let SceneNode::Particle(p) = hidden.nodes.last().unwrap() else {
+                panic!("missing particle")
+            };
+            assert!(
+                p.layer
+                    .reads_snapshot(hidden.refract_bg_rt.as_ref().unwrap())
+            );
+            assert!(!p.layer.reads_snapshot(hidden.scene_rt.as_ref().unwrap()));
+        }
     }
 
     #[test]
