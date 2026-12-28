@@ -7,6 +7,11 @@ pub mod animated_color;
 pub mod assets;
 pub mod compare;
 pub mod context;
+#[cfg(target_os = "linux")]
+#[path = "linux/plasma.rs"]
+mod plasma;
+pub use context::WallpaperTarget;
+pub use wgpu::Instance;
 #[cfg(windows)]
 mod d3d11_blt;
 pub mod error;
@@ -19,6 +24,7 @@ pub mod music_palette;
 #[path = "linux/music_text.rs"]
 mod music_text;
 pub mod particles;
+mod pass_pipeline;
 mod property_gif;
 pub mod puppet;
 pub mod scene_renderer;

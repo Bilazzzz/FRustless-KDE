@@ -30,7 +30,7 @@ pub enum UiRequest {
     Bootstrap,
     /// Persist and apply the selected UI language immediately.
     SetLanguage {
-        /// Language code (`"en"`, `"zh-CN"`, `"tr"`, `"es"`, `"ar"`, or `"ru"`).
+        /// Language code (`"en"`, `"zh-CN"`, `"tr"`, `"es"`, `"ar"`, `"fa"`, or `"ru"`).
         language: String,
     },
     /// Re-scan Steam Workshop, WE default presets, and custom directories.
@@ -134,6 +134,9 @@ pub enum UiRequest {
         position_x: Option<f32>,
         #[serde(default)]
         position_y: Option<f32>,
+        /// How much closer the picture is shown, `1.0..=3.0`.
+        #[serde(default)]
+        zoom: Option<f32>,
         /// When a video stops: `-1` never, `0` after playing once, else after that many seconds.
         #[serde(default)]
         stop_after: Option<i32>,
@@ -171,11 +174,21 @@ pub enum UiRequest {
         /// Rotate in random order, when changed.
         #[serde(default)]
         shuffle: Option<bool>,
+        #[serde(default)]
+        change_on_start: Option<bool>,
+    },
+    /// Persist the user's own keyboard shortcuts.
+    SaveShortcuts {
+        /// All of them.
+        shortcuts: Vec<frame_scene::Shortcut>,
     },
     /// Persist the folders the library is sorted into.
     SaveFolders {
         /// All user-defined folders.
         folders: Vec<NamedPlaylist>,
+        /// Whether "All" leaves out the wallpapers that are in a folder.
+        #[serde(default)]
+        hide_in_all: Option<bool>,
     },
     /// Advance to the next wallpaper in the active playlist or library immediately.
     NextWallpaper,
@@ -209,6 +222,8 @@ pub enum UiRequest {
     },
     /// Restore all user-hidden library wallpapers (#77).
     RestoreHiddenWallpapers,
+    /// Add the folders and screen playlists of Wallpaper Engine to the library (#224).
+    ImportWallpaperEngine,
     /// Import one or more files or folders dropped onto the `frame-ui` window via Drag & Drop.
     ImportDroppedPaths {
         /// Absolute Windows paths dropped by the user.
@@ -258,6 +273,9 @@ pub enum UiRequest {
         /// Pause whenever running on laptop battery power.
         #[serde(default)]
         pause_on_battery: Option<bool>,
+        /// Pause while Windows 11's Energy Saver is on.
+        #[serde(default)]
+        pause_on_energy_saver: Option<bool>,
         /// Unload scene GPU textures and swapchains while paused to free VRAM (#27).
         #[serde(default)]
         pause_free_memory: Option<bool>,
@@ -311,11 +329,14 @@ pub enum UiRequest {
         playlist_favorites_only: Option<bool>,
         /// Shuffle playlist rotation order.
         playlist_shuffle: Option<bool>,
-        /// UI language code (`"en"`, `"zh-CN"`, `"tr"`, `"es"`, `"ar"`, or `"ru"`).
+        /// UI language code (`"en"`, `"zh-CN"`, `"tr"`, `"es"`, `"ar"`, `"fa"`, or `"ru"`).
         #[serde(default)]
         language: Option<String>,
         /// Optional manual WE `assets/` path override.
         we_assets_override: Option<String>,
+        /// Proxy YouTube is reached through, empty for none.
+        #[serde(default)]
+        youtube_proxy: Option<String>,
         /// Extra custom library directories.
         extra_library_dirs: Vec<String>,
     },
@@ -733,6 +754,8 @@ pub struct UiWallpaperItem {
     pub position_x: f32,
     /// The same from top to bottom.
     pub position_y: f32,
+    /// How much closer the picture is shown, `1.0..=3.0`.
+    pub zoom: f32,
     /// When a video stops: `-1` never, `0` after playing once, else after that many seconds.
     pub stop_after: i32,
 }
@@ -864,7 +887,7 @@ impl UiMusicSettingsDto {
 pub struct UiSettingsDto {
     /// Host operating system (`"windows"` or `"linux"`), used by the UI for platform wording.
     pub platform: &'static str,
-    /// UI language code (`"en"`, `"zh-CN"`, `"tr"`, `"es"`, `"ar"`, or `"ru"`).
+    /// UI language code (`"en"`, `"zh-CN"`, `"tr"`, `"es"`, `"ar"`, `"fa"`, or `"ru"`).
     pub language: String,
     /// Quality preset identifier (`"low"`, `"medium"`, `"high"`, `"ultra"`, or `"custom"`).
     pub quality_preset: String,
@@ -898,6 +921,8 @@ pub struct UiSettingsDto {
     pub pause_on_battery_saver: bool,
     /// Pause whenever running on laptop battery power.
     pub pause_on_battery: bool,
+    /// Pause while Windows 11's Energy Saver is on.
+    pub pause_on_energy_saver: bool,
     /// Unload scene GPU memory while paused ("Stop (free memory)").
     pub pause_free_memory: bool,
     /// Show the last picture of the wallpaper while it loads again.
@@ -918,6 +943,10 @@ pub struct UiSettingsDto {
     pub playlists: Vec<NamedPlaylist>,
     /// Folders the library is sorted into.
     pub library_folders: Vec<NamedPlaylist>,
+    /// The user's own keyboard shortcuts.
+    pub shortcuts: Vec<frame_scene::Shortcut>,
+    /// Whether "All" leaves out the wallpapers that are in a folder.
+    pub hide_foldered_in_all: bool,
     /// Active named playlist ID (if selected).
     pub active_playlist_id: Option<String>,
     /// Optional per-display playlist and interval overrides (#78).
@@ -952,8 +981,12 @@ pub struct UiSettingsDto {
     pub playlist_favorites_only: bool,
     /// Randomize next playlist wallpaper.
     pub playlist_shuffle: bool,
+    /// Change the wallpaper when the app starts.
+    pub playlist_change_on_start: bool,
     /// Optional WE `assets/` path override.
     pub we_assets_override: Option<String>,
+    /// Proxy YouTube is reached through, empty for none.
+    pub youtube_proxy: String,
     /// Custom library folder paths.
     pub extra_library_dirs: Vec<String>,
     /// Built-in Now Playing / Music wallpaper toggles.
@@ -981,6 +1014,7 @@ impl From<&AppSettings> for UiSettingsDto {
             pause_on_maximized: s.pause_on_maximized,
             pause_on_battery_saver: s.pause_on_battery_saver,
             pause_on_battery: s.pause_on_battery,
+            pause_on_energy_saver: s.pause_on_energy_saver,
             pause_free_memory: s.pause_free_memory,
             wallpaper_cache: s.wallpaper_cache,
             smooth_transition: s.smooth_transition,
@@ -991,6 +1025,8 @@ impl From<&AppSettings> for UiSettingsDto {
             app_rules: s.app_rules.clone(),
             playlists: s.playlists.clone(),
             library_folders: s.library_folders.clone(),
+            shortcuts: s.shortcuts.clone(),
+            hide_foldered_in_all: s.hide_foldered_in_all,
             active_playlist_id: s.active_playlist_id.clone(),
             monitor_playlists: s.monitor_playlists.clone(),
             hidden_count: s.hidden_wallpapers.len(),
@@ -1009,6 +1045,8 @@ impl From<&AppSettings> for UiSettingsDto {
             playlist_interval_minutes: s.playlist_interval_minutes,
             playlist_favorites_only: s.playlist_favorites_only,
             playlist_shuffle: s.playlist_shuffle,
+            playlist_change_on_start: s.playlist_change_on_start,
+            youtube_proxy: s.youtube_proxy.clone(),
             we_assets_override: s
                 .we_assets_override
                 .as_ref()
@@ -1284,6 +1322,7 @@ fn imported_path_to_ui(
             flip_y: disp.flip_y,
             position_x: disp.position_x,
             position_y: disp.position_y,
+            zoom: disp.zoom,
             stop_after: stop_after_to_ui(disp.stop_after),
         });
     }
@@ -1378,6 +1417,7 @@ fn imported_path_to_ui(
         flip_y: disp.flip_y,
         position_x: disp.position_x,
         position_y: disp.position_y,
+        zoom: disp.zoom,
         stop_after: stop_after_to_ui(disp.stop_after),
     })
 }
@@ -1477,6 +1517,7 @@ fn wallpaper_entry_to_ui(
         flip_y: disp.flip_y,
         position_x: disp.position_x,
         position_y: disp.position_y,
+        zoom: disp.zoom,
         stop_after: stop_after_to_ui(disp.stop_after),
     }
 }
@@ -1921,6 +1962,10 @@ mod tests {
         let lang_tr: UiRequest =
             serde_json::from_str(r#"{"cmd":"setLanguage","language":"tr"}"#).unwrap();
         assert!(matches!(lang_tr, UiRequest::SetLanguage { language } if language == "tr"));
+
+        let lang_fa: UiRequest =
+            serde_json::from_str(r#"{"cmd":"setLanguage","language":"fa"}"#).unwrap();
+        assert!(matches!(lang_fa, UiRequest::SetLanguage { language } if language == "fa"));
 
         let req2: UiRequest = serde_json::from_str(r#"{"cmd":"togglePause"}"#).unwrap();
         assert!(matches!(req2, UiRequest::TogglePause));

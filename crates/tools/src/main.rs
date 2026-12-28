@@ -399,8 +399,14 @@ fn cmd_bench_wgpu_24h2() -> Result<(), String> {
             }
         };
         let pipeline = AnimatedColorPipeline::new(gpu.device(), config_preview.format);
-        let mut mon_surface = match MonitorSurface::new(&gpu, &pipeline, raw_surface, 1280, 720, 0)
-        {
+        let mut mon_surface = match MonitorSurface::new(
+            &gpu,
+            &pipeline,
+            frame_render::WallpaperTarget::Native(raw_surface),
+            1280,
+            720,
+            0,
+        ) {
             Ok(s) => s,
             Err(err) => {
                 println!("  FAIL MonitorSurface::new: {err}\n");
@@ -425,7 +431,9 @@ fn cmd_bench_wgpu_24h2() -> Result<(), String> {
         }
         let elapsed = t0.elapsed();
 
-        mon_surface.resize(&gpu, 1920, 1080);
+        mon_surface
+            .resize(&gpu, 1920, 1080)
+            .map_err(|e| e.to_string())?;
         let resize_ok = mon_surface
             .render_animated_frame(&gpu, &pipeline, 1.0, Some((0.25, 0.75)))
             .is_ok();
@@ -447,6 +455,20 @@ fn cmd_bench_wgpu_24h2() -> Result<(), String> {
 }
 
 #[cfg(any(windows, target_os = "linux"))]
+unsafe fn wallpaper_target(
+    instance: &frame_render::Instance,
+    window: &frame_desktop_host::WallpaperWindow,
+) -> frame_render::Result<frame_render::WallpaperTarget> {
+    #[cfg(target_os = "linux")]
+    if let Some(target) = window.plasma_shm_target() {
+        return Ok(frame_render::WallpaperTarget::Plasma(target));
+    }
+    // SAFETY: As required by this function, the host outlives the surface.
+    unsafe { GpuContext::create_surface_for_window(instance, window) }
+        .map(frame_render::WallpaperTarget::Native)
+}
+
+#[cfg(any(windows, target_os = "linux"))]
 struct RenderBundle {
     gpu: GpuContext,
     pipeline: AnimatedColorPipeline,
@@ -464,18 +486,18 @@ impl RenderBundle {
         let instance = GpuContext::create_instance(gpu_cfg);
         // SAFETY: `RenderBundle` is always dropped before `DesktopHost` (and cleared on hotplug
         // before removed windows are dropped).
-        let first_surface = unsafe { GpuContext::create_surface_for_window(&instance, first_win) }
+        let first_surface =
+            unsafe { crate::wallpaper_target(&instance, first_win) }.map_err(|e| e.to_string())?;
+        let gpu = GpuContext::new(instance, first_surface.compatible_surface(), gpu_cfg)
             .map_err(|e| e.to_string())?;
-        let gpu =
-            GpuContext::new(instance, Some(&first_surface), gpu_cfg).map_err(|e| e.to_string())?;
-        let first_cfg = gpu
-            .build_surface_config(
-                &first_surface,
+        let format = first_surface
+            .color_format(
+                &gpu,
                 first_win.monitor().bounds.width(),
                 first_win.monitor().bounds.height(),
             )
             .map_err(|e| e.to_string())?;
-        let pipeline = AnimatedColorPipeline::new(gpu.device(), first_cfg.format);
+        let pipeline = AnimatedColorPipeline::new(gpu.device(), format);
 
         let mut surfaces = HashMap::with_capacity(windows.len());
         let first_ms = MonitorSurface::new(
@@ -491,7 +513,7 @@ impl RenderBundle {
 
         for (idx, win) in windows.iter().enumerate().skip(1) {
             // SAFETY: `surfaces` is strictly dropped before `host` drops its windows.
-            let surf = unsafe { GpuContext::create_surface_for_window(gpu.instance(), win) }
+            let surf = unsafe { crate::wallpaper_target(gpu.instance(), win) }
                 .map_err(|e| e.to_string())?;
             let ms = MonitorSurface::new(
                 &gpu,
@@ -527,12 +549,11 @@ impl RenderBundle {
             let w = win.monitor().bounds.width();
             let h = win.monitor().bounds.height();
             if let Some(ms) = self.surfaces.get_mut(name) {
-                ms.resize(&self.gpu, w, h);
+                ms.resize(&self.gpu, w, h).map_err(|e| e.to_string())?;
             } else {
                 // SAFETY: `self.surfaces` is cleared before `host` drops windows.
-                let surf =
-                    unsafe { GpuContext::create_surface_for_window(self.gpu.instance(), win) }
-                        .map_err(|e| e.to_string())?;
+                let surf = unsafe { crate::wallpaper_target(self.gpu.instance(), win) }
+                    .map_err(|e| e.to_string())?;
                 let ms = MonitorSurface::new(&self.gpu, &self.pipeline, surf, w, h, idx)
                     .map_err(|e| e.to_string())?;
                 self.surfaces.insert(name.to_string(), ms);
@@ -646,8 +667,12 @@ fn cmd_run_color(args: &[String]) -> Result<(), String> {
         }
 
         if !events.topology_diff.is_empty() || events.explorer_reattached {
+            for lost in &events.topology_diff.removed {
+                bundle.surfaces.remove(lost);
+            }
             bundle.sync_with_host(&host)?;
             unpainted = unpainted_monitors(&host);
+            owe_new_windows_a_frame(&mut unpainted, &events.topology_diff);
         }
 
         if bundle.gpu.is_device_lost() {
@@ -736,6 +761,46 @@ pub(crate) fn unpainted_monitors(host: &DesktopHost) -> std::collections::HashSe
         .iter()
         .map(|w| w.monitor().device_name.clone())
         .collect()
+}
+
+/// How long a changed display is given to be drawn again before its memory is given back.
+#[cfg(any(windows, target_os = "linux"))]
+const DISPLAY_SETTLES: Duration = Duration::from_secs(4);
+
+/// Called on every turn of a wallpaper's loop with whether the displays just changed, as they do
+/// when a game takes the screen over. Drawing the wallpaper again pages back in what a pause had
+/// given back, so a little later it is given back once more (#199).
+#[cfg(any(windows, target_os = "linux"))]
+pub(crate) fn trim_after_display_change(changed: bool) {
+    thread_local!(static CHANGED_AT: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) });
+    let mut changed_at = CHANGED_AT.get();
+    if trim_is_due(changed, Instant::now(), &mut changed_at) {
+        frame_desktop_host::trim_process_working_set();
+    }
+    CHANGED_AT.set(changed_at);
+}
+
+/// Whether it is time for that, keeping in `changed_at` when the last change still to be
+/// answered was. A further change starts the wait again.
+#[cfg(any(windows, target_os = "linux"))]
+fn trim_is_due(changed: bool, now: Instant, changed_at: &mut Option<Instant>) -> bool {
+    if changed {
+        *changed_at = Some(now);
+    }
+    let due = changed_at.is_some_and(|at| now.duration_since(at) >= DISPLAY_SETTLES);
+    if due {
+        *changed_at = None;
+    }
+    due
+}
+
+/// A window made while the wallpaper runs shows nothing until it is painted, paused or not.
+#[cfg(any(windows, target_os = "linux"))]
+pub(crate) fn owe_new_windows_a_frame(
+    unpainted: &mut std::collections::HashSet<String>,
+    diff: &frame_desktop_host::MonitorTopologyDiff,
+) {
+    unpainted.extend(diff.added.iter().map(|m| m.device_name.clone()));
 }
 
 #[cfg(any(windows, target_os = "linux"))]
@@ -1023,6 +1088,7 @@ fn cmd_run_video(args: &[String]) -> Result<(), String> {
         flip_x: display_ov.flip_x,
         flip_y: display_ov.flip_y,
         position: (display_ov.position_x, display_ov.position_y),
+        zoom: display_ov.zoom,
         // A video that is to play once must be able to reach its end.
         loop_file: display_ov.stop_after != Some(0),
         d3d11_adapter,
@@ -1211,6 +1277,7 @@ fn cmd_run_video(args: &[String]) -> Result<(), String> {
         }
 
         let events = host.poll_events(check_pause).map_err(|e| e.to_string())?;
+        crate::trim_after_display_change(!events.topology_diff.is_empty());
         if events.quit_requested {
             break;
         }
@@ -1595,6 +1662,7 @@ fn run_media_with_builtin_webview(
             last_pause_check = Instant::now();
         }
         let events = host.poll_events(check_pause).map_err(|e| e.to_string())?;
+        crate::trim_after_display_change(!events.topology_diff.is_empty());
         if events.quit_requested {
             break;
         }
@@ -2071,6 +2139,32 @@ fn print_help() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[cfg(any(windows, target_os = "linux"))]
+    fn memory_is_given_back_once_a_changed_display_has_settled() {
+        let start = Instant::now();
+        let mut changed_at = None;
+        assert!(!trim_is_due(false, start, &mut changed_at));
+        assert!(!trim_is_due(true, start, &mut changed_at));
+        assert!(!trim_is_due(
+            false,
+            start + DISPLAY_SETTLES / 2,
+            &mut changed_at
+        ));
+        // Another change starts the wait again.
+        assert!(!trim_is_due(true, start + DISPLAY_SETTLES, &mut changed_at));
+        assert!(trim_is_due(
+            false,
+            start + DISPLAY_SETTLES * 2,
+            &mut changed_at
+        ));
+        assert!(!trim_is_due(
+            false,
+            start + DISPLAY_SETTLES * 4,
+            &mut changed_at
+        ));
+    }
 
     #[cfg(target_os = "linux")]
     #[test]

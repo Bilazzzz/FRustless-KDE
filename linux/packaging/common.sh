@@ -108,7 +108,7 @@ install_tree() {
 
     local file
     local plugin="io.github.Bilazzzz.frustless_kde.wallpaper"
-    for file in metadata.json contents/ui/{main,Display}.qml contents/ui/bridge/{Desktop.qml,qmldir}; do
+    for file in metadata.json contents/ui/{main,Display,config}.qml contents/ui/bridge/{Desktop.qml,qmldir}; do
         install -Dm644 "$REPO_DIR/linux/plasma/$plugin/$file" "$usr/share/plasma/wallpapers/$plugin/$file"
     done
     "$REPO_DIR/linux/plasma/build-input.sh" "$usr/share/plasma/wallpapers/$plugin/contents/ui"

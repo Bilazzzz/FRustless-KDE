@@ -12,7 +12,7 @@ use std::time::Instant;
 #[cfg(target_os = "linux")]
 use crate::linux::output::{DeviceSinkBuilder, MixerDeviceSink};
 use rodio::mixer::Mixer;
-use rodio::{Decoder, Player, Source};
+use rodio::{Decoder, Player};
 #[cfg(not(target_os = "linux"))]
 use rodio::{DeviceSinkBuilder, MixerDeviceSink};
 
@@ -116,13 +116,18 @@ fn decodes(bytes: &Track, layer: &str) -> bool {
 }
 
 fn append_track(player: &Player, bytes: &Track, repeat: bool, layer: &str) -> bool {
-    match Decoder::new(Cursor::new(Arc::clone(bytes))) {
-        Ok(src) if repeat => player.append(src.repeat_infinite()),
-        Ok(src) => player.append(src),
-        Err(err) => {
-            tracing::warn!(layer, error = %err, "failed to decode scene sound track");
-            return false;
-        }
+    // Source::repeat_infinite caches all decoded PCM (about 22 MiB/minute
+    // for stereo 48 kHz), and one copy per voice. Rewind the immutable,
+    // seekable encoded track instead, without touching disk or the device.
+    let data = Cursor::new(Arc::clone(bytes));
+    let result = if repeat {
+        Decoder::new_looped(data).map(|source| player.append(source))
+    } else {
+        Decoder::new(data).map(|source| player.append(source))
+    };
+    if let Err(err) = result {
+        tracing::warn!(layer, error = %err, "failed to decode scene sound track");
+        return false;
     }
     true
 }
@@ -568,6 +573,29 @@ mod tests {
             .into_iter()
             .filter_map(|(name, playing, _)| playing.then_some(name))
             .collect()
+    }
+
+    #[test]
+    fn a_single_loop_rewinds_without_missing_or_inserting_samples() {
+        let mut tone = spec("markers", SoundPlaybackMode::Loop, false);
+        let samples = 4410;
+        let mut wav = build_minimal_wav_bytes(samples);
+        for (index, sample) in wav[44..].as_chunks_mut::<2>().0.iter_mut().enumerate() {
+            sample.copy_from_slice(&((index as i16 + 1) * 3).to_le_bytes());
+        }
+        // Both sources go through the same Player gain and mixer latency.
+        let mut reference = spec("continuous", SoundPlaybackMode::Single, false);
+        let mut continuous = build_minimal_wav_bytes(samples * 5);
+        continuous[44..].copy_from_slice(&wav[44..].repeat(5));
+        reference.tracks = vec![continuous];
+        tone.tracks = vec![wav];
+        let (_player, output) = detached(vec![tone]);
+        let (_control, expected) = detached(vec![reference]);
+        let n = samples as usize * 4;
+        let expected: Vec<_> = expected.take(n).collect();
+        assert_eq!(expected.len(), n);
+        assert!(expected.iter().any(|&sample| sample > 0.3));
+        assert!(output.take(n).eq(expected));
     }
 
     #[test]

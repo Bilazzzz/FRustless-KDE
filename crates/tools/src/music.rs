@@ -84,7 +84,7 @@ impl MusicRenderBundle {
             let mw = win.monitor().bounds.width().max(1);
             let mh = win.monitor().bounds.height().max(1);
             // SAFETY: `surfaces` are always dropped before `DesktopHost` drops windows.
-            let surf = unsafe { GpuContext::create_surface_for_window(gpu.instance(), win) }
+            let surf = unsafe { crate::wallpaper_target(gpu.instance(), win) }
                 .map_err(|e| e.to_string())?;
             let ms = SceneMonitorSurface::new(&gpu, surf, mw, mh).map_err(|e| e.to_string())?;
             surfaces.insert(dev, ms);
@@ -129,12 +129,11 @@ impl MusicRenderBundle {
             let mw = win.monitor().bounds.width().max(1);
             let mh = win.monitor().bounds.height().max(1);
             if let Some(ms) = self.surfaces.get_mut(dev) {
-                ms.resize(&self.gpu, mw, mh);
+                ms.resize(&self.gpu, mw, mh).map_err(|e| e.to_string())?;
             } else {
                 // SAFETY: `surfaces` are dropped before `host`.
-                let surf =
-                    unsafe { GpuContext::create_surface_for_window(self.gpu.instance(), win) }
-                        .map_err(|e| e.to_string())?;
+                let surf = unsafe { crate::wallpaper_target(self.gpu.instance(), win) }
+                    .map_err(|e| e.to_string())?;
                 let ms =
                     SceneMonitorSurface::new(&self.gpu, surf, mw, mh).map_err(|e| e.to_string())?;
                 self.surfaces.insert(dev.clone(), ms);
@@ -437,17 +436,22 @@ pub(crate) fn cmd_run_music(args: &[String]) -> Result<(), String> {
                 last_pause_check = Instant::now();
             }
             let ev = host.poll_events(check_pause).map_err(|e| e.to_string())?;
+            crate::trim_after_display_change(!ev.topology_diff.is_empty());
             if ev.quit_requested {
                 break None;
             }
             if !ev.topology_diff.is_empty()
                 && let Some(ref mut bundle) = bundle_opt
             {
+                for lost in &ev.topology_diff.removed {
+                    bundle.surfaces.remove(lost);
+                }
                 bundle.sync_with_host(&host)?;
                 bundle
                     .renderer
                     .update_media(&bundle.gpu, smtc_monitor.latest());
                 unpainted = crate::unpainted_monitors(&host);
+                crate::owe_new_windows_a_frame(&mut unpainted, &ev.topology_diff);
             }
 
             let all_paused = manual_paused

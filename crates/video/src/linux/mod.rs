@@ -21,6 +21,7 @@ use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, Raw
 
 pub(crate) use hwdec::set_high_performance;
 pub(crate) use render::RenderThread;
+pub use shm::{ShmBuffers, Target as ShmTarget};
 pub use software::{SoftwareFrame, SoftwareVideo};
 pub use still::{StillPicture, render_still_picture};
 
@@ -152,6 +153,9 @@ fn configure(handle: &MpvHandle, config: &VideoPlayerConfig) -> Result<()> {
     }
     if config.stream_mode {
         crate::stream_options::apply(handle, config.stream_include_audio)?;
+        if let Some(ref proxy) = config.http_proxy {
+            crate::player::use_proxy(handle, proxy)?;
+        }
     }
     for (opt, val) in BACKEND_OPTIONS {
         handle.set_option_string(opt, val)?;
@@ -173,6 +177,11 @@ fn configure(handle: &MpvHandle, config: &VideoPlayerConfig) -> Result<()> {
     let scale = config.scale_mode.mpv_properties();
     handle.set_option_string("keepaspect", scale.keepaspect)?;
     handle.set_option_string("panscan", scale.panscan)?;
+    if let Some(zoom) = crate::player::mpv_zoom(config.zoom)
+        && let Err(err) = handle.set_option_string("video-zoom", &zoom)
+    {
+        tracing::debug!(error = %err, "zoom not applied");
+    }
     handle.set_option_string("video-unscaled", scale.video_unscaled)?;
     Ok(())
 }

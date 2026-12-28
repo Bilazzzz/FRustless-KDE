@@ -194,8 +194,8 @@ pub struct TextQuadRenderer {
     pipeline: Arc<TextPipeline>,
     uniform_buffer: wgpu::Buffer,
     last_uniforms: Cell<TextUniforms>,
-    // Hidden scene labels only need metrics for scripts. Effects and the public
-    // constructors always materialize their texture before handing it out.
+    // Hidden labels only need metrics for scripts. The public constructors
+    // materialize their texture before handing it out.
     initial_extent: (u32, u32),
     gpu_res: RefCell<Option<TextGpuResources>>,
     last_text: RefCell<Option<String>>,
@@ -529,6 +529,13 @@ impl<'a> SceneText<'a> {
             };
             (tw, th)
         };
+        let drop = center_drop(&font.for_text(""), &config);
+        let target_h = if drop > 0.0 {
+            // Only a box tight around its lines grows, evenly, which leaves the text in place.
+            target_h.max(line_h * config.max_rows.unwrap_or(1) as f32 + 2.0 * drop + 8.0)
+        } else {
+            target_h
+        };
         let tex_width = (target_w.ceil() as u32).clamp(16, 4096);
         let tex_height = (target_h.ceil() as u32).clamp(16, 2048);
 
@@ -582,7 +589,7 @@ impl<'a> SceneText<'a> {
             text_size: Cell::new(box_size),
         };
 
-        if tint_in_shader && !fixed_size {
+        if tint_in_shader || fixed_size {
             // Compute bounds even for invisible layers, including the original
             // growth from a placeholder wider than the authored box.
             let initial = renderer.initial_text();
@@ -629,18 +636,34 @@ impl TextQuadRenderer {
         initial_text: String,
         user_props: &std::collections::BTreeMap<String, Value>,
     ) -> Result<Self, String> {
-        SceneText::new(gpu, target_format, depth_stencil, assets, user_props).layer(
-            obj,
-            initial_text,
-            true,
-            false,
-        )
+        let renderer = SceneText::new(gpu, target_format, depth_stencil, assets, user_props)
+            .layer(obj, initial_text, true, false)?;
+        renderer.sync_text_if_changed(gpu, renderer.initial_text());
+        Ok(renderer)
     }
 
     /// Returns the initial text string from `scene.json`.
     #[must_use]
     pub fn initial_text(&self) -> &str {
         &self.config.initial_text
+    }
+
+    /// A fixed-size first pass can be compiled before a hidden label is painted.
+    /// Keep the exact shader metadata, but bind the real pixels before first use.
+    pub(crate) fn binding_stub(&self, white: &GpuTexture) -> Arc<GpuTexture> {
+        debug_assert!(self.fixed_size);
+        Arc::new(GpuTexture {
+            texture_size: self.initial_extent,
+            image_size: self.initial_extent,
+            natural_size: self.initial_extent,
+            format: if self.pipeline.mask {
+                wgpu::TextureFormat::R8Unorm
+            } else {
+                wgpu::TextureFormat::Rgba8Unorm
+            },
+            sampler: self.pipeline.sampler.clone(),
+            ..white.clone()
+        })
     }
 
     /// Returns a shared handle to the backing `GpuTexture` (stable when created with `new_for_effects`).
@@ -683,7 +706,11 @@ impl TextQuadRenderer {
         }
         (
             extent.0.max((w.ceil() as u32 + 16).clamp(16, 4096)),
-            extent.1.max((h.ceil() as u32 + 12).clamp(16, 2048)),
+            extent.1.max(
+                ((h + 2.0 * center_drop(&self.font.for_text(text), &self.config)).ceil() as u32
+                    + 12)
+                    .clamp(16, 2048),
+            ),
         )
     }
 
@@ -696,7 +723,9 @@ impl TextQuadRenderer {
     #[must_use]
     pub fn text_bounds(&self) -> (f32, f32, f32, f32) {
         let [width, height] = self.text_size.get();
-        self.aligned_bounds(width, height)
+        let (x0, x1, y0, y1) = self.aligned_bounds(width, height);
+        let drop = center_drop(&self.font.for_text(""), &self.config);
+        (x0, x1, y0 - drop, y1 - drop)
     }
 
     fn aligned_bounds(&self, qw: f32, qh: f32) -> (f32, f32, f32, f32) {
@@ -832,7 +861,7 @@ impl TextQuadRenderer {
         !is_empty
     }
 
-    /// For the opacity pass only: reproduce the old CPU UNORM conversion, including
+    /// For opacity and direct blend passes: reproduce the old CPU UNORM conversion, including
     /// ties (GPU round can round to even). Tint-only changes need no new glyphs.
     pub(crate) fn coverage_color(&self, color: [f32; 3], brightness: f32) -> Option<[f32; 3]> {
         self.pipeline
@@ -1055,16 +1084,29 @@ fn drawable(text: &str) -> Cow<'_, str> {
 }
 
 /// The system fallback fonts `text` needs, only for printable characters `primary` lacks: CJK
-/// first, then symbols such as the moon signs, which the CJK fonts do not have.
-fn fallbacks_for(primary: &Font, text: &str) -> Vec<Arc<Font>> {
+/// first, then Korean, which the Chinese and Japanese fonts do not have, then symbols such as the
+/// moon signs.
+pub(crate) fn fallbacks_for(primary: &Font, text: &str) -> Vec<Arc<Font>> {
+    // The wide space of Japanese titles is one of the characters a Latin font lacks.
     let mut missing: Vec<char> = text
         .chars()
-        .filter(|&c| !c.is_whitespace() && !c.is_control() && primary.lookup_glyph_index(c) == 0)
+        .filter(|&c| !c.is_control() && primary.lookup_glyph_index(c) == 0)
         .collect();
     let mut fonts = Vec::new();
-    for fallback in [cjk_fallback_font, symbol_fallback_font] {
+    for (index, fallback) in [
+        cjk_fallback_font,
+        korean_fallback_font,
+        symbol_fallback_font,
+    ]
+    .into_iter()
+    .enumerate()
+    {
         if missing.is_empty() {
             break;
+        }
+        if cfg!(target_os = "linux") && index < 2 && !missing.iter().any(|&c| matches!(c as u32, 0x1100..=0x11FF | 0x2E80..=0xA4CF | 0xA960..=0xA97F | 0xAC00..=0xD7FF | 0xF900..=0xFAFF | 0xFF00..=0xFFEF | 0x20000..=0x323AF))
+        {
+            continue;
         }
         let Some(font) = fallback().map(|fallback| fallback.for_text(text)) else {
             continue;
@@ -1076,6 +1118,24 @@ fn fallbacks_for(primary: &Font, text: &str) -> Vec<Arc<Font>> {
         }
     }
     fonts
+}
+
+fn korean_fallback_font() -> Option<&'static LazyFont> {
+    static FALLBACK: OnceLock<Option<LazyFont>> = OnceLock::new();
+    FALLBACK
+        .get_or_init(|| {
+            #[cfg(not(target_os = "linux"))]
+            let path = system_font_path(&[r"C:\Windows\Fonts\malgun.ttf"])?;
+            #[cfg(target_os = "linux")]
+            let path = system_font_path(&["NotoSansKR-Regular.otf"])?;
+            let settings = FontSettings {
+                collection_index: 0,
+                scale: 96.0,
+                ..FontSettings::default()
+            };
+            LazyFont::new(FontSource::File(path), settings).ok()
+        })
+        .as_ref()
 }
 
 fn symbol_fallback_font() -> Option<&'static LazyFont> {
@@ -1114,6 +1174,7 @@ fn cjk_fallback_font() -> Option<&'static LazyFont> {
             let path = system_font_path(&[
                 "NotoSansCJK-Regular.ttc",
                 "NotoSansSC-Regular.otf",
+                "wqy-zenhei.ttc",
                 "DejaVuSans.ttf",
             ])?;
             let settings = FontSettings {
@@ -1128,7 +1189,12 @@ fn cjk_fallback_font() -> Option<&'static LazyFont> {
 
 /// Appends `text` to `layout`, taking each printable character from the first font that has it:
 /// the primary font `fonts[0]`, then the system fallbacks (#93).
-fn append_text_with_fallback(layout: &mut Layout, fonts: &[&Font], text: &str, px_size: f32) {
+pub(crate) fn append_text_with_fallback(
+    layout: &mut Layout,
+    fonts: &[&Font],
+    text: &str,
+    px_size: f32,
+) {
     if fonts.len() < 2 {
         layout.append(fonts, &TextStyle::new(text, px_size, 0));
         return;
@@ -1136,7 +1202,8 @@ fn append_text_with_fallback(layout: &mut Layout, fonts: &[&Font], text: &str, p
     let mut run_start = 0usize;
     let mut run_font_idx = 0usize;
     for (byte_idx, ch) in text.char_indices() {
-        let want_idx = if ch.is_whitespace() {
+        let plain = ch.is_control() || (ch.is_whitespace() && fonts[0].lookup_glyph_index(ch) != 0);
+        let want_idx = if plain {
             0
         } else {
             fonts
@@ -1159,6 +1226,20 @@ fn append_text_with_fallback(layout: &mut Layout, fonts: &[&Font], text: &str, p
             &TextStyle::new(&text[run_start..], px_size, run_font_idx),
         );
     }
+}
+
+/// How far below the middle of its line box vertically centered text stands. Wallpaper Engine
+/// centres what is above the baseline, putting the baseline half an ascender under the middle,
+/// where a line box would also count the descender and the line gap. Top and bottom aligned text
+/// is placed by the line box in both.
+fn center_drop(font: &Font, cfg: &TextLayerConfig) -> f32 {
+    if !matches!(cfg.align_v, TextAlignV::Center) {
+        return 0.0;
+    }
+    let px_size = (cfg.point_size * WE_TEXT_PX_PER_PT).clamp(6.0, 1024.0);
+    font.horizontal_line_metrics(px_size).map_or(0.0, |line| {
+        ((line.new_line_size - line.ascent) * 0.5).max(0.0)
+    })
 }
 
 fn measure_unwrapped_text(font: &Font, cfg: &TextLayerConfig, text: &str) -> (f32, f32) {
@@ -1324,7 +1405,7 @@ impl<'a> GlyphRun<'a> {
 
         let settings = LayoutSettings {
             x: layout_x,
-            y: 0.0,
+            y: center_drop(font, cfg),
             max_width: Some(layout_w.max(8.0)),
             max_height: Some(height as f32),
             horizontal_align,
@@ -1502,13 +1583,34 @@ pub(crate) fn load_system_font_candidates(candidates: &[&str]) -> Option<Vec<u8>
     None
 }
 
+/// The file in the Windows font folder for `name`. Scenes name an installed font as
+/// `systemfont_consolas`, after the family and not after its file; other names are file names.
+#[cfg(not(target_os = "linux"))]
+fn windows_font_file(name: &str) -> String {
+    let Some(family) = name.strip_prefix("systemfont_") else {
+        return name.to_string();
+    };
+    let file = match family {
+        "comicsansms" => "comic.ttf",
+        "consolas" => "consola.ttf",
+        "couriernew" => "cour.ttf",
+        "cambria" => "cambria.ttc",
+        "sansserif" => "micross.ttf",
+        "timesnewroman" => "times.ttf",
+        "trebuchetms" => "trebuc.ttf",
+        other => return format!("{other}.ttf"),
+    };
+    file.to_string()
+}
+
 #[cfg(not(target_os = "linux"))]
 fn load_font_bytes(assets: &SceneAssetSource, font_path: Option<&str>) -> Result<Vec<u8>, String> {
     if let Some(rel) = font_path {
         if let Some(bytes) = assets.read_bytes(rel) {
             return Ok(bytes);
         }
-        if let Some(file_name) = Path::new(rel).file_name() {
+        if let Some(file_name) = Path::new(rel).file_name().and_then(|name| name.to_str()) {
+            let file_name = windows_font_file(file_name);
             let win_candidate = Path::new(r"C:\Windows\Fonts").join(file_name);
             if let Ok(bytes) = std::fs::read(&win_candidate) {
                 return Ok(bytes);
@@ -1538,7 +1640,7 @@ fn system_font_path(candidates: &[&str]) -> Option<PathBuf> {
 
 /// Where Arch, Debian/Ubuntu and Fedora keep the fallback fonts; avoids a fontconfig dependency.
 #[cfg(target_os = "linux")]
-const LINUX_FONT_DIRS: [&str; 8] = [
+const LINUX_FONT_DIRS: [&str; 14] = [
     "/usr/share/fonts/TTF",
     "/usr/share/fonts/truetype/dejavu",
     "/usr/share/fonts/truetype/liberation2",
@@ -1547,6 +1649,12 @@ const LINUX_FONT_DIRS: [&str; 8] = [
     "/usr/share/fonts/dejavu-sans-fonts",
     "/usr/share/fonts/liberation-sans-fonts",
     "/usr/share/fonts/google-noto",
+    "/usr/share/fonts/noto-cjk",
+    "/usr/share/fonts/opentype/noto",
+    "/usr/share/fonts/google-noto-cjk",
+    "/usr/share/fonts/google-noto-sans-cjk-fonts",
+    "/usr/share/fonts/wenquanyi/wqy-zenhei",
+    "/usr/share/fonts/truetype/wqy",
 ];
 
 #[cfg(target_os = "linux")]
@@ -1599,6 +1707,28 @@ fn read_system_font(dirs: &[&Path], font_ref: &str) -> Option<Vec<u8>> {
     let file_name = font_ref.rsplit(['/', '\\']).next()?;
     dirs.iter()
         .find_map(|dir| std::fs::read(dir.join(file_name)).ok())
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn cjk_collection_loads_real_glyphs_on_demand() {
+    let Some(path) = system_font_path(&["NotoSansCJK-Regular.ttc"]) else {
+        return;
+    };
+    let bytes = std::fs::read(path).unwrap();
+    let face = ttf_parser::Face::parse(&bytes, 0).unwrap();
+    let font = cjk_fallback_font().unwrap();
+    let initial = font.for_text("生");
+    let both = font.for_text("死");
+    for (face_font, c) in [(&initial, '生'), (&both, '生'), (&both, '死')] {
+        assert_eq!(
+            face_font.lookup_glyph_index(c),
+            face.glyph_index(c).unwrap().0
+        );
+        assert!(face_font.rasterize(c, 32.0).1.iter().any(|v| *v != 0));
+    }
+    assert_ne!(both.rasterize('生', 32.0), both.rasterize('死', 32.0));
+    assert!(Arc::ptr_eq(&both, &font.for_text("生死")));
 }
 
 #[cfg(all(test, target_os = "linux"))]

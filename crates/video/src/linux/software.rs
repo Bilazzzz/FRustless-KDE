@@ -226,6 +226,11 @@ pub struct SoftwareFrame {
 
 impl SoftwareFrame {
     fn prepare(&mut self, len: usize) -> &mut [u8] {
+        // The first hwdec frame can be much larger than the sized render
+        // target. Don't carry its allocation around the recycle queue forever.
+        if self.bytes.capacity() > (len + ALIGN).saturating_mul(2) {
+            self.bytes = Vec::new();
+        }
         self.bytes.resize(len + ALIGN - 1, 0);
         self.offset = self.bytes.as_ptr().align_offset(ALIGN);
         self.len = len;
@@ -544,6 +549,16 @@ fn memory_file(bytes: &[u8]) -> Result<File> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recycled_decoder_scratch_releases_oversized_storage() {
+        let mut f = SoftwareFrame::default();
+        f.prepare(400_000);
+        f.prepare(100_000);
+        assert!(f.bytes.capacity() < 200_000);
+        assert_eq!(f.pixels().len(), 100_000);
+        assert_eq!(f.pixels().as_ptr().align_offset(ALIGN), 0);
+    }
 
     #[test]
     fn owned_frame_stays_aligned_and_reuses_its_allocation() {

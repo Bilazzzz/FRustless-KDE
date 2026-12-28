@@ -1,4 +1,4 @@
-//! Global shortcuts through the `org.freedesktop.portal.GlobalShortcuts` portal (GNOME 48+).
+//! Global shortcuts through the `org.freedesktop.portal.GlobalShortcuts` portal (KDE, GNOME 48+).
 //! The desktop asks the user to confirm the bindings; the preferred triggers are
 //! `Ctrl+Alt+P`, `Ctrl+Alt+M` and `Ctrl+Alt+N` as on Windows. GNOME stores a yes; the app stores
 //! a no ([`GlobalHotkeys::take_refusal`]). Without the portal shortcuts are unavailable and
@@ -30,6 +30,8 @@ pub enum HotkeyAction {
     ToggleMute,
     /// `Ctrl+Alt+N`: Advance to next wallpaper in active playlist or library.
     NextWallpaper,
+    /// An index into the exact list bound for this session.
+    Custom(usize),
 }
 
 const BINDINGS: [(&str, &str, &str, HotkeyAction); 3] = [
@@ -53,8 +55,64 @@ const BINDINGS: [(&str, &str, &str, HotkeyAction); 3] = [
     ),
 ];
 
-fn action_for(id: &str) -> Option<HotkeyAction> {
-    BINDINGS.iter().find(|b| b.0 == id).map(|b| b.3)
+/// Portal triggers use XKB names rather than the virtual key names in our profile.
+fn trigger(keys: &str) -> Option<String> {
+    let k = frame_scene::parse_shortcut(keys)?;
+    let name = match k.key {
+        0x21 => "Page_Up".into(),
+        0x22 => "Page_Down".into(),
+        0x23..=0x28 => {
+            ["End", "Home", "Left", "Up", "Right", "Down"][(k.key - 0x23) as usize].into()
+        }
+        0x2D => "Insert".into(),
+        0x30..=0x39 | 0x41..=0x5A => char::from_u32(k.key)?.to_ascii_lowercase().to_string(),
+        0x60..=0x69 => format!("KP_{}", k.key - 0x60),
+        0x70..=0x87 => format!("F{}", k.key - 0x6f),
+        _ => return None,
+    };
+    let mut result = String::new();
+    for (include, prefix) in [(k.ctrl, "CTRL+"), (k.alt, "ALT+"), (k.shift, "SHIFT+")] {
+        if include {
+            result.push_str(prefix);
+        }
+    }
+    result.push_str(&name);
+    Some(result)
+}
+
+struct Binding {
+    id: String,
+    description: String,
+    trigger: String,
+    action: HotkeyAction,
+}
+
+fn bindings(custom: &[String]) -> Vec<Binding> {
+    let mut all: Vec<_> = BINDINGS
+        .iter()
+        .map(|&(id, description, trigger, action)| Binding {
+            id: id.into(),
+            description: description.into(),
+            trigger: trigger.into(),
+            action,
+        })
+        .collect();
+    for (at, keys) in custom.iter().enumerate() {
+        if let Some(trigger) = trigger(keys) {
+            // Desktops can remember user overrides across sessions. Key by chord, not
+            // row order: removing one shortcut must not move its trigger to another.
+            all.push(Binding {
+                id: format!(
+                    "playlist-{}",
+                    trigger.replace('+', "-").to_ascii_lowercase()
+                ),
+                description: format!("Playlist shortcut ({keys})"),
+                trigger,
+                action: HotkeyAction::Custom(at),
+            });
+        }
+    }
+    all
 }
 
 /// The request object path the portal derives from our bus name and `handle_token`.
@@ -77,13 +135,15 @@ struct Session {
 pub struct GlobalHotkeys {
     session: Arc<Mutex<Session>>,
     queue: Queue,
+    custom: Vec<String>,
 }
 
 impl GlobalHotkeys {
     /// Binds the default shortcuts on a background thread, which does all talking to the portal
     /// so that a stuck one never delays the caller. Fails only if no thread can be started; a
     /// desktop without the portal is logged once.
-    pub fn register_default() -> Result<Self, String> {
+    pub fn register(custom: Vec<String>) -> Result<Self, String> {
+        let bindings = bindings(&custom);
         let session = Arc::new(Mutex::new(Session::default()));
         let queue = Queue::default();
         let worker_session = Arc::clone(&session);
@@ -91,14 +151,26 @@ impl GlobalHotkeys {
         std::thread::Builder::new()
             .name("frame-hotkeys".into())
             .spawn(move || {
-                if let Err(err) = serve(&worker_session, &worker_queue)
+                if let Err(err) = serve(&worker_session, &worker_queue, &bindings)
                     && !LOGGED_UNAVAILABLE.swap(true, Ordering::Relaxed)
                 {
                     tracing::warn!("global shortcuts are unavailable on this desktop: {err}");
                 }
             })
             .map_err(|e| format!("global shortcuts are unavailable: {e}"))?;
-        Ok(Self { session, queue })
+        Ok(Self {
+            session,
+            queue,
+            custom,
+        })
+    }
+
+    pub fn custom_keys(&self, at: usize) -> Option<&str> {
+        self.custom.get(at).map(String::as_str)
+    }
+
+    pub fn matches_keys(&self, keys: &[String]) -> bool {
+        self.custom == keys
     }
 
     /// Drains the shortcut actions received since the last call.
@@ -129,7 +201,7 @@ impl Drop for GlobalHotkeys {
 }
 
 /// Connects, checks for the portal and runs the session until the connection closes.
-fn serve(session: &Mutex<Session>, queue: &Queue) -> zbus::Result<()> {
+fn serve(session: &Mutex<Session>, queue: &Queue, bindings: &[Binding]) -> zbus::Result<()> {
     let connection = zbus::blocking::connection::Builder::session()?
         .method_timeout(Duration::from_secs(3))
         .build()?;
@@ -158,7 +230,7 @@ fn serve(session: &Mutex<Session>, queue: &Queue) -> zbus::Result<()> {
             "Get",
             &(SHORTCUTS, "version"),
         )
-        .and_then(|_| run_session(&connection, session, queue));
+        .and_then(|_| run_session(&connection, session, queue, bindings));
     let _ = session
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
@@ -208,6 +280,7 @@ fn run_session(
     connection: &Connection,
     shared: &Mutex<Session>,
     queue: &Queue,
+    bindings: &[Binding],
 ) -> zbus::Result<()> {
     let unique = connection
         .unique_name()
@@ -238,14 +311,14 @@ fn run_session(
         .ok_or_else(|| zbus::Error::Failure("no session handle".into()))?;
     let session = OwnedObjectPath::from(ObjectPath::try_from(session.to_owned())?);
 
-    let shortcuts: Vec<(&str, HashMap<&str, Value<'_>>)> = BINDINGS
+    let shortcuts: Vec<(&str, HashMap<&str, Value<'_>>)> = bindings
         .iter()
-        .map(|&(id, description, trigger, _)| {
+        .map(|binding| {
             let data = HashMap::from([
-                ("description", Value::from(description)),
-                ("preferred_trigger", Value::from(trigger)),
+                ("description", Value::from(binding.description.as_str())),
+                ("preferred_trigger", Value::from(binding.trigger.as_str())),
             ]);
-            (id, data)
+            (binding.id.as_str(), data)
         })
         .collect();
     let bind = HashMap::from([("handle_token", Value::from("frame_bind"))]);
@@ -295,12 +368,12 @@ fn run_session(
             HashMap<String, OwnedValue>,
         ) = message.body().deserialize()?;
         if handle == session
-            && let Some(action) = action_for(&id)
+            && let Some(binding) = bindings.iter().find(|b| b.id == id)
         {
             queue
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
-                .push_back(action);
+                .push_back(binding.action);
             crate::window::wake_main_loop();
         }
     }
@@ -318,6 +391,7 @@ mod tests {
     #[test]
     fn a_refusal_is_reported_once() {
         let mut hotkeys = GlobalHotkeys {
+            custom: Vec::new(),
             session: Arc::default(),
             queue: Queue::default(),
         };
@@ -396,7 +470,12 @@ mod tests {
                     .iter()
                     .map(|(id, _)| id.as_str())
                     .collect::<Vec<_>>(),
-                ["toggle-pause", "toggle-mute", "next-wallpaper"]
+                [
+                    "toggle-pause",
+                    "toggle-mute",
+                    "next-wallpaper",
+                    "playlist-ctrl-page_up"
+                ]
             );
             let token = <&str>::try_from(&options["handle_token"]).unwrap();
             let request = request_path(header.sender().unwrap().as_str(), token);
@@ -412,7 +491,13 @@ mod tests {
                 .await
                 .unwrap();
             if !self.refuse {
-                for id in ["toggle-pause", "unknown", "toggle-mute", "next-wallpaper"] {
+                for id in [
+                    "toggle-pause",
+                    "unknown",
+                    "toggle-mute",
+                    "next-wallpaper",
+                    "playlist-ctrl-page_up",
+                ] {
                     connection
                         .emit_signal(
                             None::<&str>,
@@ -457,7 +542,15 @@ mod tests {
             let client = client.clone();
             let queue = Arc::clone(&queue);
             let shared = Arc::clone(&shared);
-            move || tx.send(run_session(&client, &shared, &queue)).unwrap()
+            move || {
+                tx.send(run_session(
+                    &client,
+                    &shared,
+                    &queue,
+                    &bindings(&["Ctrl+PageUp".into()]),
+                ))
+                .unwrap()
+            }
         });
         let result = rx.recv_timeout(Duration::from_secs(3));
         let _ = client.close();
@@ -489,7 +582,8 @@ mod tests {
             [
                 HotkeyAction::TogglePause,
                 HotkeyAction::ToggleMute,
-                HotkeyAction::NextWallpaper
+                HotkeyAction::NextWallpaper,
+                HotkeyAction::Custom(0)
             ]
         );
     }
@@ -497,8 +591,11 @@ mod tests {
     // The actual registration tests use a private bus and do not open desktop dialogs.
     #[test]
     fn maps_ids_and_derives_request_paths() {
-        assert_eq!(action_for("toggle-mute"), Some(HotkeyAction::ToggleMute));
-        assert_eq!(action_for("other"), None);
+        assert_eq!(trigger("Ctrl+PageUp").as_deref(), Some("CTRL+Page_Up"));
+        assert_eq!(trigger("Alt+Num3").as_deref(), Some("ALT+KP_3"));
+        assert_eq!(trigger("Ctrl+Shift+V").as_deref(), Some("CTRL+SHIFT+v"));
+        assert_eq!(trigger("Alt+F4"), None);
+        assert_eq!(trigger("Ctrl+Alt+M"), None);
         assert_eq!(
             request_path(":1.42", "t"),
             "/org/freedesktop/portal/desktop/request/1_42/t"

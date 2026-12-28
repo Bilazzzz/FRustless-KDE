@@ -5,6 +5,7 @@
 //!
 //! Never bundles or copies WE stock assets; reads strictly from the user's installation at runtime.
 
+use std::borrow::Cow;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -158,19 +159,25 @@ impl SceneAssetSource {
     /// Rejects path traversal segments (`..`) to prevent escaping the scene or WE asset roots.
     #[must_use]
     pub fn read_bytes(&self, virtual_path: &str) -> Option<Vec<u8>> {
+        self.asset_bytes(virtual_path).map(Cow::into_owned)
+    }
+
+    /// The loader drops the whole archive after building the scene. Borrow its
+    /// payloads while decoding so each parallel job only owns decoded storage.
+    pub(crate) fn asset_bytes(&self, virtual_path: &str) -> Option<Cow<'_, [u8]>> {
         let norm = normalize_virtual_path(virtual_path)?;
 
         // 1. Scene .pkg archive (case-insensitive match as Windows/WE paths can vary in case).
         if let Some(pkg) = &self.pkg {
             if let Some(bytes) = pkg.get_bytes(&norm) {
-                return Some(bytes.to_vec());
+                return Some(Cow::Borrowed(bytes));
             }
             if let Some(entry) = pkg
                 .entries()
                 .iter()
                 .find(|e| e.normalized_path.eq_ignore_ascii_case(&norm))
             {
-                return Some(pkg.entry_bytes(entry).to_vec());
+                return Some(Cow::Borrowed(pkg.entry_bytes(entry)));
             }
         }
 
@@ -179,7 +186,7 @@ impl SceneAssetSource {
             && let Some(full) = find_asset_file(dir, &norm)
             && let Ok(bytes) = read_file(&full, MAX_ASSET_BYTES)
         {
-            return Some(bytes);
+            return Some(Cow::Owned(bytes));
         }
 
         // 3. User's local Steam WE assets/ directory.
@@ -187,7 +194,7 @@ impl SceneAssetSource {
             && let Some(full) = find_asset_file(we_dir, &norm)
             && let Ok(bytes) = read_file(&full, MAX_ASSET_BYTES)
         {
-            return Some(bytes);
+            return Some(Cow::Owned(bytes));
         }
 
         None
@@ -386,9 +393,14 @@ impl SceneAssetSource {
     /// -> `"materials/FPE Sunny School Day .tex"`), falling back to a trimmed lookup if needed.
     #[must_use]
     pub fn read_texture_bytes(&self, tex_ref: &str) -> Option<(String, Vec<u8>)> {
+        self.texture_bytes(tex_ref)
+            .map(|(name, data)| (name, data.into_owned()))
+    }
+
+    pub(crate) fn texture_bytes(&self, tex_ref: &str) -> Option<(String, Cow<'_, [u8]>)> {
         texture_candidates(tex_ref)
             .into_iter()
-            .find_map(|candidate| self.read_bytes(&candidate).map(|bytes| (candidate, bytes)))
+            .find_map(|candidate| self.asset_bytes(&candidate).map(|bytes| (candidate, bytes)))
     }
 
     /// Resolves a `.tex` texture reference to the first virtual path that exists without reading
@@ -679,6 +691,9 @@ mod tests {
         let (path, bytes) = src.read_texture_bytes("bg").unwrap();
         assert_eq!(path, "materials/bg.tex");
         assert_eq!(bytes, b"TEXDATA");
+        let (_, packed) = src.texture_bytes("BG").unwrap();
+        assert!(matches!(packed, Cow::Borrowed(_)));
+        assert_eq!(packed.as_ref(), bytes);
         assert_eq!(
             src.resolve_texture_path("bg").as_deref(),
             Some("materials/bg.tex")
@@ -748,6 +763,10 @@ mod tests {
         fs::write(dir.join("Shaders/Custom.frag"), b"fragment").unwrap();
         let src = SceneAssetSource::from_parts(None, Some(dir.clone()), None);
         let original = src.read_texture_bytes("wall tile");
+        assert!(matches!(
+            src.texture_bytes("wall tile"),
+            Some((_, Cow::Owned(_)))
+        ));
         let custom_shader = src.has_project_shader("custom");
         let pair = src.read_shader_pair("custom");
 

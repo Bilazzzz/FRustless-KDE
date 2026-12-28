@@ -33,6 +33,8 @@ impl FontSource {
 /// A font and the characters its loaded outlines cover.
 struct Loaded {
     font: Arc<Font>,
+    /// With a sparse CFF character map even missing characters are remembered.
+    sparse_map: bool,
     /// `None` once the whole font is loaded.
     chars: Option<BTreeSet<char>>,
 }
@@ -54,9 +56,18 @@ impl LazyFont {
         let subset = (bytes.len() >= WHOLE_BELOW)
             .then(|| with_only(&bytes, settings.collection_index, &chars))
             .flatten();
-        let (font, chars) = match subset {
-            Some(subset) => (parse(subset, settings, 0)?, Some(chars)),
-            None => (parse(&*bytes, settings, settings.collection_index)?, None),
+        let (font, chars, sparse_map) = match subset {
+            Some(subset) => (parse(subset, settings, 0)?, Some(chars), false),
+            None if bytes.len() >= WHOLE_BELOW
+                && let Some(subset) = sparse_cff(&bytes, settings, &chars) =>
+            {
+                (subset?, Some(chars), true)
+            }
+            None => (
+                parse(&*bytes, settings, settings.collection_index)?,
+                None,
+                false,
+            ),
         };
         // A system font is read from disk again when needed.
         let source = match source {
@@ -67,7 +78,11 @@ impl LazyFont {
         Ok(Self {
             source,
             settings,
-            loaded: Mutex::new(Loaded { font, chars }),
+            loaded: Mutex::new(Loaded {
+                font,
+                chars,
+                sparse_map,
+            }),
         })
     }
 
@@ -81,7 +96,9 @@ impl LazyFont {
         // The character map is complete in a subset too.
         let new: Vec<char> = text
             .chars()
-            .filter(|c| !chars.contains(c) && font.lookup_glyph_index(*c) != 0)
+            .filter(|c| {
+                !chars.contains(c) && (loaded.sparse_map || font.lookup_glyph_index(*c) != 0)
+            })
             .collect();
         if new.is_empty() {
             return font;
@@ -89,6 +106,9 @@ impl LazyFont {
         let mut wanted = chars.clone();
         wanted.extend(new);
         let rebuilt = self.source.read().and_then(|bytes| {
+            if loaded.sparse_map {
+                return sparse_cff(&bytes, self.settings, &wanted)?.ok();
+            }
             let subset = with_only(&bytes, self.settings.collection_index, &wanted)?;
             parse(subset, self.settings, 0).ok()
         });
@@ -152,6 +172,65 @@ fn components(glyph: &[u8]) -> Vec<u16> {
         }
     }
     found
+}
+
+/// CFF collections (e.g. Noto Sans CJK) have no glyf/loca tables. Rather
+/// than splitting intertwined Type 2 subroutines, point the selected face at a
+/// temporary format-12 cmap. fontdue then flattens just those outlines. Keep
+/// the original glyph IDs, metrics, collection index and all outline bytes.
+fn sparse_cff(
+    data: &[u8],
+    mut settings: FontSettings,
+    chars: &BTreeSet<char>,
+) -> Option<Result<Arc<Font>, String>> {
+    let index = settings.collection_index;
+    let face = ttf_parser::Face::parse(data, index).ok()?;
+    face.tables().cff.as_ref()?;
+    let directory = if data.get(..4)? == b"ttcf" {
+        u32_at(data, 12 + 4 * index as usize)? as usize
+    } else {
+        0
+    };
+    let count = usize::from(u16_at(data, directory + 4)?);
+    let cmap = (0..count)
+        .map(|i| directory + 12 + i * 16)
+        .find(|i| data.get(*i..*i + 4) == Some(b"cmap"))?;
+    let mut subset = data.to_vec();
+    subset.resize(data.len().next_multiple_of(4), 0);
+    let start = subset.len();
+    // One Windows Unicode full repertoire subtable. Groups are singletons,
+    // ordered by code point, mapping the same last nonzero entry as fontdue.
+    for word in [1_u32, 0x0003_000A, 12, 0x000C_0000, 0, 0, 0] {
+        subset.extend_from_slice(&word.to_be_bytes());
+    }
+    let mut groups = 0u32;
+    let subtables = face.tables().cmap?.subtables;
+    for &c in chars {
+        let code = u32::from(c);
+        if let Some(id) = subtables
+            .into_iter()
+            .filter_map(|t| t.glyph_index(code))
+            .filter(|id| id.0 != 0)
+            .last()
+        {
+            for word in [code, code, u32::from(id.0)] {
+                subset.extend_from_slice(&word.to_be_bytes());
+            }
+            groups += 1;
+        }
+    }
+    let length = u32::try_from(subset.len() - start).ok()?;
+    subset[start + 16..start + 20].copy_from_slice(&(length - 12).to_be_bytes());
+    subset[start + 24..start + 28].copy_from_slice(&groups.to_be_bytes());
+    subset
+        .get_mut(cmap + 8..cmap + 12)?
+        .copy_from_slice(&u32::try_from(start).ok()?.to_be_bytes());
+    subset
+        .get_mut(cmap + 12..cmap + 16)?
+        .copy_from_slice(&length.to_be_bytes());
+    // This renderer lays out code points, not GSUB runs.
+    settings.load_substitutions = false;
+    Some(parse(subset, settings, index))
 }
 
 /// A copy of one TrueType font of `data` in which only the glyphs for `chars` have outlines.

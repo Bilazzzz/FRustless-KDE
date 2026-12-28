@@ -22,9 +22,9 @@ use frame_audio::{
 };
 use frame_pkg::{MdlFile, TEX_FLAG_CLAMP_UVS, TexFile};
 use frame_scene::{
-    CameraPathsFile, DynamicValue, EffectDefinition, MaterialDefinition, MaterialPass,
-    ModelDefinition, SceneDocument, SceneEffect, SceneObject, SceneObjectKind, parse_vec2_str,
-    parse_vec3_str,
+    CameraPathTrack, CameraPathsFile, DynamicValue, EffectDefinition, MaterialDefinition,
+    MaterialPass, ModelDefinition, SceneDocument, SceneEffect, SceneObject, SceneObjectKind,
+    parse_vec2_str, parse_vec3_str,
 };
 use frame_script::{
     CursorEvent, CursorHit, LAYER_KEY_SEPARATOR, SceneScriptEngine, ScriptCamera, ScriptHandle,
@@ -37,6 +37,7 @@ use crate::assets::SceneAssetSource;
 use crate::context::GpuContext;
 use crate::error::{RenderError, Result, SurfaceAcquireFailure};
 use crate::particles::{ParticleFrameContext, ParticleLayer};
+use crate::pass_pipeline::{Compiler, PassPipeline};
 use crate::property_gif::GifPlayer;
 use crate::puppet::PuppetRig;
 use crate::spritesheet::{ShownSize, SpriteSheet, frame_duration};
@@ -182,6 +183,8 @@ pub struct SceneQualityConfig {
     pub alignment: SceneAlignment,
     /// Which part stays in view when `Cover` cuts the scene, from `0.0` (left or top edge) to `1.0`.
     pub position: [f32; 2],
+    /// How much closer the user wants the scene, on top of its own camera (`1.0` to `3.0`).
+    pub zoom: f32,
     /// Omit `SceneNode::Text` layers during rendering (used for static desktop/lock-screen stills
     /// so clocks, dates, and live readouts do not freeze at capture time).
     pub skip_text: bool,
@@ -201,6 +204,7 @@ impl Default for SceneQualityConfig {
             scene_aa: SceneAa::Off,
             alignment: SceneAlignment::Cover,
             position: [0.5; 2],
+            zoom: 1.0,
             skip_text: false,
             color: ColorAdjustments::default(),
         }
@@ -226,6 +230,7 @@ impl SceneQualityConfig {
             scene_aa: s.scene_aa,
             alignment: SceneAlignment::Cover,
             position: [0.5; 2],
+            zoom: 1.0,
             skip_text: false,
             color: ColorAdjustments::default(),
         }
@@ -333,13 +338,23 @@ const LAYER_BLEND_FRAG_WE: &str = r#"
 
 uniform sampler2D g_Texture0;
 uniform sampler2D g_Texture1;
+#if FRK_TEXT_INPUT
+uniform vec4 g_Color4;
+#endif
 varying vec2 v_TexCoord;
 varying vec3 v_ScreenCoord;
 
 void main() {
     vec2 ndc = v_ScreenCoord.xy / v_ScreenCoord.z;
     vec4 scene = texSample2D(g_Texture1, vec2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5));
+#if FRK_TEXT_INPUT == 1
+    vec4 layer = vec4(g_Color4.rgb, texSample2D(g_Texture0, v_TexCoord).r * g_Color4.a);
+#elif FRK_TEXT_INPUT == 2
     vec4 layer = texSample2D(g_Texture0, v_TexCoord);
+    layer.a *= g_Color4.a;
+#else
+    vec4 layer = texSample2D(g_Texture0, v_TexCoord);
+#endif
     gl_FragColor = vec4(ApplyBlending(BLENDMODE, scene.rgb, layer.rgb, layer.a), scene.a);
 }
 "#;
@@ -450,6 +465,14 @@ fn vs_main(@builtin(vertex_index) idx: u32) -> VsOut {
 
 fn bright_sample(uv: vec2<f32>, thresh: f32) -> vec3<f32> {
     let c = textureSample(src_tex, src_smp, uv).rgb;
+    // In LDR world scenes bloom depends on the brightest component, not
+    // the perceived luma. Dark pixels below threshold must contribute nothing.
+    if params.tint.a == 0.0 {
+        let peak = max(c.r, max(c.g, c.b));
+        let excess = clamp(peak - thresh, 0.0, 1.0);
+        let grey = dot(c, vec3<f32>(0.2989, 0.5870, 0.1140));
+        return max(2.0 * c - vec3<f32>(grey), vec3<f32>(0.0)) * excess;
+    }
     let lum = dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
     let knee = 0.25;
     let soft = clamp((lum - thresh + knee) / (2.0 * knee), 0.0, 1.0);
@@ -1165,14 +1188,95 @@ enum SceneCameraMode {
 }
 
 struct SceneLight {
-    point: bool,
+    kind: LightKind,
     script: Option<ScriptHandle>,
     position: [f32; 3],
     angles: [f32; 3],
+    /// Unit vector a spot or directional light shines along.
+    direction: [f32; 3],
+    /// Cosines of the outer and inner half angle of a spot light.
+    cone: [f32; 2],
+    exponent: f32,
     color: [f32; 3],
     intensity: Cell<f32>,
     radius: f32,
     cast_shadow: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LightKind {
+    Point,
+    Spot,
+    Directional,
+}
+
+/// The light `obj` describes, placed by its parents. `None` when it or a parent is hidden.
+///
+/// The rules were measured against Wallpaper Engine: a light shines along its own `+X` axis,
+/// turned by `angles` like a model, and the cone angles are half angles in degrees.
+fn scene_light(
+    obj: &SceneObject,
+    obj_by_id: &HashMap<u64, &SceneObject>,
+    user_props: &BTreeMap<String, Value>,
+) -> Option<SceneLight> {
+    let shown = |obj: &SceneObject| {
+        obj.visible
+            .as_ref()
+            .and_then(|d| dynamic_to_bool(d, user_props))
+            .unwrap_or(true)
+    };
+    if !shown(obj) || !parents_of(obj, obj_by_id).all(shown) {
+        return None;
+    }
+    let vector = |value: &Option<DynamicValue>, default: [f32; 3]| {
+        value
+            .as_ref()
+            .and_then(|d| dynamic_to_vec3(d, user_props))
+            .unwrap_or(default)
+    };
+    let number = |value: &Option<DynamicValue>, default: f32| {
+        value
+            .as_ref()
+            .and_then(|d| dynamic_to_f32(d, user_props))
+            .unwrap_or(default)
+    };
+    let name = obj.light.as_deref().unwrap_or("").to_ascii_lowercase();
+    let kind = if name.ends_with("spot") {
+        LightKind::Spot
+    } else if name.ends_with("directional") {
+        LightKind::Directional
+    } else {
+        LightKind::Point
+    };
+    let parent = compute_parent_transform(obj.parent, obj_by_id, user_props);
+    let angles = vector(&obj.angles, [0.0; 3]);
+    let position = parent.transform(vector(&obj.origin, [0.0, 0.0, 100.0]));
+    let turned = Mat4::mul(
+        parent,
+        Mat4::rotate_euler_xyz(angles[0], angles[1], angles[2]),
+    );
+    let (from, to) = (
+        turned.transform([0.0; 3]),
+        turned.transform([1.0, 0.0, 0.0]),
+    );
+    let along: [f32; 3] = std::array::from_fn(|i| to[i] - from[i]);
+    let length = along.iter().map(|v| v * v).sum::<f32>().sqrt().max(1e-6);
+    let cosine = |degrees: f32| degrees.clamp(0.0, 89.9).to_radians().cos();
+    let outer = number(&obj.outercone, 30.0);
+    let inner = number(&obj.innercone, 20.0).min(outer - 0.1);
+    Some(SceneLight {
+        script: None,
+        kind,
+        position,
+        angles,
+        direction: along.map(|v| v / length),
+        cone: [cosine(outer), cosine(inner)],
+        exponent: number(&obj.exponent, 2.0).clamp(0.01, 64.0),
+        color: vector(&obj.color, [1.0; 3]),
+        intensity: Cell::new(number(&obj.intensity, 1.0).max(0.0)),
+        radius: number(&obj.radius, 500.0).max(1.0),
+        cast_shadow: obj.castshadow == Some(true),
+    })
 }
 
 #[derive(Debug, Clone)]
@@ -1187,6 +1291,60 @@ struct CompiledCameraKeyframe {
 struct CompiledCameraTrack {
     duration: f32,
     keyframes: Vec<CompiledCameraKeyframe>,
+    curves: Option<CameraCurves>,
+}
+
+/// A shot of the camera as the newer editor writes it: a curve for every value.
+#[derive(Debug, Clone)]
+struct CameraCurves {
+    eye: TimelineTrack,
+    center: TimelineTrack,
+    up: Option<TimelineTrack>,
+    fov: Option<TimelineTrack>,
+}
+
+impl CameraCurves {
+    fn evaluate(&self, time_sec: f32) -> ([f32; 3], [f32; 3], [f32; 3], Option<f32>) {
+        let at = |curve: &TimelineTrack, base: [f32; 3]| {
+            curve.eval_frame(curve.frame_at(time_sec), base)
+        };
+        let up = self
+            .up
+            .as_ref()
+            .map_or([0.0, 1.0, 0.0], |curve| at(curve, [0.0, 1.0, 0.0]));
+        (
+            at(&self.eye, [0.0; 3]),
+            at(&self.center, [0.0; 3]),
+            normalize_vec3(up),
+            self.fov
+                .as_ref()
+                .map(|curve| curve.eval_f32(time_sec, 50.0)),
+        )
+    }
+}
+
+impl CompiledCameraTrack {
+    /// `None` for a shot that is not written as curves.
+    fn from_curves(track: &CameraPathTrack) -> Option<Self> {
+        let timeline = |channels: serde_json::Value| {
+            let mut animation = channels.as_object()?.clone();
+            animation.insert("options".to_string(), track.options.clone());
+            TimelineTrack::from_animation_json(&serde_json::Value::Object(animation))
+        };
+        let eye = timeline(track.eye.clone())?;
+        let center = timeline(track.center.clone())?;
+        let duration = eye.length() / eye.fps();
+        Some(Self {
+            duration: duration.max(1.0 / eye.fps()),
+            keyframes: Vec::new(),
+            curves: Some(CameraCurves {
+                up: timeline(track.up.clone()),
+                fov: timeline(serde_json::json!({ "c0": track.fov })),
+                eye,
+                center,
+            }),
+        })
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -1206,6 +1364,10 @@ impl CompiledCameraPath {
                 continue;
             };
             for tr in parsed.paths {
+                if let Some(track) = CompiledCameraTrack::from_curves(&tr) {
+                    tracks.push(track);
+                    continue;
+                }
                 let mut keyframes: Vec<CompiledCameraKeyframe> = tr
                     .transforms
                     .iter()
@@ -1231,6 +1393,7 @@ impl CompiledCameraPath {
                 tracks.push(CompiledCameraTrack {
                     duration: dur,
                     keyframes,
+                    curves: None,
                 });
             }
         }
@@ -1244,7 +1407,8 @@ impl CompiledCameraPath {
         })
     }
 
-    fn evaluate(&self, time_sec: f32) -> ([f32; 3], [f32; 3], [f32; 3]) {
+    /// Eye, target, up vector and, for curve tracks that have one, field of view.
+    fn evaluate(&self, time_sec: f32) -> ([f32; 3], [f32; 3], [f32; 3], Option<f32>) {
         let mut t = time_sec.rem_euclid(self.total_duration);
         let mut chosen = &self.tracks[0];
         for tr in &self.tracks {
@@ -1254,13 +1418,16 @@ impl CompiledCameraPath {
             }
             t -= tr.duration;
         }
+        if let Some(curves) = &chosen.curves {
+            return curves.evaluate(t);
+        }
         let kfs = &chosen.keyframes;
         if kfs.len() == 1 || t <= kfs[0].timestamp {
-            return (kfs[0].eye, kfs[0].center, normalize_vec3(kfs[0].up));
+            return (kfs[0].eye, kfs[0].center, normalize_vec3(kfs[0].up), None);
         }
         let last = &kfs[kfs.len() - 1];
         if t >= last.timestamp {
-            return (last.eye, last.center, normalize_vec3(last.up));
+            return (last.eye, last.center, normalize_vec3(last.up), None);
         }
         for pair in kfs.windows(2) {
             let (a, b) = (&pair[0], &pair[1]);
@@ -1280,10 +1447,11 @@ impl CompiledCameraPath {
                     lerp3(a.eye, b.eye),
                     lerp3(a.center, b.center),
                     normalize_vec3(lerp3(a.up, b.up)),
+                    None,
                 );
             }
         }
-        (last.eye, last.center, normalize_vec3(last.up))
+        (last.eye, last.center, normalize_vec3(last.up), None)
     }
 }
 
@@ -1294,6 +1462,13 @@ fn normalize_vec3(v: [f32; 3]) -> [f32; 3] {
     } else {
         [0.0, 1.0, 0.0]
     }
+}
+
+/// How far the view can be moved along one side of a scene `whole` units long, of which the
+/// alignment shows `shown`: what `Cover` cuts off, and what the user's `zoom` leaves out.
+fn room_to_move(whole: f32, shown: f32, cover: bool, zoom: f32) -> f32 {
+    let cut = if cover { (whole - shown).max(0.0) } else { 0.0 };
+    cut + shown * (1.0 - 1.0 / zoom)
 }
 
 /// Projection and eye of an orthographic scene that shows `visible` units around `center`.
@@ -1326,6 +1501,213 @@ fn camera_object_look_at(origin: [f32; 3], angles: [f32; 3]) -> ([f32; 3], [f32;
         origin[2] + forward[2],
     ];
     (origin, center, up)
+}
+
+/// Part of a layer's quad, as triangles.
+#[derive(Clone)]
+struct QuadRegion {
+    vertices: wgpu::Buffer,
+    count: u32,
+}
+
+/// Which cells of a grid over the image of a layer its mesh takes something from.
+#[derive(Clone, PartialEq)]
+struct UsedCells(Vec<bool>);
+
+impl UsedCells {
+    const SIDE: usize = 64;
+
+    fn of_mesh(vertices: &[SceneVertex], indices: &[u16]) -> Self {
+        let side = Self::SIDE as f32;
+        let mut cells = vec![false; Self::SIDE * Self::SIDE];
+        for triangle in indices.as_chunks::<3>().0 {
+            let corner = |index: u16| vertices.get(usize::from(index));
+            let [Some(a), Some(b), Some(c)] = triangle.map(corner) else {
+                continue;
+            };
+            // Past the edge, the image repeats its last pixels.
+            let [a, b, c] = [a, b, c].map(|v| v.uv.map(|axis| axis.clamp(0.0, 1.0) * side));
+            let turn = (b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1]);
+            let range = |axis: usize| {
+                let low = a[axis].min(b[axis]).min(c[axis]) as usize;
+                let high = a[axis].max(b[axis]).max(c[axis]) as usize;
+                low.min(Self::SIDE - 1)..=high.min(Self::SIDE - 1)
+            };
+            for y in range(1) {
+                for x in range(0) {
+                    // Out if one side of the triangle leaves the whole cell on its other side.
+                    let outside = [(a, b), (b, c), (c, a)].into_iter().any(|(from, to)| {
+                        let (dx, dy) = (to[0] - from[0], to[1] - from[1]);
+                        (0..4).all(|corner| {
+                            let px = (x + (corner & 1)) as f32 - from[0];
+                            let py = (y + (corner >> 1)) as f32 - from[1];
+                            (dx * py - dy * px) * turn < 0.0
+                        })
+                    });
+                    cells[y * Self::SIDE + x] |= !outside;
+                }
+            }
+        }
+        Self(cells)
+    }
+
+    /// With the cells at `margin` or less, as a fraction of the size of the image, and one more.
+    fn grown(&self, margin: f32) -> Self {
+        let by = (margin * Self::SIDE as f32).ceil() as usize + 1;
+        let along = |cells: &[bool], step: usize, line: usize| {
+            let mut out = vec![false; cells.len()];
+            for first in (0..Self::SIDE).map(|n| n * line) {
+                for at in (0..Self::SIDE).filter(|at| cells[first + at * step]) {
+                    for near in at.saturating_sub(by)..=(at + by).min(Self::SIDE - 1) {
+                        out[first + near * step] = true;
+                    }
+                }
+            }
+            out
+        };
+        Self(along(&along(&self.0, 1, Self::SIDE), Self::SIDE, 1))
+    }
+
+    fn share(&self) -> f32 {
+        self.0.iter().filter(|used| **used).count() as f32 / self.0.len() as f32
+    }
+
+    /// The used part of `quad`, whose image goes from 0 to 1 in `whole`.
+    fn cut(&self, quad: &[SceneVertex], whole: &[SceneVertex]) -> Option<Vec<SceneVertex>> {
+        let corner = |uv: [f32; 2]| {
+            let near = |v: &SceneVertex| (0..2).all(|axis| (v.uv[axis] - uv[axis]).abs() < 1e-4);
+            whole.iter().position(near).map(|at| quad[at])
+        };
+        let origin = corner([0.0, 0.0])?;
+        let (right, down) = (corner([1.0, 0.0])?, corner([0.0, 1.0])?);
+        let at = |x: usize, y: usize| {
+            let [u, v] = [x, y].map(|cell| cell as f32 / Self::SIDE as f32);
+            let mut vertex = origin;
+            for axis in 0..3 {
+                vertex.pos[axis] += u * (right.pos[axis] - origin.pos[axis])
+                    + v * (down.pos[axis] - origin.pos[axis]);
+            }
+            for axis in 0..2 {
+                vertex.uv[axis] +=
+                    u * (right.uv[axis] - origin.uv[axis]) + v * (down.uv[axis] - origin.uv[axis]);
+            }
+            for axis in 0..4 {
+                vertex.uv4[axis] += u * (right.uv4[axis] - origin.uv4[axis])
+                    + v * (down.uv4[axis] - origin.uv4[axis]);
+            }
+            vertex
+        };
+        let mut triangles = Vec::new();
+        for (y, row) in self.0.as_chunks::<{ Self::SIDE }>().0.iter().enumerate() {
+            let mut x = 0;
+            while x < Self::SIDE {
+                let run = row[x..].iter().take_while(|used| **used).count();
+                if run > 0 {
+                    let [a, b] = [at(x, y), at(x + run, y)];
+                    let [c, d] = [at(x, y + 1), at(x + run, y + 1)];
+                    triangles.extend([a, b, c, c, b, d]);
+                }
+                x += run.max(1);
+            }
+        }
+        Some(triangles)
+    }
+}
+
+/// How far from each pixel an effect that writes the image of a layer reads the one before it, as a
+/// fraction of its size. `None` for the effects that are not known here.
+fn effect_reach(
+    shader: &str,
+    combos: &BTreeMap<String, i64>,
+    pass: &CompiledPass,
+    (width, height): (u32, u32),
+) -> Option<f32> {
+    if !pass.scripted_constants.is_empty() || !pass.animated_constants.is_empty() {
+        return None;
+    }
+    let combo = |name: &str| combos.get(name).copied().unwrap_or(0);
+    let number = |name: &str, default: f32| {
+        let Some(value) = pass.constants.get(name) else {
+            return Some(default);
+        };
+        value
+            .as_f64()
+            .map(|number| number as f32)
+            .or_else(|| value.as_str()?.trim().parse().ok())
+            .map(f32::abs)
+    };
+    let reach = match shader.strip_prefix("effects/")? {
+        "opacity" | "pulse" | "tint" | "xray" => 0.0,
+        "shake" => {
+            let most = match combo("AUDIOPROCESSING") {
+                0 => 1.0,
+                _ => 1.0 + number("audioamount", 1.0)?,
+            };
+            number("strength", 0.1)?.powi(2) * most * 1.01
+        }
+        "waterwaves" => number("strength", 0.1)?.powi(2),
+        "cursorripple_combine" => 0.1 * number("ripplestrength", 1.0)?,
+        "foliagesway" if combo("MODE") == 0 => {
+            let aspect = width as f32 / height.max(1) as f32 * number("ratio", 1.0)?;
+            4.0 * 0.005 * number("strength", 0.4)?.powi(2) * aspect.hypot(1.0 / aspect)
+        }
+        _ => return None,
+    };
+    reach.is_finite().then_some(reach)
+}
+
+/// Leaves out of `passes`, which draw the image that a mesh takes its pieces from, the parts of it
+/// that no piece shows and no later pass reads. Meshes tend to use less than half of their image.
+fn draw_only_what_the_mesh_shows(
+    gpu: &GpuContext,
+    passes: &mut [CompiledPass],
+    image_size: (u32, u32),
+    used: &UsedCells,
+    [quad, unpadded]: &[[SceneVertex; 6]; 2],
+) {
+    let mut margin = 0.0;
+    let mut last: Option<(UsedCells, PassGeometry, Option<QuadRegion>)> = None;
+    for pass in passes.iter_mut().rev() {
+        let draws_image = matches!(&pass.target, PassTarget::Offscreen(target) if target.texture_size == image_size);
+        let vertices = match pass.geometry {
+            PassGeometry::LayerQuad if draws_image => Some(quad),
+            PassGeometry::LayerQuadUnpadded if draws_image => Some(unpadded),
+            _ => None,
+        };
+        if let Some(vertices) = vertices {
+            let cells = used.grown(margin);
+            if cells.share() > 0.9 {
+                return;
+            }
+            pass.region = match &last {
+                Some((same, geometry, region)) if *same == cells && *geometry == pass.geometry => {
+                    region.clone()
+                }
+                _ => cells
+                    .cut(vertices, unpadded)
+                    .map(|vertices| quad_region(gpu, &vertices)),
+            };
+            last = Some((cells, pass.geometry, pass.region.clone()));
+        }
+        // From here back, everything may be read.
+        let Some(reach) = pass.reach else { return };
+        margin += reach;
+    }
+}
+
+fn quad_region(gpu: &GpuContext, vertices: &[SceneVertex]) -> QuadRegion {
+    let bytes = SceneVertex::slice_as_bytes(vertices);
+    let buffer = gpu.device().create_buffer(&wgpu::BufferDescriptor {
+        label: Some("quad-region"),
+        size: bytes.len() as u64,
+        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    gpu.queue().write_buffer(&buffer, 0, bytes);
+    QuadRegion {
+        vertices: buffer,
+        count: vertices.len() as u32,
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1799,7 +2181,7 @@ struct CoverSlot {
 }
 
 struct CompiledPass {
-    pipeline: wgpu::RenderPipeline,
+    pipeline: PassPipeline,
     vs_uniforms: CompactStageUniforms,
     fs_uniforms: CompactStageUniforms,
     vs_ubo: Option<wgpu::Buffer>,
@@ -1839,7 +2221,14 @@ struct CompiledPass {
     /// A pass of an effect, whose `g_UserAlpha` is its own setting. In a material it is the
     /// opacity of the layer.
     is_effect: bool,
+    text_snapshot: bool,
     swap: Option<Box<FrameSwap>>,
+    deferred: Option<Box<DeferredInput>>,
+    /// How far from each pixel it may read the image of the layer, as a fraction of its size.
+    /// `None` if it is not known.
+    reach: Option<f32>,
+    /// The part of the layer's quad to draw, if the rest never shows.
+    region: Option<QuadRegion>,
 }
 
 /// How a pass does without the effects before its own while all of them are hidden.
@@ -1867,6 +2256,63 @@ struct BoundTextures {
     textures: Vec<Arc<GpuTexture>>,
     vs_bind_group: wgpu::BindGroup,
     fs_bind_group: wgpu::BindGroup,
+}
+
+/// Only the first input of a private pass can be deferred. The compiler
+/// sees the original dimensions, formats and frame table even while hidden.
+struct DeferredInput {
+    source: DeferredSource,
+    resident: OnceCell<BoundTextures>,
+}
+
+enum DeferredSource {
+    Text,
+    /// Keep the original encoded TEX, not decoded pixels or a path which may
+    /// disappear if Steam updates the wallpaper while it is running.
+    Sheet {
+        encoded: Cell<Vec<u8>>,
+        key: String,
+        shown: Vec<ShownSize>,
+    },
+}
+
+impl DeferredInput {
+    fn new(source: DeferredSource) -> Box<Self> {
+        Box::new(Self {
+            source,
+            resident: OnceCell::new(),
+        })
+    }
+
+    fn bind(&self, gpu: &GpuContext, layer: &PreparedLayer, white: &Arc<GpuTexture>) {
+        self.resident.get_or_init(|| {
+            let pass = &layer.passes[0];
+            let mut inputs = pass.textures.clone();
+            inputs[0] = match &self.source {
+                DeferredSource::Text => layer
+                    .text_source
+                    .as_ref()
+                    .expect("text source")
+                    .0
+                    .gpu_texture(),
+                DeferredSource::Sheet {
+                    encoded,
+                    key,
+                    shown,
+                } => {
+                    // Exactly the same immutable bytes and viewport as the successful
+                    // load. No file access, resampling policy or mip selection change.
+                    let tex =
+                        TexFile::from_bytes(&encoded.take()).expect("previously validated TEXS");
+                    let sheet = SpriteSheet::load(gpu, &tex, key, shown)
+                        .expect("previously uploaded single-page TEXS");
+                    tracing::debug!(sheet = %key, "Restored atlas for first visible frame");
+                    Arc::clone(&sheet.pages[0])
+                }
+            };
+            pass.bind_textures(gpu.device(), inputs, white)
+        });
+    }
 }
 
 type TexturePair = (Arc<GpuTexture>, Arc<GpuTexture>);
@@ -1956,6 +2402,7 @@ impl CompiledPass {
             PassInput::Untouched => swap.and_then(|s| s.untouched.as_ref()).or(untouched),
         }
         .or_else(|| swap.and_then(|s| s.bound.as_ref()))
+        .or_else(|| self.deferred.as_ref()?.resident.get())
     }
 
     fn samples(&self, input: PassInput, texture: &GpuTexture) -> bool {
@@ -2529,7 +2976,12 @@ impl PreparedLayer {
         }
         let mut sources = HashSet::new();
         if let Some((text, _)) = &self.text_source {
-            sources.insert(Arc::as_ptr(&text.gpu_texture()));
+            let source = if let Some(pass) = self.passes.first().filter(|p| p.deferred.is_some()) {
+                Arc::as_ptr(&pass.textures[0])
+            } else {
+                Arc::as_ptr(&text.gpu_texture())
+            };
+            sources.insert(source);
         }
         for (i, pass) in self.passes.iter().enumerate() {
             let PassTarget::Offscreen(target) = &pass.target else {
@@ -2968,6 +3420,8 @@ pub struct SceneRenderer {
     position: [f32; 2],
     /// How far `position` moves the view from the middle, in scene units.
     position_shift: Cell<[f32; 2]>,
+    /// The user's zoom, apart from `zoom`, which the scene's camera and scripts change.
+    user_zoom: f32,
     skip_text: bool,
     camera_mode: SceneCameraMode,
     camera_path: Option<CompiledCameraPath>,
@@ -3135,6 +3589,29 @@ impl SceneRenderer {
         max_viewport: Option<(u32, u32)>,
         quality: SceneQualityConfig,
     ) -> Result<Self> {
+        REFUSED_PIPELINES.with_borrow_mut(HashSet::clear);
+        loop {
+            let shared = SharedPipelines::begin();
+            let renderer = Self::load_once(gpu, assets, target_format, max_viewport, quality)?;
+            let refused = shared.compile();
+            if refused.is_empty() {
+                return Ok(renderer);
+            }
+            // Loading again without them leaves the scene as if each had failed on its own.
+            for (key, error) in refused {
+                tracing::warn!("a pass is left out: {error}");
+                REFUSED_PIPELINES.with_borrow_mut(|known| known.insert(key));
+            }
+        }
+    }
+
+    fn load_once(
+        gpu: &GpuContext,
+        assets: &SceneAssetSource,
+        target_format: wgpu::TextureFormat,
+        max_viewport: Option<(u32, u32)>,
+        quality: SceneQualityConfig,
+    ) -> Result<Self> {
         let scale_f = f32::from(quality.render_scale_percent.clamp(50, 100)) / 100.0;
         let scaled_viewport = max_viewport.map(|(w, h)| {
             (
@@ -3181,12 +3658,14 @@ impl SceneRenderer {
                 .unwrap_or((1920, 1080)),
             None => (1920, 1080),
         };
-        let active_cam_obj = doc
-            .objects
-            .iter()
+        let visible_cameras = || {
+            doc.objects
+                .iter()
+                .filter(|o| o.camera.is_some() && obj_is_visible(o, &user_props))
+        };
+        let active_cam_obj = visible_cameras()
             .find(|o| o.camera.as_deref() == Some("default"))
-            .or_else(|| doc.objects.iter().find(|o| o.camera.is_some()))
-            .filter(|o| obj_is_visible(o, &user_props));
+            .or_else(|| visible_cameras().next());
 
         let mut camera_path_files: Vec<String> = Vec::new();
         if let Some(cam_obj) = active_cam_obj
@@ -3454,17 +3933,21 @@ impl SceneRenderer {
         if scene_aa != quality.scene_aa {
             tracing::warn!(requested=?quality.scene_aa, actual=?scene_aa, "Antialiasing fallback for this adapter/scene");
         }
-        let _shared_pipelines = SharedPipelines::begin(samples);
+        SCENE_SAMPLES.set(samples);
+        let has_dynamic_layer_scripts = scene_has_dynamic_layer_scripts(&doc);
         let needs_scene_pixels = active_bloom
             || has_color_adjust
             || needs_reflection
             || needs_refract_particles
             || doc.objects.iter().any(|obj| {
-                let visible = obj
-                    .visible
-                    .as_ref()
-                    .and_then(|d| dynamic_to_bool(d, &user_props))
-                    .unwrap_or(true);
+                // A script can show a blended layer on a later frame. A direct
+                // swapchain does not expose the background pixels it needs.
+                let visible = has_dynamic_layer_scripts
+                    || obj_is_visible(obj, &user_props)
+                    || obj_can_become_visible(obj);
+                if visible && obj.kind() == SceneObjectKind::Text {
+                    return text_blend_mode(obj).is_some();
+                }
                 if !visible || obj.kind() != SceneObjectKind::ImageOrModel {
                     return false;
                 }
@@ -3644,8 +4127,6 @@ impl SceneRenderer {
         } else {
             None
         };
-
-        let has_dynamic_layer_scripts = scene_has_dynamic_layer_scripts(&doc);
 
         // Index objects by ID so parent-child transform and visibility chains can be resolved cleanly.
         let obj_by_id: HashMap<u64, &SceneObject> = doc
@@ -4313,7 +4794,24 @@ impl SceneRenderer {
                     .filter(|effect| effect_is_used(effect, &user_props))
                     .collect();
 
-                if !visible_text_effects.is_empty() {
+                // With no intervening effect, restore R8 coverage or scale
+                // RGBA opacity directly in the blend, not via another target.
+                let blend_input = if !visible_text_effects.is_empty() {
+                    BlendInput::Image
+                } else if obj.opaquebackground.unwrap_or(false) {
+                    BlendInput::TextRgba
+                } else {
+                    BlendInput::GlyphMask
+                };
+                let text_blend =
+                    text_blend_mode(obj)
+                        .zip(scene_rt.as_ref())
+                        .and_then(|(mode, scene)| {
+                            layer_blend_shaders(assets, mode, &obj.name, blend_input)
+                                .map(|shaders| (shaders, Arc::clone(scene)))
+                        });
+                // Effects and blending both work on the text drawn into its own texture.
+                if !visible_text_effects.is_empty() || text_blend.is_some() {
                     // Run an initial `update()` evaluation for scripted effect-bearing Text layers
                     // so dynamic date/clock strings (`| T U E S D A Y |`, `22 DEC 2026`) size the
                     // backing effect texture accurately on frame 0 instead of wrapping inside the
@@ -4332,111 +4830,140 @@ impl SceneRenderer {
                             .alpha
                             .as_ref()
                             .is_some_and(|value| value.has_script() || value.has_animation());
-                    match text_layers.layer(obj, effective_text.clone(), true, !is_always_opaque) {
+                    match text_layers.layer(
+                        obj,
+                        effective_text.clone(),
+                        true,
+                        matches!(blend_input, BlendInput::GlyphMask) || !is_always_opaque,
+                    ) {
                         Ok(renderer) => {
                             let init_tint = [
                                 color[0] * brightness,
                                 color[1] * brightness,
                                 color[2] * brightness,
                             ];
-                            let _ = renderer.sync_text_tinted_if_changed(
-                                gpu,
-                                &effective_text,
-                                init_tint,
-                            );
-                            let text_tex = renderer.gpu_texture();
+                            // Blend-only labels have exactly one reader of the glyphs
+                            // (opacity or blend). An effect may introduce other readers.
+                            let defer_text = !init_vis
+                                && visible_text_effects.is_empty()
+                                && text_blend.is_some();
+                            let text_tex = if defer_text {
+                                renderer.binding_stub(&fallback_white)
+                            } else {
+                                renderer.sync_text_tinted_if_changed(
+                                    gpu,
+                                    &effective_text,
+                                    init_tint,
+                                );
+                                renderer.gpu_texture()
+                            };
                             let (x0, x1, y0, y1) = renderer.quad_bounds();
                             let (rt_w, rt_h) = cap_rt_dimensions_to(
                                 text_tex.texture_size.0,
                                 text_tex.texture_size.1,
                                 rt_max_dim,
                             );
-                            let ping_a = rt_pool.get_or_alloc(gpu, (rt_w, rt_h), 0);
-                            let ping_b = rt_pool.get_or_alloc(gpu, (rt_w, rt_h), 1);
-                            let eff_layer_info = ScriptLayerInfo {
-                                name: obj.name.clone(),
-                                origin,
-                                scale,
-                                angles,
-                                alpha,
-                                visible: init_vis,
-                                color,
-                                text: effective_text,
-                                tex_frame: None,
-                                alignment: obj.alignment.clone(),
-                                ..Default::default()
-                            };
-                            let opacity_pass = if is_always_opaque {
-                                None
-                            } else {
-                                let (vs_meta, fs_meta) = translate_we_shader_pair(
-                                    FALLBACK_SPRITE_VERT_WE,
-                                    if text_tex.format == wgpu::TextureFormat::R8Unorm {
-                                        TEXT_MASK_OPACITY_FRAG_WE
-                                    } else {
-                                        TEXT_OPACITY_FRAG_WE
-                                    },
-                                    &BTreeMap::new(),
-                                    |_| None,
-                                )
-                                .map_err(|err| RenderError::ShaderCompile(err.to_string()))?;
-                                Some(build_compiled_pass(
-                                    gpu.device(),
-                                    &format!("text-opacity-{}", obj.name),
-                                    vs_meta,
-                                    fs_meta,
-                                    vec![Arc::clone(&text_tex)],
-                                    &[],
-                                    BTreeMap::new(),
-                                    Vec::new(),
-                                    Vec::new(),
-                                    OFFSCREEN_FORMAT,
-                                    wgpu::BlendState::REPLACE,
-                                    wgpu::ColorWrites::ALL,
-                                    None,
-                                    Some("nocull"),
-                                    PassGeometry::LayerQuad,
-                                    PassTarget::Offscreen(Arc::clone(&ping_a)),
-                                    Vec::new(),
-                                    &fallback_white,
-                                )?)
-                            };
                             let mut switched_effects = Vec::new();
-                            let (eff_passes, _final_rt, _used_direct) = build_layer_effect_passes(
-                                gpu,
-                                assets,
-                                &obj.name,
-                                &visible_text_effects,
-                                &ping_a,
-                                &ping_b,
-                                opacity_pass.is_none().then_some(&text_tex),
-                                &mut rt_pool,
-                                rt_max_dim,
-                                scene_rt.as_ref(),
-                                (rt_w, rt_h),
-                                PassTarget::SceneOutput,
-                                scene_draw_format,
-                                make_depth_stencil(
-                                    has_depth,
-                                    false,
-                                    wgpu::CompareFunction::LessEqual,
-                                ),
-                                Some("translucent"),
-                                false,
-                                false,
-                                &user_props,
-                                &doc.objects,
-                                (ortho_w, ortho_h),
-                                &eff_layer_info,
-                                &scripted_timelines,
-                                &mut script_engine,
-                                &mut tex_cache,
-                                &fallback_white,
-                                max_uncompressed_tex_dim,
-                                &mut switched_effects,
-                                &mut stats,
-                            );
-                            if !eff_passes.is_empty() {
+                            let (opacity_pass, mut eff_passes, source) = if visible_text_effects
+                                .is_empty()
+                            {
+                                (None, Vec::new(), text_tex)
+                            } else {
+                                let ping_a = rt_pool.get_or_alloc(gpu, (rt_w, rt_h), 0);
+                                let ping_b = rt_pool.get_or_alloc(gpu, (rt_w, rt_h), 1);
+                                let eff_layer_info = ScriptLayerInfo {
+                                    name: obj.name.clone(),
+                                    origin,
+                                    scale,
+                                    angles,
+                                    alpha,
+                                    visible: init_vis,
+                                    color,
+                                    text: effective_text,
+                                    tex_frame: None,
+                                    alignment: obj.alignment.clone(),
+                                    ..Default::default()
+                                };
+                                let opacity_pass = if is_always_opaque {
+                                    None
+                                } else {
+                                    let (vs_meta, fs_meta) = translate_we_shader_pair(
+                                        FALLBACK_SPRITE_VERT_WE,
+                                        if text_tex.format == wgpu::TextureFormat::R8Unorm {
+                                            TEXT_MASK_OPACITY_FRAG_WE
+                                        } else {
+                                            TEXT_OPACITY_FRAG_WE
+                                        },
+                                        &BTreeMap::new(),
+                                        |_| None,
+                                    )
+                                    .map_err(|err| RenderError::ShaderCompile(err.to_string()))?;
+                                    Some(build_compiled_pass(
+                                        gpu.device(),
+                                        &format!("text-opacity-{}", obj.name),
+                                        vs_meta,
+                                        fs_meta,
+                                        vec![Arc::clone(&text_tex)],
+                                        &[],
+                                        BTreeMap::new(),
+                                        Vec::new(),
+                                        Vec::new(),
+                                        OFFSCREEN_FORMAT,
+                                        wgpu::BlendState::REPLACE,
+                                        wgpu::ColorWrites::ALL,
+                                        None,
+                                        Some("nocull"),
+                                        PassGeometry::LayerQuad,
+                                        PassTarget::Offscreen(Arc::clone(&ping_a)),
+                                        Vec::new(),
+                                        &fallback_white,
+                                    )?)
+                                };
+                                let (eff_passes, final_rt, _used_direct) =
+                                    build_layer_effect_passes(
+                                        gpu,
+                                        assets,
+                                        &obj.name,
+                                        &visible_text_effects,
+                                        &ping_a,
+                                        &ping_b,
+                                        opacity_pass.is_none().then_some(&text_tex),
+                                        &mut rt_pool,
+                                        rt_max_dim,
+                                        scene_rt.as_ref(),
+                                        (rt_w, rt_h),
+                                        PassTarget::SceneOutput,
+                                        scene_draw_format,
+                                        make_depth_stencil(
+                                            has_depth,
+                                            false,
+                                            wgpu::CompareFunction::LessEqual,
+                                        ),
+                                        Some("translucent"),
+                                        false,
+                                        text_blend.is_some(),
+                                        &user_props,
+                                        &doc.objects,
+                                        (ortho_w, ortho_h),
+                                        &eff_layer_info,
+                                        &scripted_timelines,
+                                        &mut script_engine,
+                                        &mut tex_cache,
+                                        &fallback_white,
+                                        max_uncompressed_tex_dim,
+                                        &mut switched_effects,
+                                        &mut stats,
+                                    );
+                                let source = if !eff_passes.is_empty() {
+                                    final_rt
+                                } else if opacity_pass.is_some() {
+                                    Arc::clone(&ping_a)
+                                } else {
+                                    Arc::clone(&text_tex)
+                                };
+                                (opacity_pass, eff_passes, source)
+                            };
+                            if !eff_passes.is_empty() || text_blend.is_some() {
                                 let quad_verts = build_quad_from_bounds(x0, x1, y0, y1, [1.0, 1.0]);
                                 let vertex_buffer =
                                     gpu.device().create_buffer(&wgpu::BufferDescriptor {
@@ -4463,6 +4990,33 @@ impl SceneRenderer {
                                     color,
                                     alpha,
                                 );
+                                if let Some(((vs_meta, fs_meta), scene)) = text_blend {
+                                    let mut blend = build_layer_blend_pass(
+                                        gpu,
+                                        &mut rt_pool,
+                                        &obj.name,
+                                        vs_meta,
+                                        fs_meta,
+                                        source,
+                                        scene,
+                                        scene_draw_format,
+                                        make_depth_stencil(
+                                            has_depth,
+                                            false,
+                                            wgpu::CompareFunction::Always,
+                                        ),
+                                        PassGeometry::LayerQuadUnpadded,
+                                        &fallback_white,
+                                    )?;
+                                    blend.text_snapshot = true;
+                                    eff_passes.push(blend);
+                                }
+                                let mut passes: Vec<_> =
+                                    opacity_pass.into_iter().chain(eff_passes).collect();
+                                if defer_text {
+                                    passes[0].deferred =
+                                        Some(DeferredInput::new(DeferredSource::Text));
+                                }
                                 stats.texts_loaded += 1;
                                 node_doc_indices.push(doc_layer_idx);
                                 node_obj_indices.push(idx);
@@ -4509,7 +5063,7 @@ impl SceneRenderer {
                                     text_source: Some((renderer, RefCell::new(None))),
                                     timelines,
                                     scripts,
-                                    passes: opacity_pass.into_iter().chain(eff_passes).collect(),
+                                    passes,
                                     switched_effects,
                                 })));
                                 continue;
@@ -4655,59 +5209,26 @@ impl SceneRenderer {
                 continue;
             }
             if obj.kind() == SceneObjectKind::Light {
-                let position = obj
-                    .origin
-                    .as_ref()
-                    .and_then(|d| dynamic_to_vec3(d, &user_props))
-                    .unwrap_or([0.0, 0.0, 100.0]);
-                let color = obj
-                    .color
-                    .as_ref()
-                    .and_then(|d| dynamic_to_vec3(d, &user_props))
-                    .unwrap_or([1.0, 1.0, 1.0]);
-                let intensity = obj
-                    .intensity
-                    .as_ref()
-                    .and_then(|d| dynamic_to_f32(d, &user_props))
-                    .unwrap_or(1.0)
-                    .max(0.0);
-                let radius = obj
-                    .radius
-                    .as_ref()
-                    .and_then(|d| dynamic_to_f32(d, &user_props))
-                    .unwrap_or(500.0)
-                    .max(1.0);
-                let angles = obj
-                    .angles
-                    .as_ref()
-                    .and_then(|d| dynamic_to_vec3(d, &user_props))
-                    .unwrap_or([0.0, 0.0, 0.0]);
-                let cast_shadow = obj.castshadow == Some(true);
-                let script = compile_scalar_script(
-                    &mut script_engine,
-                    (ortho_w, ortho_h),
-                    &user_props,
-                    &doc.objects,
-                    obj,
-                    ("intensity", &obj.intensity, intensity),
-                    &mut stats,
-                );
-                let light = SceneLight {
-                    position,
-                    angles,
-                    color,
-                    cast_shadow,
-                    radius,
-                    point: matches!(obj.light.as_deref(), Some("point" | "lpoint")),
-                    intensity: Cell::new(script.as_ref().map_or(intensity, |s| s.current.get())),
-                    script: script.map(|s| s.handle),
-                };
-                if lights.len() < 4 {
-                    lights.push(light);
-                } else if cast_shadow && !lights[0].cast_shadow {
-                    lights[0] = light;
+                if let Some(mut light) = scene_light(obj, &obj_by_id, &user_props) {
+                    if let Some(script) = compile_scalar_script(
+                        &mut script_engine,
+                        (ortho_w, ortho_h),
+                        &user_props,
+                        &doc.objects,
+                        obj,
+                        ("intensity", &obj.intensity, light.intensity.get()),
+                        &mut stats,
+                    ) {
+                        light.intensity.set(script.current.get());
+                        light.script = Some(script.handle);
+                    }
+                    if lights.len() < 4 {
+                        lights.push(light);
+                    } else if light.cast_shadow && !lights[0].cast_shadow {
+                        lights[0] = light;
+                    }
+                    stats.lights_loaded += 1;
                 }
-                stats.lights_loaded += 1;
                 continue;
             }
             if obj.kind() == SceneObjectKind::Camera {
@@ -4799,6 +5320,19 @@ impl SceneRenderer {
                     }
                 }
             }
+            let fullscreen = obj.fullscreen.unwrap_or(false)
+                || model_def
+                    .as_ref()
+                    .and_then(|m| m.fullscreen)
+                    .unwrap_or(false)
+                || is_fullscreen_compose;
+            // A real image in the world needs the same distance fog as a model.
+            // The screen-space composition of those layers must not fog them again.
+            let fogged_image = fog_distance_enabled
+                && matches!(camera_mode, SceneCameraMode::Perspective { .. })
+                && !fullscreen
+                && !is_compose
+                && enable_image_fog(&mut mat_pass, &user_props);
             let layer_user_textures = [
                 user_textures(&mat_pass.unknown_fields),
                 obj.instance
@@ -4835,7 +5369,8 @@ impl SceneRenderer {
                     if slot_idx == 0
                         && !is_compose
                         && spritesheet_combo_enabled(&mat_pass.combos, &user_props)
-                        && let Some(sheet) = load_or_cache_sheet(gpu, assets, tex_ref, &mut stats)
+                        && let Some(sheet) =
+                            load_or_cache_sheet(gpu, assets, tex_ref, &mut stats, !initial_visible)
                     {
                         base_textures.push(Arc::clone(&sheet.pages[0]));
                         mat_pass
@@ -4914,6 +5449,10 @@ impl SceneRenderer {
                 primary_tex.uv_scale
             };
             let quad_verts = build_quad_from_bounds(x0, x1, y0, y1, quad_uv_scale);
+            let layer_quads = [
+                quad_verts,
+                build_quad_from_bounds(x0, x1, y0, y1, [1.0, 1.0]),
+            ];
             let vertex_buffer = gpu.device().create_buffer(&wgpu::BufferDescriptor {
                 label: Some(&format!("layer-vb-{}", obj.name)),
                 size: (quad_verts.len() * size_of::<SceneVertex>()) as u64,
@@ -5068,16 +5607,8 @@ impl SceneRenderer {
                 .filter(|_| !has_puppet && composite_source.is_none())
                 .zip(scene_rt.as_ref())
                 .and_then(|(mode, scene)| {
-                    let combos = BTreeMap::from([("BLENDMODE".to_string(), i64::from(mode))]);
-                    translate_we_shader_pair(
-                        LAYER_BLEND_VERT_WE,
-                        LAYER_BLEND_FRAG_WE,
-                        &combos,
-                        |inc| assets.read_shader_include(inc),
-                    )
-                    .map(|shaders| (shaders, Arc::clone(scene)))
-                    .map_err(|err| tracing::warn!(layer = %obj.name, mode, "blend mode: {err}"))
-                    .ok()
+                    layer_blend_shaders(assets, mode, &obj.name, BlendInput::Image)
+                        .map(|shaders| (shaders, Arc::clone(scene)))
                 });
             // The finished image of a layer that `layer_blend` puts on the scene.
             let mut blend_source: Option<Arc<GpuTexture>> = None;
@@ -5131,6 +5662,7 @@ impl SceneRenderer {
                     && !has_channelmaps
                     && spritesheet_anim.is_none()
                     && simple_base_shader
+                    && !fogged_image
                     && identity_tint
                     && (primary_tex.uv_scale[0] - 1.0).abs() < 1e-4
                     && (primary_tex.uv_scale[1] - 1.0).abs() < 1e-4
@@ -5380,33 +5912,21 @@ impl SceneRenderer {
                     )?);
                     ping_a
                 };
-                let (w, h) = scene.texture_size;
-                let below = (0..)
-                    .map(|slot| rt_pool.get_or_alloc(gpu, (w, h), slot))
-                    .find(|rt| !Arc::ptr_eq(rt, &source))
-                    .expect("the pool has a second target");
-                prepared_passes.push(build_compiled_pass(
-                    gpu.device(),
-                    &format!("blend-{}", obj.name),
+                prepared_passes.push(build_layer_blend_pass(
+                    gpu,
+                    &mut rt_pool,
+                    &obj.name,
                     vs_meta,
                     fs_meta,
-                    vec![source, Arc::clone(&below)],
-                    &[],
-                    BTreeMap::new(),
-                    Vec::new(),
-                    Vec::new(),
+                    source,
+                    scene,
                     scene_draw_format,
-                    wgpu::BlendState::REPLACE,
-                    wgpu::ColorWrites::ALL,
                     make_depth_stencil(has_depth, false, wgpu::CompareFunction::Always),
-                    Some("nocull"),
                     if is_fullscreen_compose {
                         PassGeometry::NdcQuad
                     } else {
                         PassGeometry::LayerQuadUnpadded
                     },
-                    PassTarget::SceneOutput,
-                    vec![(scene, below)],
                     &fallback_white,
                 )?);
             }
@@ -5506,6 +6026,17 @@ impl SceneRenderer {
                         ],
                     })
                     .collect();
+                if let Some(image) = &puppet_effect_output_rt
+                    && composite_into.is_none()
+                {
+                    draw_only_what_the_mesh_shows(
+                        gpu,
+                        &mut prepared_passes,
+                        image.texture_size,
+                        &UsedCells::of_mesh(&pverts, &submesh.indices),
+                        &layer_quads,
+                    );
+                }
 
                 let pvb = gpu.device().create_buffer(&wgpu::BufferDescriptor {
                     label: Some(&format!("puppet-vb-{}", obj.name)),
@@ -5807,12 +6338,6 @@ impl SceneRenderer {
                 prepared_passes.push(base_pass);
             }
 
-            let fullscreen = obj.fullscreen.unwrap_or(false)
-                || model_def
-                    .as_ref()
-                    .and_then(|m| m.fullscreen)
-                    .unwrap_or(false)
-                || is_fullscreen_compose;
             let layer_uses_audio = prepared_passes.iter().any(|p| {
                 p.vs_uniforms
                     .uniforms
@@ -6164,6 +6689,7 @@ impl SceneRenderer {
             .collect();
 
         drop(rt_pool);
+        park_private_sheets(gpu, &mut nodes, &mut stats, &fallback_white);
         {
             let mut fixed: HashSet<_> = tex_cache
                 .values()
@@ -6244,6 +6770,8 @@ impl SceneRenderer {
                 bloom_threshold,
                 bloom_strength,
                 bloom_tint,
+                matches!(camera_mode, SceneCameraMode::Perspective { .. })
+                    && !doc.general.hdr.unwrap_or(false),
             ))
         } else {
             None
@@ -6346,6 +6874,7 @@ impl SceneRenderer {
             alignment: quality.alignment,
             position: quality.position,
             position_shift: Cell::new([0.0; 2]),
+            user_zoom: quality.zoom.clamp(1.0, 3.0),
             skip_text: quality.skip_text,
             camera_mode,
             camera_path,
@@ -6745,7 +7274,7 @@ impl SceneRenderer {
     /// each frame.
     pub fn fit_effect_targets(&mut self, gpu: &GpuContext, time_sec: f32) {
         self.step_camera_timelines(time_sec, None);
-        let pixels = self.pixels_per_unit * self.zoom.get();
+        let pixels = self.pixels_per_unit * self.zoom.get() * self.user_zoom;
         // Layers that share their images still share them after changing to the same size.
         let mut changed: Vec<[Arc<GpuTexture>; 2]> = Vec::new();
         for node in &mut self.nodes {
@@ -6863,12 +7392,11 @@ impl SceneRenderer {
         self.follow_cursor(Some((norm_x, norm_y)));
         let world = self.cursor_world_pos(norm_x, norm_y);
         self.cursor.borrow_mut().world = world;
-        let pressed = self.cursor.borrow().pressed.clone();
-        let hits = match pressed {
+        let hits = match self.cursor.borrow().pressed.as_ref() {
             // Until the button is released, only the layers where it was pressed are told.
             Some(pressed) => pressed
-                .into_iter()
-                .map(|target| (target, self.point_in_target(target, world)))
+                .iter()
+                .map(|&target| (target, self.point_in_target(target, world)))
                 .collect(),
             None => self.cursor_targets_at(world),
         };
@@ -6886,7 +7414,11 @@ impl SceneRenderer {
         let (left, entered, world) = {
             let mut cursor = self.cursor.borrow_mut();
             cursor.world = world.unwrap_or(cursor.world);
-            let over = hits.iter().map(|(target, _)| *target).collect();
+            let over = hits.iter().map(|(target, _)| *target);
+            if cursor.over.iter().copied().eq(over.clone()) {
+                return;
+            }
+            let over = over.collect();
             let before = std::mem::replace(&mut cursor.over, over);
             let mut entered = hits;
             entered.retain(|(target, _)| !before.contains(target));
@@ -7321,7 +7853,7 @@ impl SceneRenderer {
             }
             blend_overrides.clear();
             if !puppet_blends.is_empty() {
-                blend_overrides.resize(rig.layer_source_indices().len(), None);
+                blend_overrides.resize(rig.layer_count(), None);
                 for (rig_idx, s) in puppet_blends {
                     if let Some(slot) = blend_overrides.get_mut(*rig_idx) {
                         *slot = Some(s.current.get());
@@ -7574,13 +8106,11 @@ impl SceneRenderer {
                             .set([v[0].to_radians(), v[1].to_radians(), v[2].to_radians()]);
                     }
                     if let Some(s) = &tl.scripts.text {
-                        let cur = tl
-                            .runtime_text
-                            .borrow()
-                            .clone()
-                            .unwrap_or_else(|| s.current.borrow().clone());
-                        let next = se.update_string(s.handle, &cur);
-                        *s.current.borrow_mut() = next.clone();
+                        let next = match tl.runtime_text.borrow().as_deref() {
+                            Some(text) => se.update_string(s.handle, text),
+                            None => se.update_string(s.handle, &s.current.borrow()),
+                        };
+                        s.current.borrow_mut().clone_from(&next);
                         *tl.runtime_text.borrow_mut() = Some(next);
                     }
                 }
@@ -7675,9 +8205,8 @@ impl SceneRenderer {
                     if let Some(s) = &layer.scripts.text
                         && let Some((_, rt)) = &layer.text_source
                     {
-                        let cur = s.current.borrow().clone();
-                        let v = se.update_string(s.handle, &cur);
-                        *s.current.borrow_mut() = v.clone();
+                        let v = se.update_string(s.handle, &s.current.borrow());
+                        s.current.borrow_mut().clone_from(&v);
                         *rt.borrow_mut() = Some(v);
                     }
                 }
@@ -7801,19 +8330,16 @@ impl SceneRenderer {
             SceneAlignment::Stretch => (self.ortho_width, self.ortho_height),
             SceneAlignment::Center => (viewport_width.max(1) as f32, viewport_height.max(1) as f32),
         };
-        // Only what `Cover` cuts off can be brought into view. The scene's Y points up.
+        // Only what `Cover` cuts off, and what the user's zoom leaves out, can be brought into
+        // view. The scene's Y points up.
         let [at_x, at_y] = self.position;
-        self.position_shift
-            .set(if self.alignment == SceneAlignment::Cover {
-                [
-                    (at_x - 0.5) * (self.ortho_width - vis_w).max(0.0),
-                    (0.5 - at_y) * (self.ortho_height - vis_h).max(0.0),
-                ]
-            } else {
-                [0.0; 2]
-            });
-        vis_w /= self.zoom.get();
-        vis_h /= self.zoom.get();
+        let cover = self.alignment == SceneAlignment::Cover;
+        self.position_shift.set([
+            (at_x - 0.5) * room_to_move(self.ortho_width, vis_w, cover, self.user_zoom),
+            (0.5 - at_y) * room_to_move(self.ortho_height, vis_h, cover, self.user_zoom),
+        ]);
+        vis_w /= self.zoom.get() * self.user_zoom;
+        vis_h /= self.zoom.get() * self.user_zoom;
         self.visible_size.set([vis_w, vis_h]);
 
         let [cx, cy] = self.view_center();
@@ -7871,11 +8397,13 @@ impl SceneRenderer {
                 let ScriptCamera {
                     eye, center, up, ..
                 } = self.static_camera.get();
-                let (act_eye, act_center, act_up) = self
+                let (act_eye, act_center, act_up, path_fov) = self
                     .camera_path
                     .as_ref()
-                    .map_or((eye, center, up), |path| path.evaluate(time_sec));
-                let eff_fov = (fov_deg / self.zoom.get()).clamp(5.0, 160.0).to_radians();
+                    .map_or((eye, center, up, None), |path| path.evaluate(time_sec));
+                let eff_fov = (path_fov.unwrap_or(fov_deg) / (self.zoom.get() * self.user_zoom))
+                    .clamp(5.0, 160.0)
+                    .to_radians();
                 let proj = Mat4::perspective_wgpu_rh(eff_fov, view_aspect, near_z, far_z);
                 let view = Mat4::look_at_rh(act_eye, act_center, act_up);
                 persp_cam_frame = Some((proj, act_eye, act_center, act_up));
@@ -7944,7 +8472,15 @@ impl SceneRenderer {
                     continue;
                 }
                 let light_eye = light.position;
-                let (s_eye, s_center, s_up) = if light.angles.iter().any(|a| a.abs() > 1e-4) {
+                let (s_eye, s_center, s_up) = if light.kind != LightKind::Point {
+                    let ahead = std::array::from_fn(|i| light_eye[i] + light.direction[i]);
+                    let up = if light.direction[1].abs() > 0.99 {
+                        [0.0, 0.0, 1.0]
+                    } else {
+                        [0.0, 1.0, 0.0]
+                    };
+                    (light_eye, ahead, up)
+                } else if light.angles.iter().any(|a| a.abs() > 1e-4) {
                     camera_object_look_at(light_eye, light.angles)
                 } else {
                     let to_focus = [
@@ -8887,7 +9423,7 @@ impl SceneRenderer {
                     if !m3d.scripts.puppet_blends.is_empty()
                         && let Some(rig) = &m3d.puppet_rig
                     {
-                        rig_blends.resize(rig.layer_source_indices().len(), None);
+                        rig_blends.resize(rig.layer_count(), None);
                         for (rig_idx, s) in &m3d.scripts.puppet_blends {
                             if let Some(slot) = rig_blends.get_mut(*rig_idx) {
                                 *slot = Some(s.current.get());
@@ -9052,6 +9588,10 @@ impl SceneRenderer {
             {
                 continue;
             }
+            // Static stills leave all text out, also the text drawn through a texture.
+            if self.skip_text && layer.text_source.is_some() {
+                continue;
+            }
             if let Some((text_renderer, runtime_text)) = &layer.text_source {
                 let c = layer.color.get();
                 let tint = [
@@ -9072,6 +9612,9 @@ impl SceneRenderer {
                     continue;
                 }
             }
+            if let Some(input) = layer.passes.first().and_then(|p| p.deferred.as_ref()) {
+                input.bind(gpu, layer, &self.fallback_white);
+            }
             let layer_color = layer.color.get();
             let layer_origin = layer.origin.get();
             let layer_scale = layer.scale.get();
@@ -9080,7 +9623,7 @@ impl SceneRenderer {
             if !layer.scripts.puppet_blends.is_empty()
                 && let Some(rig) = &layer.puppet_rig
             {
-                puppet_blend_overrides.resize(rig.layer_source_indices().len(), None);
+                puppet_blend_overrides.resize(rig.layer_count(), None);
                 for (rig_idx, s) in &layer.scripts.puppet_blends {
                     if let Some(slot) = puppet_blend_overrides.get_mut(*rig_idx) {
                         *slot = Some(s.current.get());
@@ -9259,22 +9802,37 @@ impl SceneRenderer {
                                 && src.format == dst.format
                                 && !Arc::ptr_eq(src, dst)
                             {
+                                let mut origin = wgpu::Origin3d::ZERO;
+                                let mut size = src.texture_size;
+                                // Only our final blend samples the backdrop one-to-one.
+                                // Never crop an arbitrary effect, even on a text layer.
+                                if cpass.text_snapshot
+                                    && let Some((text, _)) = &layer.text_source
+                                    && let Some((offset, region)) =
+                                        text_snapshot_region(world_mvp, text.quad_bounds(), size)
+                                {
+                                    if region.0 == 0 || region.1 == 0 {
+                                        continue;
+                                    }
+                                    origin = offset;
+                                    size = region;
+                                }
                                 encoder.copy_texture_to_texture(
                                     wgpu::TexelCopyTextureInfo {
                                         texture: &src.texture,
                                         mip_level: 0,
-                                        origin: wgpu::Origin3d::ZERO,
+                                        origin,
                                         aspect: wgpu::TextureAspect::All,
                                     },
                                     wgpu::TexelCopyTextureInfo {
                                         texture: &dst.texture,
                                         mip_level: 0,
-                                        origin: wgpu::Origin3d::ZERO,
+                                        origin,
                                         aspect: wgpu::TextureAspect::All,
                                     },
                                     wgpu::Extent3d {
-                                        width: src.texture_size.0,
-                                        height: src.texture_size.1,
+                                        width: size.0,
+                                        height: size.1,
                                         depth_or_array_layers: 1,
                                     },
                                 );
@@ -9601,6 +10159,12 @@ impl SceneRenderer {
                                         );
                                         rpass.draw_indexed(0..layer.puppet_index_count, 0, 0..1);
                                     }
+                                }
+                                PassGeometry::LayerQuad | PassGeometry::LayerQuadUnpadded
+                                    if let Some(region) = &cpass.region =>
+                                {
+                                    rpass.set_vertex_buffer(0, region.vertices.slice(..));
+                                    rpass.draw(0..region.count, 0..1);
                                 }
                                 PassGeometry::LayerQuad | PassGeometry::LocalComposeCapture => {
                                     rpass.set_vertex_buffer(0, layer.vertex_buffer.slice(..));
@@ -10048,6 +10612,8 @@ impl SceneRenderer {
 }
 
 enum SceneSurfaceInner {
+    #[cfg(target_os = "linux")]
+    Plasma(Box<crate::plasma::PlasmaSurface>),
     Wgpu {
         surface: wgpu::Surface<'static>,
         config: wgpu::SurfaceConfiguration,
@@ -10067,14 +10633,48 @@ impl SceneMonitorSurface {
     /// Configures `surface` on `gpu` with a non-sRGB `Unorm` swapchain format.
     pub fn new(
         gpu: &GpuContext,
-        surface: wgpu::Surface<'static>,
+        target: crate::WallpaperTarget,
         width: u32,
         height: u32,
     ) -> Result<Self> {
-        let config = gpu.build_unorm_surface_config(&surface, width, height)?;
-        surface.configure(gpu.device(), &config);
+        Self::configure(gpu, target, width, height, false)
+    }
+
+    pub(crate) fn configure(
+        gpu: &GpuContext,
+        target: crate::WallpaperTarget,
+        width: u32,
+        height: u32,
+        srgb: bool,
+    ) -> Result<Self> {
+        let inner = match target {
+            crate::WallpaperTarget::Native(surface) => {
+                let config = if srgb {
+                    gpu.build_surface_config(&surface, width, height)?
+                } else {
+                    gpu.build_unorm_surface_config(&surface, width, height)?
+                };
+                surface.configure(gpu.device(), &config);
+                SceneSurfaceInner::Wgpu { surface, config }
+            }
+            #[cfg(target_os = "linux")]
+            crate::WallpaperTarget::Plasma(target) => {
+                let format = if srgb {
+                    wgpu::TextureFormat::Bgra8UnormSrgb
+                } else {
+                    wgpu::TextureFormat::Bgra8Unorm
+                };
+                SceneSurfaceInner::Plasma(Box::new(crate::plasma::PlasmaSurface::new(
+                    gpu,
+                    target,
+                    width.max(1),
+                    height.max(1),
+                    format,
+                )?))
+            }
+        };
         Ok(Self {
-            inner: SceneSurfaceInner::Wgpu { surface, config },
+            inner,
             in_flight: Default::default(),
         })
     }
@@ -10097,8 +10697,10 @@ impl SceneMonitorSurface {
 
     /// Returns the active swapchain texture format.
     #[must_use]
-    pub const fn format(&self) -> wgpu::TextureFormat {
+    pub fn format(&self) -> wgpu::TextureFormat {
         match &self.inner {
+            #[cfg(target_os = "linux")]
+            SceneSurfaceInner::Plasma(p) => p.format(),
             SceneSurfaceInner::Wgpu { config, .. } => config.format,
             #[cfg(windows)]
             SceneSurfaceInner::D3d11Blt(blt) => blt.format(),
@@ -10106,13 +10708,15 @@ impl SceneMonitorSurface {
     }
 
     /// Reconfigures the swapchain after a resize or DPI change.
-    pub fn resize(&mut self, gpu: &GpuContext, width: u32, height: u32) {
+    pub fn resize(&mut self, gpu: &GpuContext, width: u32, height: u32) -> Result<()> {
         match &mut self.inner {
+            #[cfg(target_os = "linux")]
+            SceneSurfaceInner::Plasma(p) => p.resize(gpu, width.max(1), height.max(1))?,
             SceneSurfaceInner::Wgpu { surface, config } => {
                 let w = width.max(1);
                 let h = height.max(1);
                 if config.width == w && config.height == h {
-                    return;
+                    return Ok(());
                 }
                 config.width = w;
                 config.height = h;
@@ -10121,6 +10725,7 @@ impl SceneMonitorSurface {
             #[cfg(windows)]
             SceneSurfaceInner::D3d11Blt(blt) => blt.resize(gpu, width, height),
         }
+        Ok(())
     }
 
     /// Reconfigures the swapchain with its current dimensions.
@@ -10131,6 +10736,8 @@ impl SceneMonitorSurface {
             }
             #[cfg(windows)]
             SceneSurfaceInner::D3d11Blt(_) => {}
+            #[cfg(target_os = "linux")]
+            SceneSurfaceInner::Plasma(_) => {}
         }
     }
 
@@ -10138,6 +10745,11 @@ impl SceneMonitorSurface {
     where
         F: FnOnce(&wgpu::TextureView, u32, u32),
     {
+        // Shared memory presentation already waits for readback.
+        #[cfg(target_os = "linux")]
+        if matches!(self.inner, SceneSurfaceInner::Plasma(_)) {
+            return self.draw_and_present(gpu, false, draw);
+        }
         // Two frames in flight at most: the CPU prepares one while the graphics card draws the
         // other. A card that falls behind would otherwise let frames pile up, and the memory each
         // queued frame takes is not given back: a few hundred MB after one slow moment (#156).
@@ -10149,7 +10761,7 @@ impl SceneMonitorSurface {
                 timeout: Some(std::time::Duration::from_secs(1)),
             });
         }
-        let drawn = self.draw_and_present(gpu, draw);
+        let drawn = self.draw_and_present(gpu, false, draw);
         older.set(newer.take());
         newer.set(
             gpu.queue()
@@ -10158,13 +10770,20 @@ impl SceneMonitorSurface {
         drawn
     }
 
-    fn draw_and_present<F>(&self, gpu: &GpuContext, draw: F) -> Result<()>
+    pub(crate) fn draw_and_present<F>(
+        &self,
+        gpu: &GpuContext,
+        skip_occluded: bool,
+        draw: F,
+    ) -> Result<()>
     where
         F: FnOnce(&wgpu::TextureView, u32, u32),
     {
         match &self.inner {
             #[cfg(windows)]
             SceneSurfaceInner::D3d11Blt(blt) => blt.render_and_present(gpu, draw),
+            #[cfg(target_os = "linux")]
+            SceneSurfaceInner::Plasma(p) => p.draw(gpu, draw),
             SceneSurfaceInner::Wgpu { surface, config } => {
                 let (frame, reconfigure_after_present) = match surface.get_current_texture() {
                     wgpu::CurrentSurfaceTexture::Success(tex) => (tex, false),
@@ -10174,6 +10793,7 @@ impl SceneMonitorSurface {
                         match surface.get_current_texture() {
                             wgpu::CurrentSurfaceTexture::Success(tex) => (tex, false),
                             wgpu::CurrentSurfaceTexture::Suboptimal(tex) => (tex, true),
+                            wgpu::CurrentSurfaceTexture::Occluded if skip_occluded => return Ok(()),
                             wgpu::CurrentSurfaceTexture::Timeout
                             | wgpu::CurrentSurfaceTexture::Occluded => {
                                 return Err(RenderError::SurfaceAcquire(
@@ -10197,6 +10817,7 @@ impl SceneMonitorSurface {
                             }
                         }
                     }
+                    wgpu::CurrentSurfaceTexture::Occluded if skip_occluded => return Ok(()),
                     wgpu::CurrentSurfaceTexture::Timeout
                     | wgpu::CurrentSurfaceTexture::Occluded => {
                         return Err(RenderError::SurfaceAcquire(SurfaceAcquireFailure::Timeout));
@@ -10286,6 +10907,7 @@ struct LoadStats {
     property_images: HashMap<String, Option<Arc<GpuTexture>>>,
     /// Animated textures by file. `None` if the texture has a single image.
     sheets: HashMap<String, Option<Arc<SpriteSheet>>>,
+    cold_sources: HashMap<String, Vec<u8>>,
     /// Layers that show each texture.
     shown_sizes: HashMap<String, Vec<ShownSize>>,
 }
@@ -10584,7 +11206,7 @@ fn load_dynamic_asset_template(
         if let Some(tex_ref) = tex_slot {
             if slot_idx == 0
                 && spritesheet_combo_enabled(&mat_pass.combos, user_props)
-                && let Some(sheet) = load_or_cache_sheet(gpu, assets, tex_ref, stats)
+                && let Some(sheet) = load_or_cache_sheet(gpu, assets, tex_ref, stats, false)
             {
                 base_textures.push(Arc::clone(&sheet.pages[0]));
                 spritesheet_pages = sheet.pages.clone();
@@ -11572,7 +12194,7 @@ impl LoadStats {
         let texture = self.cover_placeholders.entry(key).or_insert_with(|| {
             // Without the padding of the file, so that covers can take its place in the same quad.
             let image = placeholder
-                .and_then(|name| assets.read_texture_bytes(name))
+                .and_then(|name| assets.texture_bytes(name))
                 .and_then(|(_, bytes)| TexFile::from_bytes(&bytes).ok())
                 .and_then(|tex| Some((tex.decode_image_to_rgba(0).ok()?, tex.header.flags_raw)));
             match image {
@@ -12189,6 +12811,7 @@ fn build_layer_effect_passes(
                 }
             }
 
+            let combos_used = combos.clone();
             // Translate the effect shader pair via `naga`.
             let (vs_meta, fs_meta) =
                 match translate_we_shader_pair(&vert_src, &frag_src, &combos, |inc| {
@@ -12315,7 +12938,18 @@ fn build_layer_effect_passes(
                     break;
                 }
             };
+            // A pass that writes somewhere else matters only if it reads the image of the layer.
+            let reach = if pass_spec.target.is_none() {
+                effect_reach(shader_name, &combos_used, &compiled, layer_rt_size)
+            } else {
+                let reads_layer = compiled
+                    .textures
+                    .iter()
+                    .any(|tex| Arc::ptr_eq(tex, &prev_rt) || Arc::ptr_eq(tex, &next_rt));
+                (!reads_layer).then_some(0.0)
+            };
             effect_compiled_passes.push(CompiledPass {
+                reach,
                 is_effect: true,
                 ..compiled
             });
@@ -12402,6 +13036,7 @@ fn build_layer_effect_passes(
                         effect,
                         when_shown: false,
                     });
+                    pass.reach = Some(0.0);
                     effect_compiled_passes.push(pass);
                 }
             }
@@ -12889,7 +13524,7 @@ fn resolve_scene_aa(
 
 #[derive(Clone)]
 struct BuiltPipeline {
-    pipeline: wgpu::RenderPipeline,
+    pipeline: PassPipeline,
     vs_layout: wgpu::BindGroupLayout,
     fs_layout: wgpu::BindGroupLayout,
 }
@@ -12898,6 +13533,9 @@ thread_local! {
     static SCENE_SAMPLES: Cell<u32> = const { Cell::new(1) };
     static LOAD_PIPELINES: RefCell<Option<HashMap<PipelineKey, BuiltPipeline>>> =
         const { RefCell::new(None) };
+    /// Passes that the device refused in an earlier try at this load.
+    static REFUSED_PIPELINES: RefCell<HashSet<PipelineKey>> = RefCell::default();
+    static COMPILER: RefCell<Option<Compiler>> = const { RefCell::new(None) };
 }
 
 /// While this lives, identical passes built on this thread share one pipeline. Scenes often put
@@ -12906,10 +13544,28 @@ thread_local! {
 struct SharedPipelines;
 
 impl SharedPipelines {
-    fn begin(samples: u32) -> Self {
-        SCENE_SAMPLES.set(samples);
+    fn begin() -> Self {
+        SCENE_SAMPLES.set(1);
         LOAD_PIPELINES.set(Some(HashMap::new()));
+        COMPILER.set(Some(Compiler::start()));
         Self
+    }
+
+    /// Builds the pipelines of the load and returns those the device refused.
+    fn compile(&self) -> Vec<(PipelineKey, String)> {
+        LOAD_PIPELINES.with_borrow(|built| {
+            let Some(built) = built else {
+                return Vec::new();
+            };
+            let waiting: Vec<&PassPipeline> = built.values().map(|b| &b.pipeline).collect();
+            if let Some(mut compiler) = COMPILER.take() {
+                compiler.finish(&waiting);
+            }
+            built
+                .iter()
+                .filter_map(|(key, b)| Some((key.clone(), b.pipeline.refusal()?.to_string())))
+                .collect()
+        })
     }
 }
 
@@ -12917,6 +13573,7 @@ impl Drop for SharedPipelines {
     fn drop(&mut self) {
         SCENE_SAMPLES.set(1);
         LOAD_PIPELINES.set(None);
+        COMPILER.set(None);
     }
 }
 
@@ -12954,6 +13611,11 @@ fn build_compiled_pass(
             multisample.count, vs_meta.attribute_locations
         ),
     );
+    if REFUSED_PIPELINES.with_borrow(|refused| refused.contains(&key)) {
+        return Err(RenderError::ShaderCompile(format!(
+            "{label}: the device refused this pass"
+        )));
+    }
     let shared = LOAD_PIPELINES.with_borrow(|built| built.as_ref()?.get(&key).cloned());
 
     let error_scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
@@ -12990,60 +13652,71 @@ fn build_compiled_pass(
     let pipeline = match &shared {
         Some(built) => built.pipeline.clone(),
         None => {
-            let vs_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some(&shader_module_label("vs", label)),
-                source: wgpu::ShaderSource::Wgsl(vs_meta.wgsl.clone().into()),
-            });
-            let fs_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some(&shader_module_label("fs", label)),
-                source: wgpu::ShaderSource::Wgsl(fs_meta.wgsl.clone().into()),
-            });
+            let device = device.clone();
+            let label = label.to_string();
+            let (vs_wgsl, fs_wgsl) = (vs_meta.wgsl.clone(), fs_meta.wgsl.clone());
+            let attributes = vs_meta.attribute_locations.clone();
+            let (vs_layout, fs_layout) = (vs_layout.clone(), fs_layout.clone());
+            PassPipeline::new(move || {
+                let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+                let vs_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                    label: Some(&shader_module_label("vs", &label)),
+                    source: wgpu::ShaderSource::Wgsl(vs_wgsl.into()),
+                });
+                let fs_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                    label: Some(&shader_module_label("fs", &label)),
+                    source: wgpu::ShaderSource::Wgsl(fs_wgsl.into()),
+                });
 
-            let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some(&format!("pl-{label}")),
-                bind_group_layouts: &[Some(&vs_layout), Some(&fs_layout)],
-                immediate_size: 0,
-            });
+                let pipeline_layout =
+                    device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                        label: Some(&format!("pl-{label}")),
+                        bind_group_layouts: &[Some(&vs_layout), Some(&fs_layout)],
+                        immediate_size: 0,
+                    });
 
-            let vert_attrs = SceneVertex::build_attributes(&vs_meta.attribute_locations);
-            let vert_layout = wgpu::VertexBufferLayout {
-                array_stride: size_of::<SceneVertex>() as wgpu::BufferAddress,
-                step_mode: wgpu::VertexStepMode::Vertex,
-                attributes: &vert_attrs,
-            };
+                let vert_attrs = SceneVertex::build_attributes(&attributes);
+                let vert_layout = wgpu::VertexBufferLayout {
+                    array_stride: size_of::<SceneVertex>() as wgpu::BufferAddress,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &vert_attrs,
+                };
 
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some(&format!("rp-{label}")),
-                layout: Some(&pipeline_layout),
-                vertex: wgpu::VertexState {
-                    module: &vs_module,
-                    entry_point: Some("main"),
-                    buffers: &[Some(vert_layout)],
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
-                },
-                fragment: Some(wgpu::FragmentState {
-                    module: &fs_module,
-                    entry_point: Some("main"),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format: target_format,
-                        blend: Some(blend),
-                        write_mask,
-                    })],
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
-                }),
-                primitive: wgpu::PrimitiveState {
-                    topology: wgpu::PrimitiveTopology::TriangleList,
-                    strip_index_format: None,
-                    front_face: wgpu::FrontFace::Ccw,
-                    cull_mode,
-                    unclipped_depth: false,
-                    polygon_mode: wgpu::PolygonMode::Fill,
-                    conservative: false,
-                },
-                depth_stencil,
-                multisample,
-                multiview_mask: None,
-                cache: None,
+                let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                    label: Some(&format!("rp-{label}")),
+                    layout: Some(&pipeline_layout),
+                    vertex: wgpu::VertexState {
+                        module: &vs_module,
+                        entry_point: Some("main"),
+                        buffers: &[Some(vert_layout)],
+                        compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    },
+                    fragment: Some(wgpu::FragmentState {
+                        module: &fs_module,
+                        entry_point: Some("main"),
+                        targets: &[Some(wgpu::ColorTargetState {
+                            format: target_format,
+                            blend: Some(blend),
+                            write_mask,
+                        })],
+                        compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    }),
+                    primitive: wgpu::PrimitiveState {
+                        topology: wgpu::PrimitiveTopology::TriangleList,
+                        strip_index_format: None,
+                        front_face: wgpu::FrontFace::Ccw,
+                        cull_mode,
+                        unclipped_depth: false,
+                        polygon_mode: wgpu::PolygonMode::Fill,
+                        conservative: false,
+                    },
+                    depth_stencil,
+                    multisample,
+                    multiview_mask: None,
+                    cache: None,
+                });
+                let refusal = pollster::block_on(scope.pop()).map(|err| err.to_string());
+                (pipeline, refusal)
             })
         }
     };
@@ -13051,8 +13724,18 @@ fn build_compiled_pass(
     if let Some(err) = pollster::block_on(error_scope.pop()) {
         return Err(RenderError::ShaderCompile(err.to_string()));
     }
+    if LOAD_PIPELINES.with_borrow(Option::is_none)
+        && let Some(refusal) = pipeline.refusal()
+    {
+        return Err(RenderError::ShaderCompile(refusal.to_string()));
+    }
 
     if shared.is_none() {
+        COMPILER.with_borrow(|compiler| {
+            if let Some(compiler) = compiler {
+                compiler.add(&pipeline);
+            }
+        });
         LOAD_PIPELINES.with_borrow_mut(|built| {
             if let Some(built) = built {
                 built.insert(
@@ -13100,7 +13783,11 @@ fn build_compiled_pass(
         only_tinted: false,
         untouched: None,
         is_effect: false,
+        text_snapshot: false,
         swap: None,
+        deferred: None,
+        reach: None,
+        region: None,
     })
 }
 
@@ -13703,6 +14390,7 @@ fn create_scene_bloom_pass(
     threshold: f32,
     strength: f32,
     tint: [f32; 3],
+    world_ldr: bool,
 ) -> SceneBloomPass {
     use wgpu::util::DeviceExt;
 
@@ -13759,7 +14447,7 @@ fn create_scene_bloom_pass(
     });
 
     // Scale `strength` gently to match WE's soft-knee bloom glow without blowing out highlights.
-    let eff_strength = (strength * 0.45).clamp(0.0, 2.0);
+    let eff_strength = (strength * if world_ldr { 0.125 } else { 0.45 }).clamp(0.0, 2.0);
     let h_params: [f32; 8] = [
         1.5 / bw as f32,
         0.0,
@@ -13768,7 +14456,7 @@ fn create_scene_bloom_pass(
         tint[0],
         tint[1],
         tint[2],
-        1.0,
+        if world_ldr { 0.0 } else { 1.0 },
     ];
     let v_params: [f32; 8] = [
         0.0,
@@ -13927,7 +14615,8 @@ fn foreign_composite_id(texture: &str, own_id: Option<u64>) -> Option<u64> {
 
 /// Effects can sample the finished image of another layer (`_rt_imageLayerComposite_<id>_a`), often
 /// a hidden one: X-ray reveals, outfit and version switches. This inserts a hidden copy of every
-/// such layer right before its first user and points the texture slots at it. The copies have no
+/// such layer right before its first user (a composition layer: at its own place, if that comes
+/// first) and points the texture slots at it. The copies have no
 /// name, which keeps them out of the layer list scripts see. Returns them by object index.
 /// Numbers the layers that repeat a name, so that a script changes its own layer and not another.
 /// The first one keeps the plain name, which is the one `thisScene.getLayer` finds.
@@ -14028,10 +14717,34 @@ fn insert_composite_sources(
         ready: HashMap::new(),
         next_id: originals.iter().filter_map(|o| o.id).max().unwrap_or(0) + 1,
     };
-    for original in &originals {
-        let mut obj = original.clone();
-        if any_can_show || obj_can_become_visible(&obj) || inserter.is_active(obj.visible.as_ref())
+    let drawn: Vec<bool> = originals
+        .iter()
+        .map(|o| {
+            any_can_show || obj_can_become_visible(o) || inserter.is_active(o.visible.as_ref())
+        })
+        .collect();
+    let sampled: HashSet<u64> = originals
+        .iter()
+        .zip(&drawn)
+        .filter(|(_, drawn)| **drawn)
+        .flat_map(|(o, _)| o.effects.iter().map(move |e| (o.id, e)))
+        .filter(|(_, e)| effect_is_used(e, user_props))
+        .flat_map(|(own_id, e)| {
+            let textures = e.passes.iter().flat_map(|p| p.textures.iter().flatten());
+            textures.filter_map(move |t| foreign_composite_id(t, own_id))
+        })
+        .collect();
+    for (original, drawn) in originals.iter().zip(drawn) {
+        // A composition layer shows the scene below it, so its image has to be taken here: right
+        // before its user it would show everything drawn in between as well.
+        if let Some(id) = original.id
+            && is_compose_object(original)
+            && sampled.contains(&id)
         {
+            inserter.insert(id);
+        }
+        let mut obj = original.clone();
+        if drawn {
             let own_id = obj.id;
             inserter.link(&mut obj, own_id);
         }
@@ -14082,6 +14795,9 @@ fn preload_scene_textures_parallel(
     tex_cache: &mut HashMap<String, Arc<GpuTexture>>,
     stats: &mut LoadStats,
 ) {
+    // Leave initially hidden sheets to the regular loader: it retains
+    // compact source data until all consumers are known.
+    let mut hidden_sheets = HashSet::new();
     let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut refs: Vec<String> = Vec::new();
     let mut push_ref = |r: &str| {
@@ -14134,6 +14850,9 @@ fn preload_scene_textures_parallel(
             {
                 let key = crate::texture::normalize_texture_cache_key(&resolved);
                 let shown = shown_size(obj, &model_def, obj_by_id, user_props, pixels_per_unit);
+                if !obj_is_visible(obj, user_props) {
+                    hidden_sheets.insert(key.clone());
+                }
                 stats.shown_sizes.entry(key).or_default().push(shown);
             }
         }
@@ -14169,6 +14888,9 @@ fn preload_scene_textures_parallel(
             continue;
         };
         let canonical = crate::texture::normalize_texture_cache_key(&resolved);
+        if hidden_sheets.contains(&canonical) {
+            continue;
+        }
         if let Some(&existing_idx) = job_idx_by_resolved.get(&canonical) {
             jobs[existing_idx].0.push(tex_ref);
         } else {
@@ -14205,7 +14927,7 @@ fn preload_scene_textures_parallel(
                     // Drop the raw bytes as soon as the texture is parsed so only the decoded
                     // mip payloads of in-flight jobs stay resident.
                     let tf = {
-                        let Some(bytes) = assets.read_bytes(resolved) else {
+                        let Some(bytes) = assets.asset_bytes(resolved) else {
                             continue;
                         };
                         // Up to eight are unpacked at once; the main layer loader takes the
@@ -14263,21 +14985,118 @@ fn preload_scene_textures_parallel(
     }
 }
 
+/// Bound the total amount of encoded data we trade for VRAM. Only take a
+/// source when it saves at least four times as many bytes on the GPU.
+fn compact_sheet(sheet: &SpriteSheet, encoded: usize) -> bool {
+    let [page] = sheet.pages.as_slice() else {
+        return false;
+    };
+    let (w, h) = page.texture_size;
+    let bytes = u64::from(w)
+        * u64::from(h)
+        * match page.format {
+            wgpu::TextureFormat::Rgba8Unorm => 4,
+            wgpu::TextureFormat::Bc2RgbaUnorm | wgpu::TextureFormat::Bc3RgbaUnorm => 1,
+            _ => return false,
+        };
+    bytes >= 4 * 1024 * 1024 && (encoded as u64) <= bytes / 4
+}
+
+/// Decide after all effects, models and particles have bound their inputs.
+/// Keep shared pages, alternate inputs and multiple samplers on the eager path.
+fn park_private_sheets(
+    gpu: &GpuContext,
+    nodes: &mut [SceneNode],
+    stats: &mut LoadStats,
+    white: &Arc<GpuTexture>,
+) {
+    if stats.cold_sources.is_empty() {
+        return;
+    }
+    let mut sources = HashMap::new();
+    for (key, bytes) in stats.cold_sources.drain() {
+        if let Some(Some(sheet)) = stats.sheets.remove(&key) {
+            sources.insert(Arc::as_ptr(&sheet), (key, bytes));
+        }
+    }
+    for node in nodes {
+        let SceneNode::Image(layer) = node else {
+            continue;
+        };
+        if layer.visible.is_shown() {
+            continue;
+        }
+        let Some(animation) = &mut layer.spritesheet else {
+            continue;
+        };
+        let Some((key, bytes)) = sources.remove(&Arc::as_ptr(&animation.sheet)) else {
+            continue;
+        };
+        let Some(sheet) = Arc::get_mut(&mut animation.sheet) else {
+            continue;
+        };
+        let [page] = sheet.pages.as_mut_slice() else {
+            continue;
+        };
+        let Some(pass) = layer.passes.first_mut() else {
+            continue;
+        };
+        // Two owners: the animation and this exact material pass. A later
+        // effect or a model referencing the page must keep it resident.
+        if Arc::strong_count(page) != 2
+            || !matches!(pass.textures.as_slice(),[input] if Arc::ptr_eq(input, page))
+            || !pass.page_fs_bind_groups.is_empty()
+            || pass.tinted.is_some()
+            || pass.swap.is_some()
+            || pass.untouched.is_some()
+        {
+            continue;
+        }
+        // Keep all original shader/UV metadata but drop every handle to the
+        // allocation, including both shader-stage bind groups. The placeholder
+        // itself is never sampled: DeferredInput::bind runs before encoding.
+        let stub = Arc::new(GpuTexture {
+            texture: white.texture.clone(),
+            view: white.view.clone(),
+            ..(**page).clone()
+        });
+        pass.replace_texture(gpu.device(), page, &stub, white);
+        *page = stub;
+        tracing::debug!(sheet=%key, encoded=bytes.len(), "Parked hidden atlas");
+        pass.deferred = Some(DeferredInput::new(DeferredSource::Sheet {
+            encoded: Cell::new(bytes),
+            shown: stats.shown_sizes.remove(&key).unwrap_or_default(),
+            key,
+        }));
+    }
+}
+
 /// Animation of the texture `tex_ref`, loaded once for all the layers that show it.
 fn load_or_cache_sheet(
     gpu: &GpuContext,
     assets: &SceneAssetSource,
     tex_ref: &str,
     stats: &mut LoadStats,
+    hidden: bool,
 ) -> Option<Arc<SpriteSheet>> {
     let resolved = assets.resolve_texture_path(tex_ref)?;
     let key = crate::texture::normalize_texture_cache_key(&resolved);
     if let Some(known) = stats.sheets.get(&key) {
         return known.clone();
     }
-    let tex = TexFile::from_bytes(&assets.read_bytes(&resolved)?).ok()?;
+    let bytes = assets.asset_bytes(&resolved)?;
+    let tex = TexFile::from_bytes(&bytes).ok()?;
     let shown = stats.shown_sizes.get(&key).map_or(&[][..], Vec::as_slice);
     let sheet = SpriteSheet::load(gpu, &tex, &resolved, shown).map(Arc::new);
+    if hidden
+        && sheet
+            .as_deref()
+            .is_some_and(|s| compact_sheet(s, bytes.len()))
+        && bytes.len() + stats.cold_sources.values().map(Vec::len).sum::<usize>()
+            <= 12 * 1024 * 1024
+    {
+        stats.cold_sources.insert(key.clone(), bytes.into_owned());
+    }
     stats.add_sheet(key, sheet.clone());
     sheet
 }
@@ -14322,7 +15141,7 @@ fn try_load_or_cache_texture(
     if let Some(cached) = tex_cache.get(tex_ref) {
         return Some(Arc::clone(cached));
     }
-    let (resolved_path, bytes) = assets.read_texture_bytes(tex_ref)?;
+    let (resolved_path, bytes) = assets.texture_bytes(tex_ref)?;
     let canonical_key = crate::texture::normalize_texture_cache_key(&resolved_path);
     if let Some(cached) = tex_cache.get(&canonical_key) {
         let arc = Arc::clone(cached);
@@ -14712,7 +15531,7 @@ fn pack_uniform_buffer_into(
                 for (i, light) in ctx
                     .lights
                     .iter()
-                    .filter(|l| l.point)
+                    .filter(|l| l.kind == LightKind::Point)
                     .take(u.size as usize / 16)
                     .enumerate()
                 {
@@ -14732,6 +15551,33 @@ fn pack_uniform_buffer_into(
                 for i in 0..slots {
                     let pos = ctx.lights.get(i).map_or([0.0, 0.0, 1000.0], |l| l.position);
                     write_f32s(buf, off + i * 16, &pos);
+                }
+            }
+            "g_FrameLightColor" | "g_FrameLightDirection" | "g_FrameLightCone" => {
+                let slots = (u.size as usize / 16).min(4);
+                for i in 0..slots {
+                    let val =
+                        ctx.lights
+                            .get(i)
+                            .map_or([0.0, 0.0, 0.0, 1.0], |l| match u.name.as_str() {
+                                "g_FrameLightColor" => {
+                                    let c = l.color.map(|v| v * l.intensity.get());
+                                    [c[0], c[1], c[2], l.radius]
+                                }
+                                "g_FrameLightDirection" => {
+                                    let d = l.direction;
+                                    [d[0], d[1], d[2], l.exponent]
+                                }
+                                _ => {
+                                    let kind = match l.kind {
+                                        LightKind::Point => 0.0,
+                                        LightKind::Spot => 1.0,
+                                        LightKind::Directional => 2.0,
+                                    };
+                                    [l.cone[0], l.cone[1], kind, 0.0]
+                                }
+                            });
+                    write_f32s(buf, off + i * 16, &val);
                 }
             }
             "g_LightsColorRadius" => {
@@ -15182,6 +16028,28 @@ fn enable_texture_combos(
     }
 }
 
+/// The standard image shader checks both switches, in both shader stages.
+/// Respect opt-outs in either the material or its per-layer overrides.
+fn enable_image_fog(pass: &mut MaterialPass, user_props: &BTreeMap<String, Value>) -> bool {
+    if !pass
+        .shader
+        .as_deref()
+        .is_some_and(|s| s.eq_ignore_ascii_case("genericimage4"))
+        || pass.combos.iter().any(|(key, value)| {
+            ["FOG", "FOG_DIST", "FOG_COMPUTED"]
+                .iter()
+                .any(|flag| key.eq_ignore_ascii_case(flag))
+                && json_to_combo_i64(value, user_props) == 0
+        })
+    {
+        return false;
+    }
+    for flag in ["FOG_DIST", "FOG_COMPUTED"] {
+        pass.combos.insert(flag.into(), 1.into());
+    }
+    true
+}
+
 fn compile_pass_shader_pair(
     pass: &MaterialPass,
     assets: &SceneAssetSource,
@@ -15293,7 +16161,7 @@ fn image_layer_size(assets: &SceneAssetSource, obj: &SceneObject) -> Option<[f32
         return Some([w as f32, h as f32]);
     }
     let texture = pass.textures.first()?.as_deref()?;
-    let (_, bytes) = assets.read_texture_bytes(texture)?;
+    let (_, bytes) = assets.texture_bytes(texture)?;
     let tex = TexFile::from_bytes(&bytes).ok()?;
     if spritesheet_combo_enabled(&pass.combos, &BTreeMap::new())
         && let Some(frame) = tex.spritesheet.as_ref().and_then(|s| s.frames.first())
@@ -15466,6 +16334,118 @@ fn effective_we_blending(
         Some(8 | 9 | 31) => Some("additive"),
         _ => mat_blending,
     }
+}
+
+/// The `colorBlendMode` of a text layer, for the modes that need the shader that reads the scene.
+/// Multiply, screen and additive (2, 7, 31) are left out: Wallpaper Engine shows black text with
+/// mode 31 as black, where adding it would leave nothing.
+fn text_blend_mode(obj: &SceneObject) -> Option<i32> {
+    obj.color_blend_mode
+        .filter(|mode| matches!(mode, 1 | 3..=6 | 8..=30 | 32))
+}
+
+/// Mirrors FRK_TEXT_INPUT in the layer blend shader.
+#[derive(Clone, Copy)]
+enum BlendInput {
+    Image = 0,
+    GlyphMask = 1,
+    TextRgba = 2,
+}
+
+/// The shaders that put a layer on the scene with `mode`; `None` without the stock header.
+fn layer_blend_shaders(
+    assets: &SceneAssetSource,
+    mode: i32,
+    layer: &str,
+    input: BlendInput,
+) -> Option<(TranslatedShader, TranslatedShader)> {
+    let combos = BTreeMap::from([
+        ("BLENDMODE".to_string(), i64::from(mode)),
+        ("FRK_TEXT_INPUT".to_string(), input as i64),
+    ]);
+    translate_we_shader_pair(LAYER_BLEND_VERT_WE, LAYER_BLEND_FRAG_WE, &combos, |inc| {
+        assets.read_shader_include(inc)
+    })
+    .map_err(|err| tracing::warn!(layer, mode, "blend mode: {err}"))
+    .ok()
+}
+
+/// A blend reads only the screen pixels under its quad. The vertices use
+/// the actual alignment, not the much smaller ink bounds of a label. Leave
+/// two texels for linear filtering, sample positions and rounding. Keep the
+/// full copy for perspective or numerically unstable projection.
+fn text_snapshot_region(
+    mvp: Mat4,
+    (x0, x1, y0, y1): (f32, f32, f32, f32),
+    (w, h): (u32, u32),
+) -> Option<(wgpu::Origin3d, (u32, u32))> {
+    if mvp.0[3] != 0.0 || mvp.0[7] != 0.0 || mvp.0[15] != 1.0 {
+        return None;
+    }
+    let (mut left, mut right, mut top, mut bottom) = (w, 0, h, 0);
+    for (x, y) in [(x0, y0), (x0, y1), (x1, y0), (x1, y1)] {
+        let [ndc_x, ndc_y, _] = mvp.transform([x, y, 0.0]);
+        if !ndc_x.is_finite() || !ndc_y.is_finite() || ndc_x.abs().max(ndc_y.abs()) > 64.0 {
+            return None;
+        }
+        let x = (ndc_x * 0.5 + 0.5) * w as f32;
+        let y = (0.5 - ndc_y * 0.5) * h as f32;
+        left = left.min((x.floor() - 2.) as u32);
+        right = right.max((x.ceil() + 2.) as u32);
+        top = top.min((y.floor() - 2.) as u32);
+        bottom = bottom.max((y.ceil() + 2.) as u32);
+    }
+    Some((
+        wgpu::Origin3d {
+            x: left,
+            y: top,
+            z: 0,
+        },
+        (right.min(w) - left, bottom.min(h) - top),
+    ))
+}
+
+/// The pass that blends the finished image `source` of a layer onto `scene`.
+#[allow(clippy::too_many_arguments)]
+fn build_layer_blend_pass(
+    gpu: &GpuContext,
+    rt_pool: &mut RenderTargetPool,
+    name: &str,
+    vs_meta: TranslatedShader,
+    fs_meta: TranslatedShader,
+    source: Arc<GpuTexture>,
+    scene: Arc<GpuTexture>,
+    scene_format: wgpu::TextureFormat,
+    depth_stencil: Option<wgpu::DepthStencilState>,
+    geometry: PassGeometry,
+    fallback_white: &Arc<GpuTexture>,
+) -> Result<CompiledPass> {
+    // A copy of the scene as it is below the layer, in a target that is not the source.
+    let (w, h) = scene.texture_size;
+    let below = (0..)
+        .map(|slot| rt_pool.get_or_alloc(gpu, (w, h), slot))
+        .find(|rt| !Arc::ptr_eq(rt, &source))
+        .expect("the pool has a second target");
+    build_compiled_pass(
+        gpu.device(),
+        &format!("blend-{name}"),
+        vs_meta,
+        fs_meta,
+        vec![source, Arc::clone(&below)],
+        &[],
+        BTreeMap::new(),
+        Vec::new(),
+        Vec::new(),
+        scene_format,
+        wgpu::BlendState::REPLACE,
+        wgpu::ColorWrites::ALL,
+        depth_stencil,
+        Some("nocull"),
+        geometry,
+        PassTarget::SceneOutput,
+        vec![(scene, below)],
+        fallback_white,
+    )
 }
 
 /// The object's `colorBlendMode` when its layer has to be blended by a shader that reads the scene:
@@ -15750,7 +16730,7 @@ fn node_matrix(node: &SceneNode, parallax: ParallaxShift) -> Mat4 {
 fn script_pose(node: &SceneNode, place: Mat4, time_sec: f32) -> Option<ScriptPose<'_>> {
     let rig = node.puppet_rig()?;
     let layer = node.common();
-    let mut blends = vec![None; rig.layer_source_indices().len()];
+    let mut blends = vec![None; rig.layer_count()];
     for (index, blend) in &layer.scripts.puppet_blends {
         if let Some(slot) = blends.get_mut(*index) {
             *slot = Some(blend.current.get());
@@ -16086,6 +17066,98 @@ mod tests {
         assert!((rgba[center_idx] as i32 - 100).abs() <= 3);
         assert!((rgba[center_idx + 1] as i32 - 100).abs() <= 3);
         assert!(rgba[center_idx + 2] < 5);
+    }
+
+    #[test]
+    fn an_unseen_private_atlas_is_restored_before_its_first_draw() {
+        let gpu = headless_gpu();
+        // A page with two frames of 768x768: one red, one green.
+        let half = |color: [u8; 4]| color.repeat(768);
+        let row = [half([255, 0, 0, 255]), half([0, 255, 91, 255])].concat();
+        let mut sheet =
+            build_synthetic_tex_v3(0, 0, 1536, 768, 1536, 768, -1, true, &row.repeat(768));
+        sheet.extend_from_slice(b"TEXS0002\0");
+        sheet.extend_from_slice(&2u32.to_le_bytes());
+        for x in [0.0f32, 768.0] {
+            sheet.extend_from_slice(&0u32.to_le_bytes());
+            for value in [0.5, x, 0.0, 768.0, 0.0, 0.0, 768.0] {
+                sheet.extend_from_slice(&value.to_le_bytes());
+            }
+        }
+        let scene = br#"{
+            "general":{"clearcolor":"0 0 0","orthogonalprojection":{"width":768,"height":768}},
+            "objects":[{"name":"Private","image":"models/bg.json","origin":"384 384 0","size":"768 768",
+              "visible":{"value":false,"script":"export function update(){return engine.runtime > 0.5;}"}}]
+        }"#;
+        let vert = br#"
+uniform mat4 g_ModelViewProjectionMatrix;
+uniform vec4 g_Texture0Rotation;
+uniform vec2 g_Texture0Translation;
+attribute vec3 a_Position;
+attribute vec2 a_TexCoord;
+varying vec2 v_TexCoord;
+void main() {
+    gl_Position = mul(vec4(a_Position, 1.0), g_ModelViewProjectionMatrix);
+    v_TexCoord = g_Texture0Translation + a_TexCoord.x * g_Texture0Rotation.xy
+        + a_TexCoord.y * g_Texture0Rotation.zw;
+}
+"#;
+        let frag = br#"
+uniform sampler2D g_Texture0;
+uniform vec4 g_Color4;
+varying vec2 v_TexCoord;
+void main() {
+    gl_FragColor = texSample2D(g_Texture0, v_TexCoord) * g_Color4;
+}
+"#;
+        let files: [(&str, &[u8]); 6] = [
+                ("shaders/genericimage2.vert", vert),
+                ("shaders/genericimage2.frag", frag),
+                ("scene.json", scene),
+                ("models/bg.json", br#"{"material":"materials/bg.json"}"#),
+                (
+                    "materials/bg.json",
+                    br#"{"passes":[{"shader":"genericimage2","textures":["bg"],"combos":{"SPRITESHEET":1}}]}"#,
+                ),
+                ("materials/bg.tex", &sheet),
+            ];
+        let renderer = load_test_scene(&gpu, &files);
+        let SceneNode::Image(layer) = &renderer.nodes[0] else {
+            panic!("image")
+        };
+        let cold = layer.passes[0].deferred.as_ref().expect("private atlas");
+        for (time, expected) in [(0.1, [0, 0, 0]), (0.6, [0, 255, 91]), (1.1, [255, 0, 0])] {
+            let rgba = renderer.render_to_rgba(&gpu, 64, 64, time, None).unwrap();
+            let at = (32 * 64 + 32) * 4;
+            let rgb = [0, 1, 2].map(|i| i32::from(rgba[at + i]));
+            assert!(is_near(rgb, expected), "{time}: {rgb:?}");
+            assert_eq!(cold.resident.get().is_some(), time > 0.5);
+        }
+        let DeferredSource::Sheet { encoded, .. } = &cold.source else {
+            panic!("expected sheet")
+        };
+        assert!(encoded.take().is_empty());
+
+        // A second reader must still see the first frame, even if a hidden
+        // layer was the first to request the sheet at load time.
+        let mut shared: serde_json::Value = serde_json::from_slice(scene).unwrap();
+        let mut second = shared["objects"][0].clone();
+        second["name"] = "Shown".into();
+        second["visible"] = true.into();
+        shared["objects"].as_array_mut().unwrap().push(second);
+        let shared = shared.to_string();
+        let mut files = files;
+        files[2].1 = shared.as_bytes();
+        let renderer = load_test_scene(&gpu, &files);
+        assert_eq!(renderer.nodes.len(), 2);
+        for node in &renderer.nodes {
+            let SceneNode::Image(layer) = node else {
+                panic!("shared image")
+            };
+            assert!(layer.passes[0].deferred.is_none());
+        }
+        let rgba = renderer.render_to_rgba(&gpu, 64, 64, 0.1, None).unwrap();
+        assert_eq!(&rgba[(32 * 64 + 32) * 4..][..3], &[255, 0, 0]);
     }
 
     #[test]
@@ -16892,6 +17964,140 @@ void main() {
         assert_eq!(mask_at(0.0), ("Mask".to_string(), true, [44.0, 40.0, 0.0]));
         assert_eq!(mask_at(0.5), ("Mask".to_string(), true, [32.0, 40.0, 0.0]));
         assert_eq!(mask_at(1.0), ("Mask".to_string(), false, [20.0, 40.0, 0.0]));
+    }
+
+    #[test]
+    fn world_image_fog_respects_opt_outs_and_custom_materials() {
+        let make = || MaterialPass {
+            shader: Some("GenericImage4".into()),
+            ..Default::default()
+        };
+        let props = BTreeMap::from([("mist".into(), Value::Bool(false))]);
+        let mut pass = make();
+        assert!(enable_image_fog(&mut pass, &props));
+        assert_eq!(pass.combos["FOG_DIST"], 1);
+        assert_eq!(pass.combos["FOG_COMPUTED"], 1);
+        for flag in ["fog", "FOG_DIST", "fog_Computed"] {
+            let mut pass = make();
+            pass.combos
+                .insert(flag.into(), serde_json::json!({"user":"mist","value":1}));
+            let original = pass.combos.clone();
+            assert!(!enable_image_fog(&mut pass, &props));
+            assert_eq!(pass.combos, original);
+        }
+        let mut other = MaterialPass {
+            shader: Some("custom".into()),
+            ..make()
+        };
+        assert!(!enable_image_fog(&mut other, &props));
+        assert!(other.combos.is_empty());
+    }
+
+    #[test]
+    fn cropped_backdrop_matches_full_copy_for_rotated_and_clipped_text() {
+        let gpu = headless_gpu();
+        let scene = br#"{
+            "general":{"orthogonalprojection":{"width":320,"height":180}},
+            "objects":[
+                {"name":"Base","image":"models/base.json","origin":"160 90 0","size":"320 180"},
+                {"name":"Title","text":"TEST","pointsize":12,"size":"90 40","origin":"76 130 0","angles":"0 0 33","alignment":"top left","alpha":0.6,"colorBlendMode":17},
+                {"name":"Edge","text":"EDGE","pointsize":15,"size":"120 50","origin":"304 23 0","angles":"0 0 -18","colorBlendMode":17},
+                {"name":"Outside","text":"gone","size":"90 40","origin":"-300 0 0","colorBlendMode":17}
+            ]}"#;
+        let base =
+            build_synthetic_tex_v3(0, 0, 4, 4, 4, 4, -1, false, &[10, 150, 90, 255].repeat(16));
+        let files: &[(&str, &[u8])] = &[
+            ("scene.json", scene),
+            ("models/base.json", br#"{"material":"materials/base.json"}"#),
+            (
+                "materials/base.json",
+                br#"{"passes":[{"shader":"fallback_test","textures":["base"]}]}"#,
+            ),
+            ("materials/base.tex", &base),
+            (
+                "shaders/common_blending.h",
+                b"vec3 ApplyBlending(int mode, vec3 bg, vec3 fg, float a) {return mix(bg, fg, a);}",
+            ),
+        ];
+        let cropped = load_test_scene(&gpu, files);
+        let mut reference = load_test_scene(&gpu, files);
+        let mut count = 0;
+        for node in &mut reference.nodes {
+            if let SceneNode::Image(layer) = node {
+                for pass in &mut layer.passes {
+                    if pass.text_snapshot {
+                        count += 1;
+                        pass.text_snapshot = false;
+                    }
+                }
+            }
+        }
+        assert_eq!(count, 3);
+        for (w, h) in [(320, 180), (471, 333)] {
+            let render = |r: &SceneRenderer| r.render_to_rgba(&gpu, w, h, 0.1, None).unwrap();
+            let expected = render(&reference);
+            let pixels = expected.as_chunks::<4>().0;
+            assert!(pixels.iter().any(|p| p[0] > 100));
+            assert!(pixels.iter().any(|p| p[1] == 150));
+            assert!(expected == render(&cropped), "{w}x{h}");
+        }
+    }
+
+    #[test]
+    fn hidden_blended_text_materializes_on_first_use_with_or_without_opacity() {
+        let gpu = headless_gpu();
+        for (alpha, opaque) in [(1.0, false), (0.65, false), (0.65, true)] {
+            let make = |visible| {
+                let json = serde_json::json!({
+                    "general":{"clearcolor":"0 0 0", "orthogonalprojection":{"width":256,"height":128}},
+                    "objects":[{"id":1,"name":"Label","origin":"128 64 0", "size":"240 100",
+                        "pointsize":15, "text":"11:11", "color":"1 0 0", "alpha":alpha, "colorBlendMode":17,
+                        "opaquebackground":opaque,"backgroundcolor":"0 0 0",
+                        "visible":{"value":visible,"script":"export function update(v) {return v || engine.runtime > 0.5;}"}}]
+                }).to_string();
+                load_test_scene(&gpu, &[("scene.json",json.as_bytes()),
+                    ("shaders/common_blending.h", b"vec3 ApplyBlending(int mode, vec3 bg, vec3 fg, float a) {return mix(bg, fg, a);}")])
+            };
+            let hidden = make(false);
+            let eager = make(true);
+            let SceneNode::Image(layer) = &hidden.nodes[0] else {
+                panic!("missing blend pass")
+            };
+            let text = &layer.text_source.as_ref().unwrap().0;
+            let render = |r: &SceneRenderer, t| r.render_to_rgba(&gpu, 256, 128, t, None).unwrap();
+            assert!(
+                render(&hidden, 0.1)
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .all(|p| p[0] == 0)
+            );
+            assert!(!text.allocated());
+            assert_eq!(
+                layer.passes.len(),
+                1,
+                "blend must not allocate an opacity pass"
+            );
+            let expected = render(&eager, 0.6);
+            assert!(expected.as_chunks::<4>().0.iter().any(|p| p[0] > 100));
+            assert!(render(&hidden, 0.6) == expected);
+            assert_eq!(
+                text.gpu_texture().format,
+                if opaque {
+                    wgpu::TextureFormat::Rgba8Unorm
+                } else {
+                    wgpu::TextureFormat::R8Unorm
+                }
+            );
+            assert!(
+                expected
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .all(|p| p[0] <= (255.0_f64 * alpha).ceil() as u8 && p[1..3] == [0, 0])
+            );
+            assert!(render(&hidden, 0.9) == expected);
+        }
     }
 
     #[test]
@@ -18678,6 +19884,54 @@ void main() {
     }
 
     #[test]
+    fn a_light_shines_along_its_x_axis_and_follows_its_parents() {
+        let object =
+            |value: serde_json::Value| serde_json::from_value::<SceneObject>(value).unwrap();
+        let group = object(serde_json::json!({ "name": "Group", "id": 1, "origin": "10 0 0" }));
+        let lamp = object(serde_json::json!({
+            "name": "Lamp", "id": 2, "parent": 1, "light": "lspot", "origin": "0 0 5",
+            "angles": "0 1.5707963 0", "color": "1 0.5 0", "intensity": 2.0, "radius": 9.0,
+            "innercone": 20.0, "outercone": 30.0
+        }));
+        let by_id = HashMap::from([(1, &group), (2, &lamp)]);
+        let light = scene_light(&lamp, &by_id, &BTreeMap::new()).unwrap();
+        assert_eq!(light.kind, LightKind::Spot);
+        assert_eq!(light.position, [10.0, 0.0, 5.0]);
+        // A quarter turn about Y takes +X to -Z.
+        let off = |a: f32, b: f32| (a - b).abs() < 1e-5;
+        let [x, y, z] = light.direction;
+        assert!(
+            off(x, 0.0) && off(y, 0.0) && off(z, -1.0),
+            "{:?}",
+            light.direction
+        );
+        assert!(off(light.cone[0], 30f32.to_radians().cos()));
+        assert!(off(light.cone[1], 20f32.to_radians().cos()));
+
+        let hidden =
+            object(serde_json::json!({ "name": "Off", "light": "lpoint", "visible": false }));
+        assert!(scene_light(&hidden, &by_id, &BTreeMap::new()).is_none());
+        let dark = object(serde_json::json!({ "name": "Group", "id": 1, "visible": false }));
+        let by_id = HashMap::from([(1, &dark), (2, &lamp)]);
+        assert!(scene_light(&lamp, &by_id, &BTreeMap::new()).is_none());
+    }
+
+    #[test]
+    fn text_is_blended_by_shader_only_where_no_gpu_state_would_do() {
+        let layer = |mode| {
+            serde_json::from_value::<SceneObject>(serde_json::json!({
+                "name": "Clock", "text": "12:34", "colorBlendMode": mode
+            }))
+            .unwrap()
+        };
+        assert_eq!(text_blend_mode(&layer(25)), Some(25));
+        assert_eq!(text_blend_mode(&layer(18)), Some(18));
+        for mode in [0, 2, 7, 31, 99] {
+            assert_eq!(text_blend_mode(&layer(mode)), None, "{mode}");
+        }
+    }
+
+    #[test]
     fn blend_modes_without_a_gpu_state_read_the_scene() {
         let layer = |image: &str, mode: i32| -> SceneObject {
             serde_json::from_value(serde_json::json!({
@@ -18701,6 +19955,37 @@ void main() {
         assert_eq!(alignment_pivot(None), [0.0, 0.0]);
         assert_eq!(alignment_pivot(Some("bottom")), [0.0, 0.5]);
         assert_eq!(alignment_pivot(Some("top right")), [-0.5, -0.5]);
+    }
+
+    #[test]
+    fn zooming_adds_room_to_move_and_leaves_the_rest_as_it_was() {
+        // As it is: only what `Cover` cuts.
+        assert_eq!(room_to_move(100.0, 80.0, true, 1.0), 20.0);
+        assert_eq!(room_to_move(100.0, 80.0, false, 1.0), 0.0);
+        // Twice as close: half of what was shown is out of view too.
+        assert_eq!(room_to_move(100.0, 80.0, true, 2.0), 60.0);
+        assert_eq!(room_to_move(100.0, 100.0, false, 2.0), 50.0);
+    }
+
+    #[test]
+    fn composition_layers_are_sampled_at_their_own_place() {
+        let scene = r#"{"objects":[
+            {"id":1,"name":"glow","image":"models/util/fullscreenlayer.json"},
+            {"id":2,"name":"unused","image":"models/util/composelayer.json"},
+            {"id":3,"name":"cover","image":"a.json"},
+            {"id":4,"name":"user","image":"b.json","effects":[{"file":"e","passes":[{"textures":[
+                "_rt_imageLayerComposite_1_a","_rt_imageLayerComposite_3_a","_rt_imageLayerComposite_5_a"]}]}]},
+            {"id":5,"name":"later","image":"models/util/fullscreenlayer.json"}]}"#;
+        let mut doc = SceneDocument::parse_str(scene).expect("scene");
+        let sources = insert_composite_sources(&mut doc, &BTreeMap::new());
+        let names: Vec<&str> = doc.objects.iter().map(|o| o.name.as_str()).collect();
+        assert_eq!(
+            names,
+            ["", "glow", "unused", "cover", "", "", "user", "later"]
+        );
+        assert_eq!(sources[&0].layer_name, "glow");
+        assert_eq!(sources[&4].layer_name, "cover");
+        assert_eq!(sources[&5].layer_name, "later");
     }
 
     #[test]
@@ -19747,6 +21032,53 @@ void main() {
                 .expect("frame");
             let color = color_at(&rgba, 32, 32);
             assert!(is_near(color, expected), "{color:?} at {time_sec} s");
+        }
+    }
+
+    #[test]
+    fn only_the_cells_that_a_mesh_uses_are_drawn() {
+        let quad = build_quad_from_bounds(-100.0, 100.0, 50.0, -50.0, [0.5, 0.25]);
+        let whole = build_quad_from_bounds(-100.0, 100.0, 50.0, -50.0, [1.0, 1.0]);
+        let mut corners = [whole[0]; 3];
+        for (corner, uv) in corners.iter_mut().zip([[0.0, 0.0], [0.5, 0.0], [0.0, 0.5]]) {
+            corner.uv = uv;
+        }
+        let used = UsedCells::of_mesh(&corners, &[0, 1, 2, 0, 2, 1]);
+        // Half of a quarter of the image, and the cells that its long side crosses.
+        assert!(
+            used.share() > 0.125 && used.share() < 0.14,
+            "{}",
+            used.share()
+        );
+        assert!(used.0[0] && !used.0[UsedCells::SIDE * UsedCells::SIDE - 1]);
+
+        let grown = used.grown(0.25);
+        for (index, near) in grown.0.iter().enumerate() {
+            let [x, y] = [index % UsedCells::SIDE, index / UsedCells::SIDE];
+            // 16 cells of margin and one more, in both directions.
+            assert_eq!(
+                *near,
+                x.saturating_sub(17) + y.saturating_sub(17) <= 32,
+                "{x} {y}"
+            );
+        }
+
+        // The triangles take as much of the quad as cells there are, with the UVs of each place.
+        let cut = used.cut(&quad, &whole).expect("a plain quad");
+        let area: f32 = cut
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .map(|[a, b, c]| {
+                let side = |v: &SceneVertex| [v.pos[0] - a.pos[0], v.pos[1] - a.pos[1]];
+                let (b, c) = (side(b), side(c));
+                (b[0] * c[1] - b[1] * c[0]).abs() / 2.0
+            })
+            .sum();
+        assert!((area / 20_000.0 - used.share()).abs() < 1e-4);
+        for vertex in &cut {
+            let across = (vertex.pos[0] + 100.0) / 200.0;
+            assert!((vertex.uv[0] - across * 0.5).abs() < 1e-5);
         }
     }
 

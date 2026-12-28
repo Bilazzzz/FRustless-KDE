@@ -282,6 +282,21 @@ pub struct CameraPathTrack {
     /// Ordered camera transform keyframes (`eye`, `center`, `up`, `timestamp`).
     #[serde(default)]
     pub transforms: Vec<CameraPathKeyframe>,
+    /// Curves of the newer editor in place of `transforms`: `{"c0", "c1", "c2"}` keyframes.
+    #[serde(default)]
+    pub eye: serde_json::Value,
+    /// Curve of the point the camera looks at.
+    #[serde(default)]
+    pub center: serde_json::Value,
+    /// Curve of the up vector.
+    #[serde(default)]
+    pub up: serde_json::Value,
+    /// Keyframes of the field of view, in degrees.
+    #[serde(default)]
+    pub fov: serde_json::Value,
+    /// `{"fps", "length", "mode"}` of the curves.
+    #[serde(default)]
+    pub options: serde_json::Value,
 }
 
 /// Single keyframe inside [`CameraPathTrack::transforms`].
@@ -633,6 +648,15 @@ pub struct SceneObject {
     /// Light intensity.
     #[serde(default)]
     pub intensity: Option<DynamicValue>,
+    /// Half angle in degrees inside which a spot light is at full strength.
+    #[serde(default)]
+    pub innercone: Option<DynamicValue>,
+    /// Half angle in degrees at which a spot light has faded out.
+    #[serde(default)]
+    pub outercone: Option<DynamicValue>,
+    /// How sharply a light fades towards its radius.
+    #[serde(default)]
+    pub exponent: Option<DynamicValue>,
     /// Whether this light or 3D model casts real-time shadows.
     #[serde(default, deserialize_with = "crate::flex::opt_bool")]
     pub castshadow: Option<bool>,
