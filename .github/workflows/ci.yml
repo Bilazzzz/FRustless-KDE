@@ -83,7 +83,7 @@ jobs:
           sudo apt-get update
           # frame-web and frame-ui need WebKitGTK 4.1 (wry: 2.38 or newer) and GTK 3 (3.22 or newer).
           sudo apt-get install -y build-essential pkg-config libasound2-dev libwayland-dev libvulkan1 mesa-vulkan-drivers libegl-mesa0 libgl1-mesa-dri fonts-dejavu-core \
-            libwebkit2gtk-4.1-dev libgtk-3-dev dbus qt6-wayland-dev qt6-declarative-dev
+            libwebkit2gtk-4.1-dev libgtk-3-dev dbus qt6-wayland-dev qt6-declarative-dev imagemagick
           install -d -m 700 "$RUNNER_TEMP/frustless-kde-runtime"
           echo "XDG_RUNTIME_DIR=$RUNNER_TEMP/frustless-kde-runtime" >> "$GITHUB_ENV"
           # Mesa's ICD filename varies between distribution releases.
@@ -95,6 +95,9 @@ jobs:
 
       - name: Compile the Plasma pointer adapter with the distro Qt
         run: linux/plasma/build-input.sh "$RUNNER_TEMP/plugin"
+
+      - name: Exercise clean checkout installer in a private profile
+        run: linux/scripts/test-install.sh
 
       - name: Cache Cargo registry and target
         uses: Swatinem/rust-cache@v2
@@ -108,7 +111,7 @@ jobs:
           cargo run --locked --package xtask -- ci
 
       - name: Check the shell scripts
-        run: shellcheck -x -P SCRIPTDIR linux/scripts/*.sh linux/packaging/*.sh
+        run: shellcheck -x -P SCRIPTDIR install.sh linux/scripts/*.sh linux/packaging/*.sh linux/plasma/tests/pause.sh
 
       - name: Run the D-Bus tests against mock services
         run: |
@@ -161,7 +164,7 @@ jobs:
           cargo run --locked --package xtask -- ci
 
       - name: Check the shell scripts
-        run: shellcheck -x -P SCRIPTDIR linux/scripts/*.sh linux/packaging/*.sh
+        run: shellcheck -x -P SCRIPTDIR install.sh linux/scripts/*.sh linux/packaging/*.sh linux/plasma/tests/pause.sh
 
       - name: Run the D-Bus tests against mock services
         run: env -u WAYLAND_DISPLAY -u DISPLAY dbus-run-session -- linux/scripts/run-dbus-tests.sh

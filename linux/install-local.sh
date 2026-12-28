@@ -6,6 +6,7 @@ source linux/packaging/common.sh
 [[ $EUID != 0 ]] || die 'Run as a regular user, without sudo.'
 prefix=${PREFIX:-$HOME/.local}
 [[ $prefix =~ ^/[a-zA-Z0-9_./+@\ -]+$ ]] || die 'Use an absolute installation path without shell metacharacters.'
+prefix=$(realpath -m -- "$prefix")
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 # Use the same path remapping as DEB and RPM builds, including native dependencies.
@@ -30,6 +31,7 @@ cd "$work/usr"
 for tree in bin lib share/{applications,icons,metainfo,plasma,doc}; do
     while IFS= read -r -d '' file; do
         dir="$prefix/$(dirname "$file")"
+        [[ $(realpath -m -- "$dir") == "$dir" ]] || die "Unexpected symlink in $dir"
         mkdir -p "$dir"
         staging=$(mktemp -d "$dir/.frustless-install.XXXXXX")
         cp -a "$file" "$staging/new"
@@ -37,6 +39,6 @@ for tree in bin lib share/{applications,icons,metainfo,plasma,doc}; do
         rmdir "$staging"
     done < <(find "$tree" \( -type f -o -type l \) -print0)
 done
-if command -v kbuildsycoca6 >/dev/null; then kbuildsycoca6; fi
+if [[ $prefix == "$HOME/.local" ]] && command -v kbuildsycoca6 >/dev/null; then kbuildsycoca6; fi
 echo "Installed FRustless-KDE in $prefix. Select FRustless-KDE under Desktop and Wallpaper."
 echo "Start the manager with $prefix/bin/frustless-kde. After upgrading a loaded plugin, log out and back in."
