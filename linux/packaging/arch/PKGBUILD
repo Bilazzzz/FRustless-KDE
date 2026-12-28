@@ -12,7 +12,7 @@ depends=('alsa-lib' 'bubblewrap' 'ca-certificates' 'cairo' 'gdk-pixbuf2' 'glib2'
          'glibc' 'gtk3' 'gtk-layer-shell' 'hicolor-icon-theme' 'libgcc' 'libglvnd'
          'libpulse' 'libsoup3' 'mpv' 'pango' 'qt6-wayland' 'qt6-declarative' 'ttf-dejavu'
          'vulkan-icd-loader' 'wayland' 'webkit2gtk-4.1' 'xdg-dbus-proxy' 'xdg-utils')
-makedepends=('git' 'imagemagick' 'rust')
+makedepends=('ffmpeg' 'git' 'imagemagick' 'rust')
 optdepends=('vulkan-driver: preferred hardware backend for scenes, Music and Live2D'
             'ffmpeg: merge YouTube video and audio tracks'
             'yt-dlp: YouTube wallpapers'
