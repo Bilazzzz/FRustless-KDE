@@ -5,6 +5,8 @@
 use std::collections::HashSet;
 #[cfg(windows)]
 use std::mem::size_of;
+#[cfg(windows)]
+use std::sync::atomic::{AtomicBool, Ordering};
 
 #[cfg(windows)]
 use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, RECT};
@@ -324,6 +326,18 @@ pub(crate) fn evaluate_pause_states_with_fullscreen(
             (m.device_name.clone(), reason)
         })
         .collect()
+}
+
+/// Set while Windows 11's Energy Saver is on. Since 24H2 it has its own notification, and
+/// `GetSystemPowerStatus` only speaks of the older battery saver (#223).
+#[cfg(windows)]
+static ENERGY_SAVER: AtomicBool = AtomicBool::new(false);
+
+/// Records what Windows last said about Energy Saver: an `ENERGY_SAVER_STATUS`, where 0 is off.
+/// Its "standard" value is what the Quick Settings switch gives, so it counts as on.
+#[cfg(windows)]
+pub(crate) fn set_energy_saver_status(status: u32) {
+    ENERGY_SAVER.store(status != 0, Ordering::Release);
 }
 
 #[cfg(windows)]
