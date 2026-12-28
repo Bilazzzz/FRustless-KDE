@@ -172,6 +172,13 @@ impl GpuContext {
             backend_options,
             display,
         };
+        // Concurrent headless tests can race in libvulkan while enumerating
+        // instance extensions. Share the loader instance, not devices or queues.
+        #[cfg(all(test, target_os = "linux"))]
+        if backends == wgpu::Backends::VULKAN && desc.display.is_none() {
+            static INSTANCE: std::sync::OnceLock<wgpu::Instance> = std::sync::OnceLock::new();
+            return INSTANCE.get_or_init(|| wgpu::Instance::new(desc)).clone();
+        }
         wgpu::Instance::new(desc)
     }
 
