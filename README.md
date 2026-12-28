@@ -106,7 +106,7 @@ These are native backends of the shared **wgpu** renderer, not an OpenGL-to-Vulk
 | FXAA | Inexpensive edge smoothing on the finished frame. May soften small text. |
 | MSAA 2× / 4× / 8× | Geometry, particle and text edges. Try 4× first. Needs extra VRAM and can't restore missing source detail. |
 
-If the format or driver doesn't support the sample count, or a scene needs readable SSAO depth or planar reflections, FXAA keeps the effects enabled. Check the actual mode in the `Scene AA` line from `run-scene` or `AA` in the `render-scene --aa msaa4x` report. [RX 6650 XT results](docs/BENCHMARKS.md).
+If the format or driver doesn't support the sample count, or a scene needs planar reflections, FXAA keeps the effects enabled. SSAO now has a separate depth pass and can run with MSAA. Check the actual mode in the `Scene AA` line from `run-scene` or `AA` in the `render-scene --aa msaa4x` report. [RX 6650 XT results](docs/BENCHMARKS.md).
 
 ### Verify hardware acceleration
 
@@ -135,7 +135,9 @@ XDG overrides take precedence. The Steam library is shared, not copied. To switc
 <a id="known-limitations"></a>
 ## What has been verified?
 
-**Latest scene check:** 35 projects × 2 APIs × 2 AA modes produced 140 nonblank frames. Compared with `429fc52`, 129 matched exactly, 11 differed and all 140 preserved alpha. All 47 effect previews matched the previous fork on both APIs; disabling each effect in a test copy changed the image. That doesn't guarantee complete effect accuracy. A separate test covers first-frame refraction for a hidden layer and child emitter. The [compatibility matrix](COMPATIBILITY.md) distinguishes Wallpaper Engine comparisons from known discrepancies.
+**Scene fidelity:** Pointer ribbons interpolate between input samples. Scripted fonts, Cyrillic fallback and width-aware ellipses work on media labels and their shadows. Lit perspective scenes can use local Wallpaper Engine SSAO shaders. This improves contact shading at additional GPU and VRAM cost; see [measurements](docs/BENCHMARKS.md). GE-Proton is a reference for testing, not a runtime dependency.
+
+**Latest scene check:** 35 projects × 2 APIs × 2 AA modes produced 140 nonblank frames. Compared with `29ad570`, 117 frames matched exactly in the first run and 120 in the repeated package check. All 140 preserved alpha in both runs. All 47 effect previews matched the previous fork on both APIs; disabling each effect in a test copy changed the image. That doesn't guarantee complete effect accuracy. A separate test covers first-frame refraction for a hidden layer and child emitter. The [compatibility matrix](COMPATIBILITY.md) distinguishes Wallpaper Engine comparisons from known discrepancies.
 
 In a previous isolated KWin run, 51/51 projects produced output: **34 scenes, 11 videos, 5 presets and 1 web page**. Upstream started 49/51 by the same IDs. A rendered frame is not proof of visual parity. Two scenes still raise a script exception when their music player is disabled. The owner confirmed rendering and mouse interaction on one local scene on the desktop.
 
