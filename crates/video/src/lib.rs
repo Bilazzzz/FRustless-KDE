@@ -16,6 +16,7 @@ pub use error::{Result, VideoError};
 #[cfg(target_os = "linux")]
 pub use linux::{
     ShmBuffers, ShmTarget, SoftwareFrame, SoftwareVideo, StillPicture, render_still_picture,
+    texture_vaapi_node,
 };
 pub use mpv_ffi::MpvLibrary;
 #[cfg(any(windows, target_os = "linux"))]

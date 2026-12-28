@@ -34,3 +34,7 @@ hal_windows = { package = "windows", version = "0.62.2", features = ["Win32_Foun
 frame-video = { path = "../video" }
 wgpu = { version = "31.0.1", default-features = false, features = ["gles"] }
 pangocairo = "0.22"
+
+[target.'cfg(target_os = "linux")'.build-dependencies]
+cc = "1"
+pkg-config = "0.3"

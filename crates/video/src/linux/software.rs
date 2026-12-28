@@ -225,7 +225,8 @@ pub struct SoftwareFrame {
 }
 
 impl SoftwareFrame {
-    fn prepare(&mut self, len: usize) -> &mut [u8] {
+    /// Reuse or allocate aligned storage for a decoded video frame.
+    pub fn prepare(&mut self, len: usize) -> &mut [u8] {
         // The first hwdec frame can be much larger than the sized render
         // target. Don't carry its allocation around the recycle queue forever.
         if self.bytes.capacity() > (len + ALIGN).saturating_mul(2) {

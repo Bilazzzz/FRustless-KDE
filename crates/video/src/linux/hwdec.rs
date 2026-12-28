@@ -98,6 +98,15 @@ fn expected(gpus: &[Gpu], high_performance: bool) -> Option<&Gpu> {
     }
 }
 
+pub(super) fn texture_node(vendor: u32) -> Option<PathBuf> {
+    let devices = gpus();
+    let [gpu] = devices.as_slice() else {
+        return None;
+    };
+    (gpu.vendor == Vendor::from_pci(vendor) && matches!(gpu.vendor, Vendor::Amd | Vendor::Intel))
+        .then(|| gpu.node.clone())
+}
+
 /// The decoders to offer libmpv.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Decoders {

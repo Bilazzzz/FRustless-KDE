@@ -1,5 +1,5 @@
-//! Linux decoder for embedded MP4 `.tex` video textures, on libmpv's software render API
-//! ([`frame_video::SoftwareVideo`]).
+//! Linux decoder for embedded MP4 `.tex` video textures. Eligible 2:1 NV12
+//! clips use VA-API with AVX2 scaling; otherwise use [`frame_video::SoftwareVideo`].
 //!
 //! Each player has one worker thread. The renderer's scene clock (`time_sec`) is the master, as
 //! with the Windows Media Foundation decoder: the video loops at `time_sec % duration`, stops
@@ -7,10 +7,13 @@
 //! plays on its own and small drift is absorbed by a speed change, so live playback does not seek.
 //! A first request beyond 0.25 s (offline rendering) seeks exactly and is waited for.
 //!
-//! mpv scales each frame to the size the texture is drawn at before it is copied. A video whose
-//! clock has not advanced for [`IDLE_DECODER`] (a hidden layer, a paused wallpaper) has its mpv
-//! core closed; it is reopened at the clock's position when the clock moves again.
+//! Both paths scale to the same render target before uploading. A video whose
+//! clock has not advanced for [`IDLE_DECODER`] (a hidden layer, a paused wallpaper) has its
+//! decoder closed; it is reopened at the clock's position when the clock moves again.
 
+#[cfg(va_texture)]
+#[path = "va_texture.rs"]
+mod va;
 use std::cell::Cell;
 use std::fs::File;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
@@ -50,6 +53,8 @@ struct Slot {
     advanced_at: Option<Instant>,
     sync_request_seq: u64,
     completed_sync_seq: u64,
+    #[cfg(all(test, va_texture))]
+    va_active: bool,
     latest_frame: Option<SoftwareFrame>,
     recycle_frame: Option<SoftwareFrame>,
     /// mpv signalled a render update.
@@ -360,6 +365,21 @@ fn run_worker(
     shared: &Arc<Shared>,
     init_tx: &std::sync::mpsc::SyncSender<InitResult>,
 ) {
+    #[cfg(va_texture)]
+    let handoff = match va::run(settings, shared, init_tx) {
+        va::Outcome::Done => return,
+        va::Outcome::Failed => {
+            tracing::warn!("VA-API texture unavailable midstream; reopening with libmpv");
+            #[cfg(test)]
+            {
+                shared.lock().va_active = false;
+            }
+            true
+        }
+        va::Outcome::Skip => false,
+    };
+    #[cfg(not(va_texture))]
+    let handoff = false;
     let (mut video, (width, height)) = match open(settings, shared) {
         Ok(opened) => opened,
         Err(e) => {
@@ -377,7 +397,18 @@ fn run_worker(
         output: (video.width(), video.height()),
         stride: video.stride() as u32,
     };
-    let _ = init_tx.send(Ok((geometry, first)));
+    if !handoff {
+        let _ = init_tx.send(Ok((geometry, first)));
+    } else {
+        let mut slot = shared.lock();
+        // Keep an outstanding exact seek's original sequence number. For a
+        // live request, restart libmpv at scene time, not at the first frame.
+        slot.requested = true;
+        if slot.sync_request_seq == slot.completed_sync_seq {
+            slot.sync_request_seq += 1;
+        }
+        drop(first);
+    }
 
     let duration = video.duration();
     let mut decoder = Some(video);
@@ -836,6 +867,81 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Generate a private fixture rather than shipping Workshop or codec data:
+    /// ```text
+    /// ffmpeg -f lavfi -i 'color=black:s=3840x2160:r=12:d=2,geq=lum=if(lt(N\,12)\,63\,32):cb=if(lt(N\,12)\,102\,240):cr=if(lt(N\,12)\,240\,118)' -pix_fmt yuv420p -c:v libx264 -x264-params colormatrix=bt709 -g 12 -preset ultrafast /tmp/va-test.mp4
+    /// ```
+    #[cfg(va_texture)]
+    #[test]
+    #[ignore = "requires FRAME_VA_TEST_MP4 (red then blue), VA-API H.264, libmpv and a GPU"]
+    fn va_texture_seeks_loops_and_resumes() {
+        let gpu = headless().unwrap();
+        let mp4 = std::fs::read(std::env::var_os("FRAME_VA_TEST_MP4").unwrap()).unwrap();
+        let (player, texture) =
+            VideoTexturePlayer::open(&gpu, &mp4, 0, "va-test", Some(1920), Some((3840, 2160)))
+                .unwrap();
+        assert!(player.shared.lock().va_active, "fast path not selected");
+        assert_eq!(texture.texture_size, (1920, 1080));
+        let color = |expected: [u8; 4]| {
+            read_back(&gpu, &texture)
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|px| px.iter().zip(expected).all(|(a, b)| a.abs_diff(b) <= 3))
+        };
+        let red = [255, 0, 0, 255];
+        let blue = [0, 0, 255, 255];
+        assert!(color(red));
+        frame(&gpu, &player, &texture, 1.25);
+        assert!(color(blue), "offline seek did not produce the second color");
+        let wait = |time, expected| {
+            let start = Instant::now();
+            loop {
+                frame(&gpu, &player, &texture, time);
+                if color(expected) {
+                    break;
+                }
+                assert!(start.elapsed() < SYNC_TIMEOUT, "wrong frame at {time}");
+                thread::sleep(Duration::from_millis(20));
+            }
+        };
+        wait(2.999, red);
+        wait(3.0, blue);
+        wait(4.0, red);
+        thread::sleep(IDLE_DECODER + Duration::from_millis(500));
+        assert!(player.shared.lock().closed);
+        assert!(color(red));
+        wait(5.4, blue);
+        assert!(!player.shared.lock().closed);
+        assert!(player.shared.lock().va_active, "unexpected libmpv fallback");
+    }
+
+    /// `linux/scripts/test-va-texture.sh` generates a second stream with a
+    /// timestamp gap. The first frame is eligible, the next must force a
+    /// handoff. A seek to blue must not return the red initial buffer.
+    #[cfg(va_texture)]
+    #[test]
+    #[ignore = "requires FRAME_VA_TEST_VFR, VA-API H.264, libmpv and a GPU"]
+    fn va_texture_handoff_preserves_the_pending_seek() {
+        let gpu = headless().unwrap();
+        let mp4 = std::fs::read(std::env::var_os("FRAME_VA_TEST_VFR").unwrap()).unwrap();
+        let (player, texture) =
+            VideoTexturePlayer::open(&gpu, &mp4, 0, "va-vfr", Some(1920), Some((3840, 2160)))
+                .unwrap();
+        assert!(player.shared.lock().va_active);
+        let is_color = |r, b| {
+            read_back(&gpu, &texture)
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|px| px[0].abs_diff(r) <= 5 && px[2].abs_diff(b) <= 5 && px[3] == 255)
+        };
+        assert!(is_color(255, 0));
+        frame(&gpu, &player, &texture, 1.5);
+        assert!(!player.shared.lock().va_active, "unexpected CFR path");
+        assert!(is_color(0, 255), "handoff lost the pending seek");
     }
 
     /// Needs the same fixture as below.

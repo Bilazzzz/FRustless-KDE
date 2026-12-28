@@ -7,6 +7,11 @@
 mod ao_watch;
 mod egl;
 mod hwdec;
+
+/// Render node for a native video texture. Do not guess on a multi-GPU system.
+pub fn texture_vaapi_node(vendor: u32) -> Option<std::path::PathBuf> {
+    hwdec::texture_node(vendor)
+}
 mod loop_guard;
 mod render;
 mod shm;
