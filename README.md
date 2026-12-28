@@ -2,135 +2,147 @@
   <img src="docs/assets/frustless-kde.svg" width="100%" alt="FRustless-KDE · Live wallpapers for Plasma 6 · Wayland" />
 </p>
 <p align="center">
-  <a href="#install"><img src="https://img.shields.io/badge/Установка-Linux-2088FF?style=for-the-badge&amp;logo=linux&amp;logoColor=white" alt="Установка" /></a>
-  <a href="COMPATIBILITY.md"><img src="https://img.shields.io/badge/Plasma_6-совместимость-1D99F3?style=for-the-badge&amp;logo=kde&amp;logoColor=white" alt="Совместимость" /></a>
-  <a href="docs/BENCHMARKS.md"><img src="https://img.shields.io/badge/Vulkan-замеры-6F5CE7?style=for-the-badge&amp;logo=vulkan&amp;logoColor=white" alt="Замеры" /></a>
+  <a href="#install"><img src="https://img.shields.io/badge/Install-Linux-2088FF?style=for-the-badge&amp;logo=linux&amp;logoColor=white" alt="Install" /></a>
+  <a href="COMPATIBILITY.md"><img src="https://img.shields.io/badge/Plasma_6-compatibility-1D99F3?style=for-the-badge&amp;logo=kde&amp;logoColor=white" alt="Compatibility" /></a>
+  <a href="docs/BENCHMARKS.md"><img src="https://img.shields.io/badge/Vulkan-benchmarks-6F5CE7?style=for-the-badge&amp;logo=vulkan&amp;logoColor=white" alt="Benchmarks" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/GPL-3.0_only-118579?style=for-the-badge" alt="GPL-3.0-only" /></a>
 </p>
 
-**FRustless-KDE** — форк [frame-rust](https://github.com/aliumutidiz/frame-rust) для Linux и KDE Plasma 6 на Wayland. Он открывает сцены Wallpaper Engine, локальное видео и веб-обои прямо на рабочем столе Plasma. Для запуска уже скачанной библиотеки не требуется постоянно держать открытым интерфейс Wallpaper Engine.
+<p align="center"><strong>English</strong> · <a href="README.ru.md">Русский</a></p>
 
-Цель — сохранить чёткость, анимацию, шейдеры и реакцию на мышь без лишних затрат памяти. Форк не снижает разрешение или частоту обновления ради результатов тестов.
+# FRustless-KDE — live wallpapers for KDE Plasma 6
 
-> **Кандидат в v1.0.0.** Релиз ещё не опубликован. Установка — из исходников ветки `main`. Старый тег `v1.0.0` унаследован от frame-rust, это **не** сборка форка. [Отчёт о проверке](COMPATIBILITY.md) · [Известные ограничения](#known-limitations) · [Сообщить о проблеме](https://github.com/Bilazzzz/FRustless-KDE/issues/new/choose)
+**FRustless-KDE** is a Linux fork of [frame-rust](https://github.com/aliumutidiz/frame-rust) for KDE Plasma 6 on Wayland. Play Wallpaper Engine scenes, local videos and web wallpapers directly on your Plasma desktop. You don't need to keep the Wallpaper Engine interface running to use an existing library.
 
-### Что изменилось относительно оригинала
+We aim to preserve sharpness, animation, shaders and mouse interaction while reducing CPU, GPU and memory use. We compare builds at the same resolution and frame rate.
+
+> **v1.0.0 release candidate.** No fork release has been published yet. Build from `main`. The inherited `v1.0.0` tag belongs to frame-rust, **not** this fork. [Test results](COMPATIBILITY.md) · [Known limitations](#known-limitations) · [Report an issue](https://github.com/Bilazzzz/FRustless-KDE/issues/new/choose)
+
+### What's different from frame-rust?
 
 | | FRustless-KDE |
 |---|---|
-| **Рабочий стол** | Отдельный тип обоев Plasma. Qt-модуль наблюдает за движением и левой кнопкой мыши без захвата клавиатуры и перехвата кликов Plasma. Для WebKit клики разрешаются отдельно. |
-| **Совместимость** | ID каталога Steam, условные PNG в TEXB0004, старые эффекты с `null`, обмен буферов Fluid Simulation и импорт изображений, MP4 и GIF из пресетов. |
-| **Автопауза** | KWin сообщает об окнах поверх рабочего стола. Для полноэкранного приложения и развёрнутого окна с рамкой есть отдельные настройки. |
-| **Освещение и текст** | Точечный и направленный свет, прожекторы, дистанционный туман и свечение в 3D. Подстановка системных шрифтов для иероглифов, смешивание надписей с фоном. |
-| **Сглаживание сцен** | Выкл. · FXAA · MSAA 2× · 4× · 8×. Сохраняем эффекты, даже если для этого нужно перейти на FXAA. |
-| **Ресурсы** | Нативные обои без загрузки WebKit, общие текстуры обложек, частичное обновление надписей, компактные маски и повторное использование буферов видео и эффектов. [Замеры по сценам](docs/BENCHMARKS.md) при том же разрешении и FPS. |
-| **Ускорение** | Vulkan по умолчанию, автоматический переход на OpenGL через EGL или прямой выбор OpenGL. Видео — libmpv с аппаратным декодированием, Plasma — импорт буферов Qt Wayland. |
-| **Установка** | Отдельные программа, worker, настройки, кэши, сокеты, плагин и автозапуск. Обновления проверяются только в [этом репозитории](https://github.com/Bilazzzz/FRustless-KDE/releases). |
+| **Plasma integration** | A dedicated wallpaper type. A Qt module observes motion and left-button events without grabbing the keyboard or intercepting Plasma clicks. WebKit clicks require separate permission. |
+| **Compatibility** | Steam folder IDs, conditional PNGs inside TEXB0004, legacy effects with `null` values, Fluid Simulation buffer swaps and image, MP4 and GIF imports from presets. |
+| **Auto-pause** | KWin reports windows covering the desktop. Fullscreen apps and maximized windows with borders have separate pause controls. |
+| **Lighting and text** | Point, directional and spot lights, distance fog and bloom in 3D scenes. System CJK font fallback and text blending against the background. |
+| **Scene anti-aliasing** | Off · FXAA · MSAA 2× · 4× · 8×. Falls back to FXAA when necessary to keep effects active. |
+| **Efficiency** | Native workers without WebKit, shared cover textures, partial text updates, compact masks and reused video, effect and particle refraction buffers. [Per-scene measurements](docs/BENCHMARKS.md) at matched resolution and FPS. |
+| **Acceleration** | Vulkan by default, automatic fallback to OpenGL via EGL, or select OpenGL manually. Hardware video decoding via libmpv, Qt Wayland buffer import in Plasma. |
+| **Monitoring** | Wallpaper CPU, GPU, RAM and VRAM in the bottom status bar, sampled only while the manager window is active. |
+| **Installation** | Separate manager, workers, settings, caches, sockets, plugin and autostart. Update checks use [this repository](https://github.com/Bilazzzz/FRustless-KDE/releases) only. |
 
-Из [frame-rust 3.5.0](https://github.com/aliumutidiz/frame-rust/releases/tag/v3.5.0) выборочно перенесены импорт папок и плейлистов Wallpaper Engine, масштабирование отдельных обоев, пользовательские сочетания и изменения рендера. Для глобальных сочетаний в Plasma используется системный портал. [Где изображение стало ближе к оригиналу, а где остались отличия →](COMPATIBILITY.md)
+Selected [frame-rust 3.5.0](https://github.com/aliumutidiz/frame-rust/releases/tag/v3.5.0) features include Wallpaper Engine folder and playlist imports, per-wallpaper scaling, custom shortcuts and rendering changes. Plasma global shortcuts use the desktop portal. [See where visuals match and where they still differ →](COMPATIBILITY.md)
 
 <a id="install"></a>
-## Установка
+## Install
 
-**Проверенная конфигурация:** CachyOS (Arch Linux), Plasma 6, Wayland, Radeon RX 6650 XT, RADV. Используйте актуальную стабильную версию Rust с Cargo. Команды ниже рассчитаны на Arch/CachyOS с установленной Plasma. Для остальных дистрибутивов нужны эквивалентные библиотеки **вместе с заголовками**, Qt 6 Wayland Compositor и его модулем QML.
-
-```bash
-sudo pacman -S --needed base-devel git rustup python qt6-declarative qt6-wayland \
-  gtk3 gtk-layer-shell webkit2gtk-4.1 mpv alsa-lib libpulse wayland vulkan-icd-loader \
-  libglvnd ttf-dejavu xdg-utils xdg-dbus-proxy
-rustup toolchain install stable
-rustup default stable
-```
-
-Если Rust уже установлен не через rustup, не ставьте параллельный пакет. Для сцен нужен драйвер **вашей видеокарты**: предпочтительно Vulkan (например, `vulkan-radeon` для AMD) или аппаратный OpenGL/EGL (`mesa` для AMD и Intel). Для видео проверьте поддержку VA-API или соответствующего декодера драйвера.
+**Requires Linux, KDE Plasma 6 on Wayland, Git and hardware Vulkan or OpenGL/EGL.** Tested locally on CachyOS (Arch Linux), Radeon RX 6650 XT. Use a clean checkout and run the installer as your **regular user**, not with `sudo`.
 
 ```bash
 git clone https://github.com/Bilazzzz/FRustless-KDE.git
 cd FRustless-KDE
-./linux/install-local.sh
+./install.sh --dry-run      # inspect the plan without changes
+./install.sh                # dependencies, Rust build and installation in ~/.local
 ```
 
-1. Правой кнопкой по рабочему столу → **Настроить рабочий стол и обои** → тип **FRustless-KDE** → **Применить**. Если плагин не виден или был обновлён в работающей Plasma, выйдите из сеанса и войдите снова.
-2. Откройте **FRustless-KDE** из меню приложений или выполните `~/.local/bin/frustless-kde`. Выберите обои из библиотеки и нажмите **Применить**. Для сцен с общими ресурсами нужна ваша установленная копия Wallpaper Engine в Steam.
-3. В настройках проверьте масштаб рендера **100%**. В разделе **Пауза и питание** включите «Пауза при полноэкранном приложении» для игр и «Пауза при развёрнутом окне» для обычных окон. Для иероглифов рекомендуется Noto Sans CJK (`noto-fonts-cjk` в Arch, `fonts-noto-cjk` в Debian/Ubuntu). Не запускайте одновременно два менеджера обоев при входе.
+The installer reads `/etc/os-release`: Arch/CachyOS/Manjaro (`pacman`), Fedora (`dnf`), Ubuntu, Linux Mint and Debian (`apt-get`). Only system dependencies require `sudo`. You'll need current stable Rust and Cargo. If neither `cargo` nor `rustup` is installed, the installer requests `rustup` from your distribution. Update an existing distro Rust toolchain yourself. The installer doesn't choose your GPU driver (e.g. `vulkan-radeon`/`mesa` on Arch), install Steam or download Wallpaper Engine. For video, check VA-API or the equivalent decoder for your driver.
 
-Установщик выполняется **без sudo**. Он не меняет текущие обои, профиль или автозапуск сам. Для обновления из исходников закройте менеджер через меню в трее, выполните `git pull --ff-only` и повторите установку. Linux-версия не заменяет системные пакеты автоматически.
+| From the checkout | Command |
+|---|---|
+| Install dependencies only | `./install.sh deps` |
+| Build without system package changes, including on other distros with prerequisites installed | `./install.sh install --no-deps` |
+| Fast-forward clean `main` from this fork and rebuild | `./install.sh update` or `./install.sh update --no-deps` |
+| Remove only the local program files | `./install.sh uninstall` |
 
-**Переход с тестовой 3.4.0 на 1.0.0.** У форка своя нумерация. Обновляйтесь тем же способом, которым ставили программу. Ваши настройки сохраняются. В Arch, DEB и RPM используется `epoch=1`: префикс `1:` в менеджере пакетов означает приоритет новой серии и не входит в версию приложения. Старый клиент не узнает меньший номер как обновление — переход с 3.4.0 выполните вручную.
+Quit the manager **from the tray** before updating. Before removal, also disable autostart and select another Plasma wallpaper type. The installer doesn't switch your desktop, delete your profile or library, change autostart or remove dependencies. To roll back, save your profile and previous commit, check it out separately and repeat the local install. All commands support `--dry-run`. Use your package manager to update or remove [native packages](#packages).
 
-### Пакеты для других дистрибутивов (x86_64)
+### First launch
 
-Пока релиз не одобрен, пакеты можно собрать из исходников на целевом дистрибутиве. [CI](https://github.com/Bilazzzz/FRustless-KDE/actions/workflows/packages.yml) проверяет сборку, зависимости, установку и удаление в контейнерах, **не публикуя бинарники**. Это не тест рабочего стола. Нужны актуальный Rust stable и драйвер Vulkan или OpenGL/EGL для вашей видеокарты.
+1. Right-click the desktop → **Configure Desktop and Wallpaper** → wallpaper type **FRustless-KDE** → **Apply**. If the plugin is missing or was updated while Plasma was running, log out and back in.
+2. Open **FRustless-KDE** from the application launcher or run `~/.local/bin/frustless-kde`. Select a wallpaper in the library and click **Apply**. Scenes using shared assets need your own Wallpaper Engine installation in Steam.
+3. Check that render scale is **100%**. Under **Pause & Power**, enable fullscreen pause for games and maximized-window pause for regular apps. For CJK text we recommend Noto Sans CJK (`noto-fonts-cjk` on Arch, `fonts-noto-cjk` on Debian/Ubuntu). Don't start two wallpaper managers at login.
 
-| Система | Из каталога репозитория | Установка локальной сборки |
+### Wallpaper resource usage
+
+The bottom bar sums wallpaper workers and accessible child processes, excluding the manager and Plasma. **CPU**: 100% is one core. **GPU**: DRM graphics engine time, not total card usage or video decoding. **RAM**: PSS with RSS fallback. **VRAM**: DRM resident memory. A dash means a second sample is pending or a counter is unavailable. Sampling runs at most once every two seconds while the window is active. Losing focus, minimizing or closing to tray stops sampling. No workers? The panel stays hidden.
+
+**Moving from a 3.4.0 test build to 1.0.0?** The fork has independent versioning. Upgrade manually using the same installation method; the old client won't offer a lower version number. Your settings are preserved. Arch, DEB and RPM use `epoch=1`: the package manager's `1:` prefix gives this series priority and isn't part of the app version.
+
+<a id="packages"></a>
+### Native packages (x86_64)
+
+Until a release is approved, build on the target distribution. [Package CI](https://github.com/Bilazzzz/FRustless-KDE/actions/workflows/packages.yml) is designed to check builds, dependencies, installation and removal in containers **without publishing binaries**. This doesn't test a real desktop. Use current stable Rust and a Vulkan or OpenGL/EGL driver for your GPU.
+
+| System | From the checkout | Install the local build |
 |---|---|---|
 | Fedora 44/45 | `sudo ./linux/scripts/fedora-build-deps.sh` → `./linux/packaging/build-rpm.sh` | `sudo dnf install ./dist/frustless-kde-*.rpm` |
 | Ubuntu / Kubuntu 24.04, 26.04 · Debian 13 | `./linux/scripts/ci-build-deps.sh` → `./linux/packaging/build-deb.sh` | `sudo apt install ./dist/frustless-kde_*.deb` |
-| Linux Mint 22.x | Те же команды DEB; база Ubuntu 24.04, отдельно в Mint не проверено | `sudo apt install ./dist/frustless-kde_*.deb` |
-| Arch / CachyOS | `cd linux/packaging/arch` → `makepkg -si` (VCS, собирает с GitHub) | Установка через `makepkg` |
+| Linux Mint 22.x | Same DEB steps on the Ubuntu 24.04 base; not separately tested on Mint | `sudo apt install ./dist/frustless-kde_*.deb` |
+| Arch / CachyOS | `cd linux/packaging/arch` → `makepkg -si` (VCS build from GitHub) | Installed by `makepkg` |
 
-Скрипты зависимостей устанавливают пакеты в систему. **Не запускайте сборку от root.** Собирайте пакет под конкретную версию ОС, не подменяйте системный Qt. В `dist/` выбирайте только один нужный файл. Не смешивайте пакет с установкой в `~/.local` — локальный плагин может перекрыть системный. Вместо `~/.local/bin` используйте `/usr/bin`. Удаление: `sudo apt remove frustless-kde` / `sudo dnf remove frustless-kde`.
+Dependency scripts install system packages. **Do not build as root.** Build for the target OS version and use its Qt. Select only the intended file in `dist/`. Don't mix system packages and a `~/.local` install: a local plugin may override the system one. Use `/usr/bin` instead of `~/.local/bin`. Remove with `sudo apt remove frustless-kde` or `sudo dnf remove frustless-kde`.
 
-> Для KDE-интеграции нужен сеанс **Plasma 6 Wayland**. В стандартных Cinnamon, MATE, Xfce и Plasma 5 (включая Kubuntu 24.04 по умолчанию) плагин Plasma 6 не работает. Пакет DEB не меняет окружение рабочего стола. Для других дистрибутивов доступна установка из исходников при наличии эквивалентных зависимостей.
+> Desktop integration requires a **Plasma 6 Wayland** session. The Plasma 6 plugin won't run in stock Cinnamon, MATE, Xfce or Plasma 5 (including default Kubuntu 24.04). A DEB doesn't change your desktop environment. Other distros can build from source with equivalent dependencies.
 
-### Vulkan или OpenGL?
+### Vulkan or OpenGL?
 
-**Настройки → Качество и производительность → Графический API → Сохранить**. Менеджер перезапускает обои. Масштаб, FPS, сглаживание и эффекты от этого выбора не меняются.
+**Settings → Quality & Performance → Graphics API → Save**. The manager restarts the wallpaper without changing scale, FPS, anti-aliasing or effects.
 
-| Режим | Что делает |
+| Mode | Behavior |
 |---|---|
-| **Vulkan** · по умолчанию | Сначала пробует Vulkan. Если не удаётся создать аппаратное устройство или первую поверхность Wayland, пробует OpenGL. При следующем запуске снова предпочитает Vulkan. |
-| **OpenGL** | Сразу открывает EGL на подключении Wayland обоев, без инициализации Vulkan движком. На тестовой Radeon выбран OpenGL 4.6 Core (`radeonsi`). |
+| **Vulkan** · default | Tries Vulkan first, then OpenGL if it can't create a hardware device or initial Wayland surface. Retries Vulkan next launch. |
+| **OpenGL** | Opens EGL on the wallpaper's Wayland connection without initializing Vulkan in the engine. OpenGL 4.6 Core (`radeonsi`) on the test Radeon. |
 
-Это нативные бэкенды общего движка **wgpu**, без трансляции OpenGL в Vulkan. Настройка действует на сцены, Music и Live2D, а не на KWin, WebKit или видеодекодер. При отсутствии обоих аппаратных путей движок сообщает об ошибке, а не запускает обои на CPU. На старых видеокартах [совместимость проверена частично](COMPATIBILITY.md). Сравните [расход ресурсов](docs/BENCHMARKS.md) именно для своих обоев.
+These are native backends of the shared **wgpu** renderer, not an OpenGL-to-Vulkan translation layer. The setting affects scenes, Music and Live2D, not KWin, WebKit or the video decoder. Without either hardware path the engine reports an error instead of running on the CPU. [Older GPUs have partial coverage](COMPATIBILITY.md). Compare [resource use](docs/BENCHMARKS.md) on your own wallpapers.
 
-### Как выбрать сглаживание
+### Choosing anti-aliasing
 
-**Настройки → Качество и производительность → Сглаживание сцен → Сохранить**. По умолчанию — **Выкл.** Настройка не меняет масштаб, видеообои или веб-страницы.
+**Settings → Quality & Performance → Scene anti-aliasing → Save**. Defaults to **Off**. This setting doesn't affect scale, standalone video or web pages.
 
-| Режим | Когда выбрать |
+| Mode | When to use it |
 |---|---|
-| Выкл. | Максимальная резкость исходной текстуры, без дополнительных затрат на AA. |
-| FXAA | Недорогая обработка контрастных краёв готового кадра; может смягчить мелкий текст. |
-| MSAA 2× / 4× / 8× | Края геометрии, частиц и текста. Для начала попробуйте 4×. Нужна дополнительная VRAM. MSAA не восстанавливает детали исходных картинок. |
+| Off | Sharp source textures without extra AA work. |
+| FXAA | Inexpensive edge smoothing on the finished frame. May soften small text. |
+| MSAA 2× / 4× / 8× | Geometry, particle and text edges. Try 4× first. Needs extra VRAM and can't restore missing source detail. |
 
-Если формат или драйвер не поддерживает число отсчётов, либо сцене нужны читаемая глубина SSAO или плоские отражения, применяется FXAA без отключения эффектов. Фактический режим — строка `Scene AA` при запуске `run-scene` из терминала или `AA` в отчёте `render-scene --aa msaa4x`. [Замеры на RX 6650 XT](docs/BENCHMARKS.md).
+If the format or driver doesn't support the sample count, or a scene needs readable SSAO depth or planar reflections, FXAA keeps the effects enabled. Check the actual mode in the `Scene AA` line from `run-scene` or `AA` in the `render-scene --aa msaa4x` report. [RX 6650 XT results](docs/BENCHMARKS.md).
 
-### Как проверить ускорение
+### Verify hardware acceleration
 
 ```bash
 ~/.local/bin/frustless-kde-tools probe-desktop
 ~/.local/bin/frustless-kde-tools show-config
 ```
 
-Ожидайте `Backend: Plasma` и физический размер монитора. При запуске `run-scene` смотрите строку `GPU` (например, `RADV … Vulkan` или `radeonsi … Gl`, не `llvmpipe`). Для видео смотрите `hwdec`, а не только загрузку GPU. [Проверка DMA-BUF и воспроизводимые замеры](docs/BENCHMARKS.md).
+Look for `Backend: Plasma` and your monitor's physical size. For `run-scene`, check the `GPU` line (e.g. `RADV … Vulkan` or `radeonsi … Gl`, not `llvmpipe`). For video check `hwdec`, not just GPU activity. [DMA-BUF and reproducible benchmarks](docs/BENCHMARKS.md).
 
-### Где хранятся данные
+### Files and data
 
-Установщик кладёт `frustless-kde-web` рядом с `frustless-kde-tools`. Он запускается **вместо** обычного исполнителя только для веб-обоев. Вручную запускать его не нужно. При переносе установки копируйте весь каталог `lib/frustless-kde`, а не только CLI. WebKitGTK нужен для окна библиотеки и веб-обоев.
+The installer places `frustless-kde-web` beside `frustless-kde-tools`. It runs **instead of** the regular worker for web wallpapers only. Don't launch it manually. Move the complete `lib/frustless-kde` directory, not just the CLI. WebKitGTK is required for the library window and web wallpapers.
 
-| Назначение | По умолчанию |
+| Purpose | Default location |
 |---|---|
-| Программа и CLI | `~/.local/bin/frustless-kde`, `~/.local/bin/frustless-kde-tools` → `~/.local/lib/frustless-kde/` |
-| Настройки | `~/.config/frustless-kde/settings.json` |
-| Кэш и данные | `~/.cache/frustless-kde/`, `~/.local/share/frustless-kde/` |
-| Журналы | `~/.local/state/frustless-kde/logs/` |
-| Плагин | `~/.local/share/plasma/wallpapers/io.github.Bilazzzz.frustless_kde.wallpaper/` |
-| Автозапуск | `~/.config/autostart/io.github.Bilazzzz.frustless_kde.Manager.desktop` |
+| Manager and CLI | `~/.local/bin/frustless-kde`, `~/.local/bin/frustless-kde-tools` → `~/.local/lib/frustless-kde/` |
+| Settings | `~/.config/frustless-kde/settings.json` |
+| Cache and data | `~/.cache/frustless-kde/`, `~/.local/share/frustless-kde/` |
+| Logs | `~/.local/state/frustless-kde/logs/` |
+| Plugin | `~/.local/share/plasma/wallpapers/io.github.Bilazzzz.frustless_kde.wallpaper/` |
+| Autostart | `~/.config/autostart/io.github.Bilazzzz.frustless_kde.Manager.desktop` |
 
-Настройки XDG имеют приоритет. Библиотека Steam общая: форк не дублирует гигабайты ресурсов. Чтобы вернуться к оригиналу, отключите автозапуск форка, выберите прежний тип обоев и закройте FRustless-KDE. Данные `frame-rust` не требуется удалять.
+XDG overrides take precedence. The Steam library is shared, not copied. To switch back, disable fork autostart, choose the previous wallpaper type and quit FRustless-KDE. Keep your original `frame-rust` data.
 
 <a id="known-limitations"></a>
-## Что проверено и что нет
+## What has been verified?
 
-**Последняя проверка сцен:** 35 проектов × 2 API × 2 режима сглаживания дали 140 непустых кадров. У 47 превью эффектов на обоих API кадры совпали с прежним форком, а отключение каждого эффекта в тестовой копии меняло картинку. Это не гарантия точности каждого эффекта. В [таблице](COMPATIBILITY.md) отдельно указаны сравнение с Wallpaper Engine и известные расхождения.
+**Latest scene check:** 35 projects × 2 APIs × 2 AA modes produced 140 nonblank frames. Compared with `429fc52`, 129 matched exactly, 11 differed and all 140 preserved alpha. All 47 effect previews matched the previous fork on both APIs; disabling each effect in a test copy changed the image. That doesn't guarantee complete effect accuracy. A separate test covers first-frame refraction for a hidden layer and child emitter. The [compatibility matrix](COMPATIBILITY.md) distinguishes Wallpaper Engine comparisons from known discrepancies.
 
-В предыдущем полном прогоне в отдельном KWin 51 из 51 проектов дали изображение: **34 сцены, 11 видео, 5 пресетов и 1 веб-страница**. В оригинале 49 из 51 запускались по тому же ID. Кадр не доказывает полное совпадение с Wallpaper Engine. В двух сценах остаётся исключение скрипта при выключенном музыкальном плеере. Для одной локальной сцены пользователь подтвердил отображение и реакцию мыши на рабочем столе.
+In a previous isolated KWin run, 51/51 projects produced output: **34 scenes, 11 videos, 5 presets and 1 web page**. Upstream started 49/51 by the same IDs. A rendered frame is not proof of visual parity. Two scenes still raise a script exception when their music player is disabled. The owner confirmed rendering and mouse interaction on one local scene on the desktop.
 
-- Клики по **значкам** тоже могут быть видны веб-обоям. Разрешайте интерактивность только доверенным страницам. Клавиатура не передаётся этим модулем.
-- Не подтверждены HDR, все варианты нескольких мониторов, NVIDIA, Intel и визуальная идентичность каждой сцены. Windows-приложения из Workshop не запускаются как обои в Plasma.
-- [Матрица совместимости](COMPATIBILITY.md) · [CPU, GPU, RAM и VRAM](docs/BENCHMARKS.md) · [Архитектура](ARCHITECTURE.md) · [Для разработчиков](AGENTS.md) · [Передача проекта](HANDOFF.md)
+- Web wallpapers may see clicks on desktop **icons**. Only allow interaction for trusted pages. This module doesn't forward the keyboard.
+- HDR, all multi-monitor setups, NVIDIA, Intel and visual parity for every scene remain unverified. Windows applications from Workshop can't run as Plasma wallpapers.
+- [Compatibility](COMPATIBILITY.md) · [CPU, GPU, RAM and VRAM](docs/BENCHMARKS.md) · [Architecture](ARCHITECTURE.md) · [Developer guide](AGENTS.md) · [Handoff](HANDOFF.md) — technical reports in Russian.
 
 ---
 
-**Основа:** [aliumutidiz/frame-rust](https://github.com/aliumutidiz/frame-rust) и его участники. **Форк:** [Bilazzzz](https://github.com/Bilazzzz). **ИИ-участие:** GPT 6.3 Astra (обозначение, указанное автором форка). [GPL-3.0-only](LICENSE) · [Сторонние компоненты](THIRD_PARTY_NOTICES.txt). Проект независим от KDE, Valve и Wallpaper Engine. Обои пользователей не входят в поставку.
+**Based on** [aliumutidiz/frame-rust](https://github.com/aliumutidiz/frame-rust) and its contributors. **Fork:** [Bilazzzz](https://github.com/Bilazzzz). **AI contribution:** GPT 6.3 Astra (designation requested by the fork owner). [GPL-3.0-only](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.txt). Independent of KDE, Valve and Wallpaper Engine. No user wallpapers included.
