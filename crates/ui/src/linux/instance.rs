@@ -35,8 +35,8 @@ pub struct SingleInstanceGuard {
     socket_path: PathBuf,
     activate_event: ActivateEvent,
     listener: Option<std::thread::JoinHandle<()>>,
-    /// Opened close-on-exec (the `std` default), so workers never inherit the lock.
-    _lock: File,
+    /// Close-on-exec, but a concurrent fork can hold a copy until exec.
+    lock: File,
 }
 
 impl SingleInstanceGuard {
@@ -88,7 +88,7 @@ impl SingleInstanceGuard {
             socket_path,
             activate_event,
             listener: Some(listener),
-            _lock: lock,
+            lock,
         }))
     }
 
@@ -108,6 +108,9 @@ impl Drop for SingleInstanceGuard {
             let _ = listener.join();
         }
         let _ = fs::remove_file(&self.socket_path);
+        // flock belongs to the open file description. A child between fork
+        // and exec must not keep us locked after the socket has gone away.
+        let _ = flock(&self.lock, FlockOperation::Unlock);
     }
 }
 
@@ -173,8 +176,11 @@ mod tests {
             assert!(!event.load(Ordering::Acquire), "the wakeup must not latch");
             assert_eq!(take_activation_token().as_deref(), Some(token));
         }
+        // A child between fork and exec can still hold this open file description.
+        let inherited = primary.lock.try_clone().unwrap();
         drop(primary);
         assert!(SingleInstanceGuard::acquire_in(&dir, "").unwrap().is_some());
+        drop(inherited);
         fs::remove_dir_all(&dir).unwrap();
     }
 }
