@@ -516,6 +516,7 @@
   "status.workerError": "Duvar kağıdı çalışanı hatası",
   "statusbar.displays": "{count} ekran",
   "statusbar.installed": "{count} yüklü",
+  "statusbar.workerResources": "Yalnızca duvar kâğıdı işlemleri · CPU: tek çekirdek · GPU: grafik motoru · RAM: PSS veya RSS · VRAM: yerleşik · —: bekleniyor veya kullanılamıyor. Yalnızca yönetici etkinken güncellenir.",
   "statusbar.workerMemory": " · {mb} MB çalışan belleği",
   "statusbar.workers": " ({count} çalışan)",
   "toast.addedFavorite": "Favorilere eklendi",

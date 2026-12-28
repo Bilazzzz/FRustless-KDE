@@ -25,8 +25,7 @@ use serde::Serialize;
 use crate::i18n::{tr_fmt, tr_or};
 #[cfg(target_os = "linux")]
 use crate::linux::worker::{
-    OwnedJobObject, OwnedNamedEvent, die_with_parent, terminate_child, tree_memory_mb,
-    wait_for_stopping_workers,
+    OwnedJobObject, OwnedNamedEvent, die_with_parent, terminate_child, wait_for_stopping_workers,
 };
 use crate::static_wallpaper::StaticWallpaperSyncer;
 use crate::trial::{Slot, Snapshot, plan_restore};
@@ -68,7 +67,10 @@ pub struct SupervisorStatus {
     /// Primary active worker PID when running.
     pub pid: Option<u32>,
     /// Total live Working Set RAM across all running wallpaper workers in MiB.
+    #[cfg(windows)]
     pub memory_mb: Option<f32>,
+    #[cfg(target_os = "linux")]
+    pub(crate) resources: Option<crate::linux::resources::Resources>,
     /// `true` when any active worker is running the built-in Now Playing / Music wallpaper.
     pub music_active: bool,
     /// Live network & playback telemetry from the active stream worker (if streaming).
@@ -1656,19 +1658,11 @@ impl WallpaperSupervisor {
         }
     }
 
-    /// Queries the memory (PSS) of all running workers and their helper processes in MiB.
     #[cfg(target_os = "linux")]
-    #[must_use]
-    pub fn worker_memory_mb(&self) -> Option<f32> {
-        let pids: Vec<u32> = self
-            .workers
+    pub(crate) fn worker_ids(&self) -> impl Iterator<Item = u32> + '_ {
+        self.workers
             .values()
             .filter_map(|slot| slot.child.as_ref().map(Child::id))
-            .collect();
-        if pids.is_empty() {
-            return None;
-        }
-        tree_memory_mb(&pids)
     }
 
     /// Queries total live Working Set memory across all running workers in MiB.
@@ -1751,7 +1745,10 @@ impl WallpaperSupervisor {
             active_title,
             worker_count: running_count,
             pid: first.and_then(|s| s.child.as_ref().map(Child::id)),
+            #[cfg(windows)]
             memory_mb: self.worker_memory_mb(),
+            #[cfg(target_os = "linux")]
+            resources: None,
             music_active,
             stream_telemetry,
             session_network_bytes: self.completed_network_bytes.saturating_add(active_bytes),

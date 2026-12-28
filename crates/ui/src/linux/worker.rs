@@ -158,7 +158,7 @@ fn kib_field(text: &str, key: &str) -> Option<u64> {
         .ok()
 }
 
-fn memory_kib(pid: u32) -> Option<u64> {
+pub(super) fn memory_kib(pid: u32) -> Option<u64> {
     // Pss divides shared pages between processes, so a tree sum stays meaningful.
     std::fs::read_to_string(format!("/proc/{pid}/smaps_rollup"))
         .ok()
@@ -167,12 +167,6 @@ fn memory_kib(pid: u32) -> Option<u64> {
             let status = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
             kib_field(&status, "VmRSS:")
         })
-}
-
-/// Memory of the workers and their helper processes in MiB.
-pub(crate) fn tree_memory_mb(roots: &[u32]) -> Option<f32> {
-    let total: u64 = process_tree(roots).into_iter().filter_map(memory_kib).sum();
-    (total > 0).then_some(total as f32 / 1024.0)
 }
 
 /// Time the watchdog leaves workers to exit on their `SIGTERM` after the UI died.

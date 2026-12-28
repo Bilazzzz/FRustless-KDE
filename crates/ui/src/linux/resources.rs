@@ -1,0 +1,269 @@
+//! Per-wallpaper accounting. Owned by the open manager window, never the tray or a worker.
+use std::collections::BTreeMap;
+use std::fs;
+use std::time::{Duration, Instant};
+
+use serde::Serialize;
+
+use super::worker::memory_kib;
+
+#[derive(Clone, Copy, Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Resources {
+    pub cpu_pct: Option<f64>,
+    pub gpu_pct: Option<f64>,
+    pub ram_mib: Option<f64>,
+    pub vram_mib: Option<f64>,
+}
+
+#[derive(Default)]
+pub(crate) struct Sampler {
+    previous: Option<(Instant, Counters)>,
+    reading: Option<Resources>,
+    roots: Vec<u32>,
+}
+
+impl Sampler {
+    pub fn reset(&mut self) {
+        self.previous = None;
+        self.reading = None;
+        self.roots.clear();
+    }
+
+    pub fn cached(&self, roots: impl Iterator<Item = u32>) -> Option<Resources> {
+        self.reading
+            .filter(|_| roots.eq(self.roots.iter().copied()))
+    }
+
+    /// Piggyback on the status push. Streams request status twice as often as we need.
+    pub fn refresh(&mut self, roots: impl Iterator<Item = u32>) {
+        let roots: Vec<_> = roots.collect();
+        if roots != self.roots {
+            self.reset();
+            self.roots = roots;
+        }
+        let now = Instant::now();
+        if self.roots.is_empty()
+            || self
+                .previous
+                .as_ref()
+                .is_some_and(|(at, _)| now.duration_since(*at) < Duration::from_secs(2))
+        {
+            return;
+        }
+        let counters = Counters::read(&self.roots);
+        let previous = self
+            .previous
+            .as_ref()
+            .map(|(at, last)| (now.duration_since(*at), last));
+        let reading = counters.resources(previous);
+        tracing::debug!(
+            ?reading,
+            elapsed_us = now.elapsed().as_micros(),
+            "worker resource sample"
+        );
+        self.reading = Some(reading);
+        self.previous = Some((now, counters));
+    }
+}
+
+// Use start time as well as PID: children (e.g. a web process) can be replaced.
+fn cpu_ticks(stat: &str) -> Option<(u64, u64)> {
+    let mut fields = stat.rsplit_once(')')?.1.split_ascii_whitespace();
+    let user = fields.nth(11)?.parse::<u64>().ok()?;
+    let system = fields.next()?.parse().ok()?;
+    let start = fields.nth(6)?.parse().ok()?;
+    Some((start, user.checked_add(system)?))
+}
+
+/// Only look below our workers. A WebKit helper may be spawned by a non-leader thread.
+fn descendants(roots: &[u32]) -> Vec<u32> {
+    let mut pids = roots.to_owned();
+    let mut next = 0;
+    while let Some(&pid) = pids.get(next) {
+        next += 1;
+        let Ok(tasks) = fs::read_dir(format!("/proc/{pid}/task")) else {
+            continue;
+        };
+        for task in tasks.flatten() {
+            if let Ok(children) = fs::read_to_string(task.path().join("children")) {
+                for child in children
+                    .split_ascii_whitespace()
+                    .filter_map(|s| s.parse().ok())
+                {
+                    if !pids.contains(&child) {
+                        pids.push(child);
+                    }
+                }
+            }
+        }
+    }
+    pids
+}
+
+#[derive(Default)]
+struct Counters {
+    ticks: BTreeMap<(u32, u64), u64>,
+    ram_kib: Option<u64>,
+    // Duplicated descriptors (also inherited via fork) name a single DRM client.
+    clients: BTreeMap<(String, u64), Client>,
+}
+
+#[derive(Default)]
+struct Client {
+    gfx_ns: Option<u64>,
+    resident_bytes: Option<u64>,
+}
+
+fn resident_bytes(value: &str) -> Option<u64> {
+    let mut fields = value.split_ascii_whitespace();
+    let n = fields.next()?.parse::<u64>().ok()?;
+    n.checked_mul(match fields.next() {
+        None | Some("B") => 1,
+        Some("KiB") => 1024,
+        Some("MiB") => 1024 * 1024,
+        _ => return None,
+    })
+}
+
+impl Counters {
+    fn read(roots: &[u32]) -> Self {
+        let mut out = Self::default();
+        for pid in descendants(roots) {
+            let Ok(stat) = fs::read_to_string(format!("/proc/{pid}/stat")) else {
+                continue;
+            };
+            if let Some((start, ticks)) = cpu_ticks(&stat) {
+                out.ticks.insert((pid, start), ticks);
+            }
+            if let Some(kib) = memory_kib(pid) {
+                *out.ram_kib.get_or_insert(0) += kib;
+            }
+            let proc = std::path::PathBuf::from(format!("/proc/{pid}"));
+            let Ok(fds) = fs::read_dir(proc.join("fd")) else {
+                continue;
+            };
+            for fd in fds.flatten() {
+                if fs::read_link(fd.path()).is_ok_and(|p| p.starts_with("/dev/dri"))
+                    && let Ok(info) = fs::read_to_string(proc.join("fdinfo").join(fd.file_name()))
+                {
+                    out.add_client(&info);
+                }
+            }
+        }
+        out
+    }
+
+    fn add_client(&mut self, info: &str) {
+        let mut id = None;
+        let mut device = "";
+        let mut client = Client::default();
+        for (key, value) in info.lines().filter_map(|line| line.split_once(':')) {
+            let value = value.trim();
+            match key {
+                "drm-client-id" => id = value.parse().ok(),
+                "drm-pdev" => device = value,
+                "drm-engine-gfx" | "drm-engine-render" | "drm-engine-3d" => {
+                    client.gfx_ns = value
+                        .strip_suffix("ns")
+                        .and_then(|s| s.trim_end().parse().ok());
+                }
+                "drm-resident-vram" | "drm-resident-local0" => {
+                    client.resident_bytes = resident_bytes(value)
+                }
+                _ => (),
+            }
+        }
+        if let Some(id) = id {
+            self.clients.insert((device.to_owned(), id), client);
+        }
+    }
+
+    fn resources(&self, previous: Option<(Duration, &Self)>) -> Resources {
+        let mut out = Resources {
+            ram_mib: self.ram_kib.map(|kb| kb as f64 / 1024.),
+            vram_mib: self
+                .clients
+                .values()
+                .filter_map(|c| c.resident_bytes)
+                .reduce(u64::saturating_add)
+                .map(|b| b as f64 / 1048576.),
+            ..Resources::default()
+        };
+        if let Some((elapsed, old)) = previous.filter(|(d, _)| !d.is_zero()) {
+            // Don't report a fake zero on the first observation or a counter reset.
+            let per_sec = 100. / elapsed.as_secs_f64();
+            out.cpu_pct = self
+                .ticks
+                .iter()
+                .filter_map(|(key, &n)| n.checked_sub(*old.ticks.get(key)?))
+                .reduce(u64::saturating_add)
+                .map(|delta| {
+                    per_sec * delta as f64 / rustix::param::clock_ticks_per_second() as f64
+                });
+            out.gpu_pct = self
+                .clients
+                .iter()
+                .filter_map(|(key, c)| c.gfx_ns?.checked_sub(old.clients.get(key)?.gfx_ns?))
+                .reduce(u64::saturating_add)
+                .map(|delta| per_sec * delta as f64 / 1e9);
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn deltas_ignore_reused_pids_and_duplicate_clients() {
+        assert_eq!(
+            cpu_ticks("1 (a b) c) S 3 4 5 6 7 8 9 10 11 12 23 7 0 0 20 0 1 0 12345 0"),
+            Some((12345, 30))
+        );
+        let mut old = Counters::default();
+        old.ticks.insert((1, 1), 10);
+        old.ticks.insert((2, 4), 10);
+        old.add_client("drm-client-id: 1\ndrm-engine-gfx: 123 ns");
+        let mut new = Counters::default();
+        new.ticks
+            .insert((1, 1), 10 + rustix::param::clock_ticks_per_second());
+        new.ticks.insert((2, 5), 300);
+        for _ in 0..2 {
+            new.add_client("drm-client-id: 1\ndrm-engine-gfx: 500000123 ns\ndrm-engine-dec: 9999 ns\ndrm-resident-vram: 1024 KiB");
+        }
+        new.add_client("drm-client-id: 1\ndrm-pdev: 0000:02:00.0\ndrm-resident-local0: 2097152");
+        let delta = new.resources(Some((Duration::from_secs(2), &old)));
+        assert_eq!(delta.cpu_pct, Some(50.));
+        assert_eq!(delta.gpu_pct, Some(25.));
+        assert_eq!(delta.vram_mib, Some(3.));
+        assert!(old.resources(None).vram_mib.is_none());
+        assert!(
+            old.resources(Some((Duration::from_secs(1), &new)))
+                .gpu_pct
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn samples_child_once_and_forgets_baseline_on_hide() {
+        let mut child = std::process::Command::new("sleep")
+            .arg("5")
+            .spawn()
+            .unwrap();
+        let roots = [child.id()];
+        let mut sampler = Sampler::default();
+        sampler.refresh(roots.into_iter());
+        let at = sampler.previous.as_ref().unwrap().0;
+        sampler.refresh(roots.into_iter());
+        let first = sampler.cached(roots.into_iter()).unwrap();
+        assert_eq!(at, sampler.previous.as_ref().unwrap().0);
+        assert!(first.ram_mib.is_some() && first.cpu_pct.is_none() && first.gpu_pct.is_none());
+        assert!(sampler.cached([123, 456].into_iter()).is_none());
+        sampler.reset();
+        assert!(sampler.cached(roots.into_iter()).is_none() && sampler.previous.is_none());
+        let _ = child.kill();
+        child.wait().unwrap();
+    }
+}

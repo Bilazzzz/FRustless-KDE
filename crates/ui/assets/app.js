@@ -666,6 +666,7 @@
     if (kind === "setup") kind = "error";
     el.className = `toast is-${kind || "info"}`;
     el.textContent = message;
+    el.title = message;
     if (state.toastTimer) clearTimeout(state.toastTimer);
     // A worker's failure reason is long; on Linux it stays up long enough to read.
     const linuxError = kind === "error" && document.documentElement.dataset.platform === "linux";
@@ -2209,7 +2210,9 @@
 
     dot.className = `status-dot is-${state.status.state || "stopped"}`;
     const hasActive = Boolean(state.status.activePath);
-    const ramText = state.status.memoryMb != null ? `${state.status.memoryMb.toFixed(1)} MB` : "0 MB";
+    const ramText = document.documentElement.dataset.platform === "linux"
+      ? metricValue(state.status.resources?.ramMib, " MiB")
+      : state.status.memoryMb != null ? `${state.status.memoryMb.toFixed(1)} MB` : "0 MB";
 
     if (state.status.state === "running") {
       title.textContent = state.status.activeTitle || t("status.activeWallpaper", "Active Wallpaper");
@@ -4688,7 +4691,28 @@
     });
   }
 
+  function metricValue(n, unit) {
+    return Number.isFinite(n) ? `${n.toFixed(1)}${unit}` : "—";
+  }
+
+  function renderWorkerResources() {
+    const panel = document.getElementById("worker-resources");
+    panel.hidden = document.documentElement.dataset.platform !== "linux" || !state.status.workerCount;
+    if (panel.hidden) return;
+    const r = state.status.resources || {};
+    const write = (id, text) => {
+      const node = document.getElementById(id);
+      if (node.textContent !== text) node.textContent = text;
+    };
+    write("worker-cpu", metricValue(r.cpuPct, "%"));
+    write("worker-gpu", metricValue(r.gpuPct, "%"));
+    write("worker-ram", metricValue(r.ramMib, " MiB"));
+    write("worker-vram", metricValue(r.vramMib, " MiB"));
+    panel.title = t("statusbar.workerResources", "Wallpaper processes only · CPU: one core · GPU: graphics engine · RAM: PSS or RSS · VRAM: resident · —: waiting or unavailable. Updates while the manager is active.");
+  }
+
   function renderStatusbar() {
+    renderWorkerResources();
     const el = document.getElementById("footer-summary");
     const ram = state.status.memoryMb != null
       ? t("statusbar.workerMemory", " · Worker {mb} MB", { mb: state.status.memoryMb.toFixed(1) })

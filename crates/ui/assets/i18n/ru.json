@@ -684,6 +684,7 @@
   "status.workerError": "Ошибка рабочего процесса",
   "statusbar.displays": "Дисплеев: {count}",
   "statusbar.installed": "Установлено: {count}",
+  "statusbar.workerResources": "Только процессы обоев · CPU: одно ядро · GPU: графический движок · RAM: PSS или RSS · VRAM: резидентная · —: ожидание или нет данных. Обновляется при активном окне менеджера.",
   "statusbar.workerMemory": " · Рабочий процесс: {mb} МБ",
   "statusbar.workers": " (процессов: {count})",
   "tag.videoTexture": "Видеотекстура",

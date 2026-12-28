@@ -22,7 +22,7 @@ cleanup() {
 }
 trap cleanup EXIT
 mkdir -p "$tmp/scene" "$XDG_CONFIG_HOME/frustless-kde"
-cp -r linux/plasma/io.github.*/contents/ui "$tmp/"
+cp -R linux/plasma/io.github.*/contents/ui "$tmp/"
 linux/plasma/build-input.sh "$tmp/ui"
 cat >"$tmp/Window.qml" <<'QML'
 import QtQuick
@@ -57,6 +57,12 @@ action() {
     qdbus6 org.kde.KWin "/Scripting/Script$id" org.kde.kwin.Script.run
     qdbus6 org.kde.KWin /Scripting org.kde.kwin.Scripting.unloadScript test-action >/dev/null
 }
+if [[ -n ${METRICS_MANAGER:-} ]]; then
+    export HOME=$tmp/home GDK_BACKEND=wayland
+    mkdir -p "$HOME"
+    python3 linux/plasma/tests/metrics.py "$METRICS_MANAGER" 2>"$tmp/manager.log"
+    exit
+fi
 run() {
     timeout 25 "$worker" run-scene "$tmp/scene" --fps 30 --seconds "$1" --no-tray --mute
 }
@@ -66,7 +72,7 @@ grep -E 'rendered_frames=0, paused_ticks=[1-9]' "$tmp/fullscreen.log"
 run 12 >"$tmp/changes.log" 2>&1 & running=$!
 expect_state() {
     for _ in {1..50}; do
-        if grep 'pause states changed' "$tmp/changes.log" | tail -1 | grep -q "$1"; then return; fi
+        if grep -q "$1" < <(grep 'pause states changed' "$tmp/changes.log" | tail -1); then return; fi
         sleep .1
     done
     echo "Missing state $1" >&2; exit 1

@@ -7,5 +7,6 @@ pub(crate) mod monitors;
 pub(crate) mod notify;
 pub(crate) mod open;
 pub(crate) mod process;
+pub(crate) mod resources;
 pub(crate) mod setup;
 pub(crate) mod worker;

@@ -996,6 +996,23 @@ html[dir="rtl"] .import-menu { transform-origin: top left; }
   color: var(--text-tertiary);
 }
 
+.worker-resources:not([hidden]) {
+  display: flex;
+  gap: 14px;
+  flex: none;
+  margin-inline: 16px auto;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  color: var(--text-secondary);
+}
+.worker-resources b { font-weight: 500; color: var(--text-primary); }
+#footer-summary, .statusbar .toast {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.statusbar:has(.toast:not([hidden])) .worker-resources { display: none; }
 .statusbar-right {
   display: flex;
   align-items: center;

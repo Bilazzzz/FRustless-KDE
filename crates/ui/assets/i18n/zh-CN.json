@@ -516,6 +516,7 @@
   "status.workerError": "壁纸进程错误",
   "statusbar.displays": "{count} 个显示器",
   "statusbar.installed": "已安装 {count} 张",
+  "statusbar.workerResources": "仅壁纸进程 · CPU：单核 · GPU：图形引擎 · RAM：PSS 或 RSS · VRAM：驻留显存 · —：等待中或无数据。仅在管理器处于活动状态时更新。",
   "statusbar.workerMemory": " · 进程占用 {mb} MB",
   "statusbar.workers": "（{count} 个进程）",
   "toast.addedFavorite": "已添加到收藏夹",

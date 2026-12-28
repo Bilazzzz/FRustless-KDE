@@ -556,6 +556,7 @@
   "status.workerError": "Error del proceso de fondo",
   "statusbar.displays": "{count} pantalla(s)",
   "statusbar.installed": "{count} instalados",
+  "statusbar.workerResources": "Solo procesos del fondo · CPU: un núcleo · GPU: motor gráfico · RAM: PSS o RSS · VRAM: residente · —: en espera o no disponible. Solo se actualiza con el gestor activo.",
   "statusbar.workerMemory": " · Proceso de fondo {mb} MB",
   "statusbar.workers": " ({count} procesos de fondo)",
   "toast.addedFavorite": "Añadido a favoritos",

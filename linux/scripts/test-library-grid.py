@@ -49,6 +49,18 @@ TEST = r'''
     }
     populate(512);
     await check(512);
+    const metrics = document.getElementById('worker-resources');
+    const push = (workerCount, resources) => window.__frameReceiveStatus({
+        workerCount, resources, state:workerCount?'running':'stopped', playingPaths:[]
+    });
+    push(2, {cpuPct:125.25, gpuPct:0, ramMib:89.25, vramMib:null});
+    const values = [...metrics.querySelectorAll('b')].map(node=>node.textContent).join('/');
+    if (values!=='125.3%/0.0%/89.3 MiB/—' || !metrics.offsetWidth ||
+        metrics.getBoundingClientRect().right > window.innerWidth) throw Error('invalid status: '+values);
+    push(1, null);
+    if ([...metrics.querySelectorAll('b')].some(el=>el.textContent!=='—')) throw Error('stale sample');
+    push(0, null);
+    if (metrics.offsetWidth) throw Error('stopped resources still visible');
     for (let i=1;i<=20;i++) {
         grid.scrollTop = grid.scrollHeight*i/20;
         await check(512);
@@ -91,7 +103,7 @@ def main():
         Gtk.main()
         if view.get_title() != 'GRID_OK':
             raise SystemExit(f'Library grid failed or timed out: {view.get_title()}')
-        print('PASS: library grid, scrolling, filtering and replacement')
+        print('PASS: worker metrics, library grid, scrolling, filtering and replacement')
 
 
 if __name__ == '__main__':

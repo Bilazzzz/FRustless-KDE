@@ -172,6 +172,11 @@ impl UiWindow {
         (w.max(1).unsigned_abs(), h.max(1).unsigned_abs())
     }
 
+    /// Wayland compositors do not always send GTK 3 ICONIFIED; also require focus.
+    pub fn active_for_metrics(&self) -> bool {
+        self.window.is_mapped() && self.window.is_active() && !self.is_minimized()
+    }
+
     /// Returns `true` if the compositor reported the window as minimized.
     #[must_use]
     pub fn is_minimized(&self) -> bool {

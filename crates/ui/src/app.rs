@@ -150,6 +150,8 @@ struct UiSession {
     _web_context: WebContext,
     window: UiWindow,
     webview_visible: bool,
+    #[cfg(target_os = "linux")]
+    resources: crate::linux::resources::Sampler,
     last_bounds: (u32, u32),
     opened_at: Instant,
     did_initial_trim: bool,
@@ -335,6 +337,8 @@ impl UiSession {
             _web_context: web_context,
             window,
             webview_visible: true,
+            #[cfg(target_os = "linux")]
+            resources: Default::default(),
             last_bounds: (w, h),
             opened_at: Instant::now(),
             did_initial_trim: false,
@@ -939,6 +943,10 @@ impl UiApp {
             if let Some(ref mut session) = self.session {
                 session.window.pump_messages();
                 session.reconcile_window_state();
+                #[cfg(target_os = "linux")]
+                if !session.window.active_for_metrics() {
+                    session.resources.reset();
+                }
                 session.flush_drag_indicator();
                 if session.window.take_close_requested() {
                     #[cfg(windows)]
@@ -1441,11 +1449,21 @@ impl UiApp {
                 }
             {
                 last_telemetry = Instant::now();
-                if let Some(ref session) = self.session
+                if let Some(ref mut session) = self.session
                     && session.webview_visible
                     && !session.window.is_minimized()
                 {
                     let status = self.supervisor.status(&self.settings);
+                    #[cfg(target_os = "linux")]
+                    let status = {
+                        let mut status = status;
+                        if session.window.active_for_metrics() {
+                            session.resources.refresh(self.supervisor.worker_ids());
+                            status.resources =
+                                session.resources.cached(self.supervisor.worker_ids());
+                        }
+                        status
+                    };
                     session.push_status_only(&status);
                 }
             }
@@ -1952,7 +1970,15 @@ impl UiApp {
             scanned_roots: self.scanned_roots.clone(),
             monitors: build_monitor_items(&monitors, &self.settings),
             settings: UiSettingsDto::from(&self.settings),
-            status: self.supervisor.status(&self.settings),
+            status: {
+                let status = self.supervisor.status(&self.settings);
+                #[cfg(target_os = "linux")]
+                let status = crate::supervisor::SupervisorStatus {
+                    resources: session.resources.cached(self.supervisor.worker_ids()),
+                    ..status
+                };
+                status
+            },
             accent: self.accent.clone(),
             config_path: self.config_path.to_string_lossy().into_owned(),
             app_version: CURRENT_VERSION.to_string(),
