@@ -3193,6 +3193,12 @@ struct DepthTarget {
     view: wgpu::TextureView,
 }
 
+impl DepthTarget {
+    fn matches(&self, size: (u32, u32), samples: u32) -> bool {
+        self.size == size && self._texture.sample_count() == samples
+    }
+}
+
 struct ShadowMapPass {
     atlas_dim: u32,
     tile_dim: u32,
@@ -8919,15 +8925,21 @@ impl SceneRenderer {
         };
         let timeline_frames = self.timeline_frames.borrow();
 
-        // Ensure on-demand `Depth32Float` attachment matches `(scene_w, scene_h)` for 3D scenes only.
+        // The SSAO prepass discards its Z attachment before the main pass clears depth.
+        // Only the separate eye-depth colour texture survives for sampling. A different
+        // viewport or MSAA still needs a private attachment.
+        let (w, h) = (scene_w.max(1), scene_h.max(1));
+        let samples = self.report.scene_aa.samples();
+        let shared_depth = self
+            .ssao_pass
+            .as_ref()
+            .map(|s| &s.depth_attach)
+            .filter(|d| d.matches((w, h), samples));
         if self.has_depth {
             let mut dt = self.depth_target.borrow_mut();
-            let needs_alloc = dt
-                .as_ref()
-                .is_none_or(|d| d.size != (scene_w.max(1), scene_h.max(1)));
-            if needs_alloc {
-                let w = scene_w.max(1);
-                let h = scene_h.max(1);
+            if shared_depth.is_some() {
+                *dt = None;
+            } else if dt.as_ref().is_none_or(|d| !d.matches((w, h), samples)) {
                 let texture = gpu.device().create_texture(&wgpu::TextureDescriptor {
                     label: Some("scene-depth-buffer"),
                     size: wgpu::Extent3d {
@@ -8936,7 +8948,7 @@ impl SceneRenderer {
                         depth_or_array_layers: 1,
                     },
                     mip_level_count: 1,
-                    sample_count: self.report.scene_aa.samples(),
+                    sample_count: samples,
                     dimension: wgpu::TextureDimension::D2,
                     format: DEPTH_FORMAT,
                     usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
@@ -8953,7 +8965,7 @@ impl SceneRenderer {
         }
         let depth_ref = self.depth_target.borrow();
         let depth_view_opt = if self.has_depth {
-            depth_ref.as_ref().map(|d| &d.view)
+            shared_depth.or(depth_ref.as_ref()).map(|d| &d.view)
         } else {
             None
         };
@@ -12443,8 +12455,12 @@ fn build_layer_effect_passes(
     let (mut prev_rt, mut next_rt, used_direct_input) = if let Some(base_tex) = direct_base_tex {
         (Arc::clone(base_tex), Arc::clone(ping_a), true)
     } else if is_compose
-        && parsed_effects.len() >= 2
+        // A trailing post-process writes to a different surface, even with only
+        // one effect. Avoid snapshotting the scene into a full-size ping texture.
+        && (parsed_effects.len() >= 2 || matches!(final_output_target, PassTarget::FinalSwapchain))
         && let Some(srt) = scene_rt
+        && srt.texture_size == ping_a.texture_size
+        && srt.format == ping_a.format
     {
         (Arc::clone(srt), Arc::clone(ping_a), true)
     } else {
@@ -13069,7 +13085,10 @@ fn build_layer_effect_passes(
                 // While the effect is hidden its input goes on untouched. The scene itself needs
                 // no copy.
                 let copy = if draws_result {
-                    (!scene_rt.is_some_and(|scene| Arc::ptr_eq(scene, &effect_input))).then(|| {
+                    // A hidden post-process still has to present to a separate surface.
+                    (matches!(final_output_target, PassTarget::FinalSwapchain)
+                        || !scene_rt.is_some_and(|scene| Arc::ptr_eq(scene, &effect_input)))
+                    .then(|| {
                         let depth = matches!(final_output_target, PassTarget::SceneOutput)
                             .then(|| scene_depth_stencil.clone())
                             .flatten();
@@ -18890,6 +18909,9 @@ void main() {
 
         let rgba = renderer.render_to_rgba(&gpu, 64, 64, 0.0, None).unwrap();
         let center = (32 * 64 + 32) * 4;
+        assert!(!renderer.nodes.iter().any(
+            |node| matches!(node, SceneNode::Image(layer) if layer.capture_scene_into.is_some())
+        ));
         // Inverted [20, 40, 200] => [235, 215, 55]
         assert!((rgba[center] as i32 - 235).abs() <= 3);
         assert!((rgba[center + 1] as i32 - 215).abs() <= 3);
@@ -19153,6 +19175,9 @@ uniform sampler2D g_Texture2; // {"combo":"PBRMASKS","components":[{"combo":"MET
         );
         let ssao = create_ssao_pass(&gpu, (320, 180), 1.0, 12.0, 0.02, None);
         assert_eq!(ssao.ao_tex.texture_size, (320, 180));
+        assert!(ssao.depth_attach.matches((320, 180), 1));
+        assert!(!ssao.depth_attach.matches((640, 360), 1));
+        assert!(!ssao.depth_attach.matches((320, 180), 4));
 
         let vert = r#"
 uniform mat4 g_ModelMatrix;
