@@ -11,6 +11,7 @@
 //!   DX12 DirectComposition swapchains (`SceneMonitorSurface`).
 
 mod ambient;
+mod baked;
 
 use frame_scene::config::SceneAa;
 use std::cell::{Cell, OnceCell, RefCell};
@@ -3070,6 +3071,8 @@ impl CompositeOutput {
 }
 
 struct PreparedLayer {
+    /// Keep effect visibility semantics even when the first filter ran at load.
+    baked_filter: bool,
     name: String,
     /// A parent is hidden and nothing can show it, whatever this layer's own scripts say.
     group_hidden: bool,
@@ -5221,6 +5224,7 @@ impl SceneRenderer {
                                 node_doc_indices.push(doc_layer_idx);
                                 node_obj_indices.push(idx);
                                 nodes.push(SceneNode::Image(Box::new(PreparedLayer {
+                                    baked_filter: false,
                                     group_hidden: is_group_hidden_for_good(
                                         obj,
                                         &obj_by_id,
@@ -6591,6 +6595,7 @@ impl SceneRenderer {
             node_doc_indices.push(doc_layer_idx);
             node_obj_indices.push(idx);
             nodes.push(SceneNode::Image(Box::new(PreparedLayer {
+                baked_filter: false,
                 group_hidden: is_group_hidden_for_good(obj, &obj_by_id, &user_props, &doc.objects),
                 // A flat layer's quad holds the alignment in its corners. A puppet brings its own
                 // mesh, centred on the image, so the whole layer moves instead.
@@ -6916,6 +6921,15 @@ impl SceneRenderer {
                 if let SceneNode::Image(layer) = node {
                     park_feedback(layer, gpu, &fallback_white, &fixed);
                     layer.reusable.len = layer.reusable_prefix_len(&fixed);
+                }
+            }
+            // Finish pointer-based reuse analysis before freeing any cached images.
+            drop(tex_cache);
+            for node in &mut nodes {
+                if let SceneNode::Image(layer) = node {
+                    if scaled_viewport.is_some() {
+                        baked::cache_background(gpu, layer, &fixed, &fallback_white);
+                    }
                     total += layer.reusable.len;
                 }
             }
@@ -7227,7 +7241,9 @@ impl SceneRenderer {
                 continue;
             }
             if layer.visible.is_shown()
-                && (layer.fullscreen || layer.passes.len() > 1 || layer.alpha.get() > 1e-4)
+                && (layer.fullscreen
+                    || (layer.baked_filter || layer.passes.len() > 1)
+                    || layer.alpha.get() > 1e-4)
             {
                 return true;
             }
@@ -7288,7 +7304,7 @@ impl SceneRenderer {
             {
                 return false;
             }
-            if layer.text_source.is_some() || layer.passes.len() > 1 {
+            if layer.text_source.is_some() || (layer.baked_filter || layer.passes.len() > 1) {
                 let Some((output, prefix)) = layer.passes.split_last() else {
                     return false;
                 };
@@ -9779,7 +9795,7 @@ impl SceneRenderer {
             // Opacity applies to the layer's own image, before its effects. Effects that write their
             // own alpha (light shafts) stay visible on a fully transparent layer. A composition
             // layer has no image of its own.
-            let has_effects = layer.passes.len() > 1 && !layer.is_compose;
+            let has_effects = (layer.baked_filter || layer.passes.len() > 1) && !layer.is_compose;
             if !layer_visible
                 || layer.group_hidden
                 || (!layer.fullscreen && !has_effects && layer_alpha <= 1e-4)
@@ -16073,25 +16089,7 @@ fn pack_uniform_buffer_into(
                         continue;
                     }
                 }
-                let val = u
-                    .material_key
-                    .as_deref()
-                    .and_then(|mk| ctx.constants.get(mk))
-                    .or_else(|| ctx.constants.get(other))
-                    .or_else(|| {
-                        other
-                            .strip_prefix("u_")
-                            .or_else(|| other.strip_prefix("g_"))
-                            .and_then(|s| ctx.constants.get(s))
-                    })
-                    .or_else(|| {
-                        other
-                            .strip_prefix("u_")
-                            .or_else(|| other.strip_prefix("g_"))
-                            .map(str::to_ascii_lowercase)
-                            .and_then(|low| ctx.constants.get(&low))
-                    })
-                    .or(u.default_value.as_ref());
+                let val = material_value(u, ctx.constants);
                 if let Some(v) = val {
                     write_json_uniform(buf, off, &u.glsl_type, v);
                 }
@@ -16104,6 +16102,21 @@ fn pack_uniform_buffer_into(
             }
         }
     }
+}
+
+fn material_value<'a>(
+    u: &'a ReflectedUniform,
+    constants: &'a BTreeMap<String, Value>,
+) -> Option<&'a Value> {
+    let name = &u.name;
+    let stripped = name.strip_prefix("u_").or_else(|| name.strip_prefix("g_"));
+    u.material_key
+        .as_deref()
+        .and_then(|key| constants.get(key))
+        .or_else(|| constants.get(name))
+        .or_else(|| stripped.and_then(|s| constants.get(s)))
+        .or_else(|| stripped.and_then(|s| constants.get(&s.to_ascii_lowercase())))
+        .or(u.default_value.as_ref())
 }
 
 fn write_bytes(dst: &mut [u8], offset: usize, src: &[u8]) {
@@ -18502,6 +18515,92 @@ void main() {
         };
         let (_, value) = layer.text_source.as_ref().unwrap();
         assert_eq!(value.borrow().as_deref(), Some(""));
+    }
+
+    #[test]
+    fn oversized_filter_caches_only_private_fixed_inputs_at_the_viewport_size() {
+        let gpu = headless_gpu();
+        let mut rgba = vec![255; 512 * 512 * 4];
+        for (i, px) in rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            px[0] = (i % 512) as u8;
+            px[1] = (i / 512) as u8;
+            px[2] = (i / 7) as u8;
+            px[3] = 200 + (i % 55) as u8;
+        }
+        let src = build_synthetic_tex_v3(0, 0, 512, 512, 512, 512, -1, false, &rgba);
+        let load = |dynamic: bool, shared: bool, size: u32| {
+            let mut scene = r#"{
+                "general":{"orthogonalprojection":{"width":512,"height":512}},
+                "objects":[{"name":"Room","image":"models/bg.json","origin":"256 256 0","size":"512 512",
+                    "effects":[{"file":"effects/test/effect.json","passes":[{}]},{"file":"effects/show/effect.json","passes":[{}]}]} EXTRA]}
+            "#.to_string();
+            scene=scene.replace("EXTRA",if shared {r#",{"name":"Shared","image":"models/bg.json","origin":"1200 1200 0","size":"512 512"}"#} else {""});
+            let filter=r#"
+                uniform sampler2D g_Texture0;
+                uniform vec2 g_TexelSize;
+                varying vec2 v_TexCoord;
+                TIME
+                void main(){ gl_FragColor=texSample2D(g_Texture0,v_TexCoord+g_TexelSize).grba*FACTOR; }
+            "#.replace("TIME",if dynamic {"uniform float g_Time;"}else{""}).replace("FACTOR",if dynamic {"g_Time"}else{"1.0"});
+            let files: &[(&str, &[u8])] = &[
+                ("scene.json", scene.as_bytes()),
+                ("models/bg.json", br#"{"material":"materials/bg.json"}"#),
+                (
+                    "materials/bg.json",
+                    br#"{"passes":[{"shader":"genericimage2","textures":["bg"]}]}"#,
+                ),
+                ("materials/bg.tex", &src),
+                (
+                    "effects/test/effect.json",
+                    br#"{"passes":[{"material":"materials/test.json"}]}"#,
+                ),
+                (
+                    "materials/test.json",
+                    br#"{"passes":[{"shader":"effects/test"}]}"#,
+                ),
+                (
+                    "shaders/effects/test.vert",
+                    FALLBACK_SPRITE_VERT_WE.as_bytes(),
+                ),
+                ("shaders/effects/test.frag", filter.as_bytes()),
+                (
+                    "effects/show/effect.json",
+                    br#"{"passes":[{"material":"materials/show.json"}]}"#,
+                ),
+                (
+                    "materials/show.json",
+                    br#"{"passes":[{"shader":"effects/show"}]}"#,
+                ),
+                (
+                    "shaders/effects/show.vert",
+                    FALLBACK_SPRITE_VERT_WE.as_bytes(),
+                ),
+                ("shaders/effects/show.frag", LAYER_COPY_FRAG_WE.as_bytes()),
+            ];
+            let pkg = PkgArchive::from_bytes(build_synthetic_pkg("PKGV0002", files)).unwrap();
+            let assets = SceneAssetSource::from_parts(Some(pkg), None, None);
+            SceneRenderer::load_offscreen_for_viewport(&gpu, &assets, Some((size, size))).unwrap()
+        };
+        fn first(r: &SceneRenderer) -> &PreparedLayer {
+            let SceneNode::Image(l) = &r.nodes[0] else {
+                panic!("expected image")
+            };
+            l
+        }
+        let baked = load(false, false, 256);
+        let shared = load(false, true, 256);
+        assert!(first(&baked).baked_filter);
+        assert_eq!(first(&baked).passes[0].textures[0].texture_size, (256, 256));
+        assert!(!first(&shared).baked_filter);
+        let draw = |r: &SceneRenderer, t: f32| r.render_to_rgba(&gpu, 256, 256, t, None).unwrap();
+        let frame = draw(&baked, 0.0);
+        assert_ne!(&frame[..4], &frame[40 * 4..41 * 4]);
+        assert_eq!(frame, draw(&shared, 0.0));
+        assert_eq!(frame, draw(&baked, 1.0));
+        assert!(!first(&load(false, false, 512)).baked_filter);
+        let live = load(true, false, 256);
+        assert!(!first(&live).baked_filter);
+        assert_ne!(draw(&live, 0.25), draw(&live, 0.75));
     }
 
     #[test]
