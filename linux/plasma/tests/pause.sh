@@ -69,7 +69,7 @@ run() {
 run 3 >"$tmp/fullscreen.log" 2>&1
 grep -q 'BorderlessFullscreen' "$tmp/fullscreen.log"
 grep -E 'rendered_frames=0, paused_ticks=[1-9]' "$tmp/fullscreen.log"
-run 12 >"$tmp/changes.log" 2>&1 & running=$!
+run 16 >"$tmp/changes.log" 2>&1 & running=$!
 expect_state() {
     for _ in {1..50}; do
         if grep -q "$1" < <(grep 'pause states changed' "$tmp/changes.log" | tail -1); then return; fi
@@ -82,9 +82,21 @@ action 'w.fullScreen=false;'
 sleep .5
 action 'w.setMaximize(false,false); w.frameGeometry={x:45,y:60,width:800,height:480};'
 expect_state Active
-sleep 1
+# Simulate KWin losing the session script while the wallpaper is playing.
+# Resolve only this test worker on the isolated bus (the script includes its bus name).
+detached=false
+while read -r name pid; do
+    plugin="frustless-kde-$pid-$name"
+    if [[ $(qdbus6 org.kde.KWin /Scripting org.kde.kwin.Scripting.isScriptLoaded "$plugin") == true ]]; then
+        qdbus6 org.kde.KWin /Scripting org.kde.kwin.Scripting.unloadScript "$plugin" | grep -qx true
+        detached=true
+        break
+    fi
+done < <(busctl --user --no-pager --no-legend list | awk '$1 ~ /^:/ && $2 ~ /^[0-9]+$/ { print $1, $2 }')
+[[ $detached == true ]]
 action 'w.setMaximize(true,true);'
 expect_state MaximizedWindow
+grep -q "KWin pause observer restored" "$tmp/changes.log"
 sleep 1
 action 'w.minimized=true;'
 expect_state Active

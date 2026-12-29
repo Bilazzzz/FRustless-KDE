@@ -1,11 +1,13 @@
-//! Observe the real KWin session without polling or changing the user's KWin configuration.
+//! Observe windows through KWin signals without polling windows or editing KWin settings.
 //! The worker's own `wl_display` is a private server and cannot enumerate desktop windows.
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
+use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use super::signals::{AppIdentity, FocusedWindow, MonitorWindows, ShellState};
@@ -17,12 +19,12 @@ type Snapshot = (Vec<(String, bool, bool)>, Option<(String, bool, bool, u32)>);
 
 #[derive(Default)]
 struct Latest {
-    data: Mutex<(u64, Option<ShellState>)>,
+    data: Mutex<((u64, u64), Option<ShellState>)>,
     changed: AtomicBool,
 }
 
 impl Latest {
-    fn update(&self, sequence: u64, (monitors, focus): Snapshot) {
+    fn update(&self, sequence: (u64, u64), (monitors, focus): Snapshot) {
         let mut current = self
             .data
             .lock()
@@ -56,6 +58,7 @@ impl Latest {
 
 struct Receiver {
     owner: String,
+    generation: u64,
     latest: Arc<Latest>,
 }
 
@@ -71,40 +74,130 @@ impl Receiver {
             && let Ok(n) = sequence.parse()
             && let Ok(snapshot) = serde_json::from_str(payload)
         {
-            self.latest.update(n, snapshot);
+            self.latest.update((self.generation, n), snapshot);
         }
     }
 }
 
 pub(super) struct Watch {
-    bus: Connection,
-    plugin: String,
     latest: Arc<Latest>,
+    stop: Sender<()>,
+    thread: Option<JoinHandle<()>>,
 }
 
 impl Watch {
     pub(super) fn start(focus: bool) -> Option<Self> {
-        match Self::connect(focus) {
-            Ok(watch) => Some(watch),
-            Err(error) => {
-                tracing::warn!(%error, "KWin window state unavailable; fullscreen and maximized pause inactive");
-                None
-            }
-        }
+        let latest = Arc::new(Latest::default());
+        // Keep the initial snapshot on the original startup path: starting with a
+        // fullscreen window must not present a burst of frames before pausing.
+        let mut script = Script::install(focus, 1, &latest);
+        let shared = latest.clone();
+        let (stop, rx) = channel();
+        let thread = thread::Builder::new()
+            .name("fr-kwin-watch".into())
+            .spawn(move || {
+                let mut generation = 1;
+                let mut retry = 1;
+                loop {
+                    // Check only our own registration. No window enumeration, frame-thread
+                    // IPC or permanent loss of coverage after a KWin restart/script unload.
+                    let interval = if script.is_some() { 4 } else { retry };
+                    if rx.recv_timeout(Duration::from_secs(interval))
+                        != Err(RecvTimeoutError::Timeout)
+                    {
+                        break;
+                    }
+                    if script.as_ref().is_some_and(Script::loaded) {
+                        continue;
+                    }
+                    drop(script.take());
+                    generation += 1;
+                    script = Script::install(focus, generation, &shared);
+                    if script.is_some() {
+                        tracing::info!("KWin pause observer restored");
+                        retry = 1;
+                    } else {
+                        retry = (retry * 2).min(30);
+                    }
+                }
+            })
+            .map_err(|e| tracing::warn!("Cannot supervise KWin pause observer: {e}"))
+            .ok()?;
+        Some(Self {
+            latest,
+            stop,
+            thread: Some(thread),
+        })
     }
 
-    fn connect(focus: bool) -> Result<Self, Box<dyn std::error::Error>> {
+    pub(super) fn state(&self) -> Option<ShellState> {
+        self.latest
+            .data
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .1
+            .clone()
+    }
+    pub(super) fn pending(&self) -> bool {
+        self.latest.changed.load(Ordering::Acquire)
+    }
+    pub(super) fn take_changed(&self) -> bool {
+        self.latest.changed.swap(false, Ordering::AcqRel)
+    }
+}
+
+impl Drop for Watch {
+    fn drop(&mut self) {
+        let _ = self.stop.send(());
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+struct Script {
+    bus: Connection,
+    plugin: String,
+}
+
+impl Script {
+    fn loaded(&self) -> bool {
+        self.bus
+            .call_method(
+                Some(KWIN),
+                "/Scripting",
+                Some(SCRIPTING),
+                "isScriptLoaded",
+                &self.plugin,
+            )
+            .and_then(|reply| reply.body().deserialize::<bool>())
+            .unwrap_or(false)
+    }
+
+    fn install(focus: bool, generation: u64, latest: &Arc<Latest>) -> Option<Self> {
+        Self::connect(focus, generation, latest)
+            .map_err(|error| {
+                tracing::warn!(%error, "KWin pause observer unavailable; will retry");
+            })
+            .ok()
+    }
+
+    fn connect(
+        focus: bool,
+        generation: u64,
+        latest: &Arc<Latest>,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
         let bus = Builder::session()?
             .method_timeout(Duration::from_secs(2))
             .build()?;
         let owner = DBusProxy::new(&bus)?
             .get_name_owner(KWIN.try_into()?)?
             .to_string();
-        let latest = Arc::new(Latest::default());
         bus.object_server().at(
             "/Coverage",
             Receiver {
                 owner,
+                generation,
                 latest: latest.clone(),
             },
         )?;
@@ -139,11 +232,7 @@ impl Watch {
             if id < 0 {
                 return Err("KWin rejected window observer".into());
             }
-            let watch = Self {
-                bus,
-                plugin,
-                latest,
-            };
+            let watch = Self { bus, plugin };
             watch.bus.call_method(
                 Some(KWIN),
                 format!("/Scripting/Script{id}").as_str(),
@@ -156,23 +245,9 @@ impl Watch {
         let _ = fs::remove_file(path);
         result
     }
-    pub(super) fn state(&self) -> Option<ShellState> {
-        self.latest
-            .data
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .1
-            .clone()
-    }
-    pub(super) fn pending(&self) -> bool {
-        self.latest.changed.load(Ordering::Acquire)
-    }
-    pub(super) fn take_changed(&self) -> bool {
-        self.latest.changed.swap(false, Ordering::AcqRel)
-    }
 }
 
-impl Drop for Watch {
+impl Drop for Script {
     fn drop(&mut self) {
         let _ = self.bus.call_method(
             Some(KWIN),
@@ -191,17 +266,20 @@ mod tests {
     fn a_late_event_cannot_resume_a_covered_desktop() {
         let latest = Latest::default();
         latest.update(
-            3,
+            (1, 3),
             serde_json::from_str(
                 r#"[[["DP-2",true,false],["DP-1",false,true]],["DP-1",false,true,123]]"#,
             )
             .unwrap(),
         );
-        latest.update(2, (Vec::new(), None));
+        latest.update((1, 2), (Vec::new(), None));
         let state = latest.data.lock().unwrap().1.clone().unwrap();
         assert!(state.monitors[0].fullscreen && state.monitors[1].maximized);
         assert_eq!(state.focus.unwrap().app, AppIdentity::Pid(123));
-        latest.update(4, (Vec::new(), None));
+        // A newly installed script starts at one. An in-flight message
+        // from the old connection must not replace its snapshot.
+        latest.update((2, 1), (Vec::new(), None));
+        latest.update((1, 7), (vec![("DP-2".into(), true, true)], None));
         assert_eq!(latest.data.lock().unwrap().1, Some(ShellState::default()));
     }
 }

@@ -67,5 +67,5 @@ workspace.windowAdded.connect(function(w) {
         });
 });
 listen(workspace, ['windowRemoved', 'windowActivated', 'currentDesktopChanged',
-    'currentActivityChanged', 'screensChanged', 'virtualScreenGeometryChanged'], publish);
+    'currentActivityChanged', 'clientAreasChanged', 'screensChanged', 'virtualScreenGeometryChanged'], publish);
 publish();
