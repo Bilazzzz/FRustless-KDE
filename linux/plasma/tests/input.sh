@@ -5,7 +5,7 @@ cd "$(dirname "$0")/../../.."
 worker=${WORKER:-$PWD/target/release/frame-tools}
 # --shm keeps GPU rendering but forces the nested compositor to accept only CPU buffers.
 mode=${1:-input}
-[[ $mode == input || $mode == --shm ]] || { echo "Usage: $0 [--shm]" >&2; exit 2; }
+[[ $mode == input || $mode == --shm || $mode == --resize ]] || { echo "Usage: $0 [--shm|--resize]" >&2; exit 2; }
 tmp=$(mktemp -d /tmp/frk.XXXXXXXX)
 export XDG_RUNTIME_DIR=$tmp XDG_CONFIG_HOME=$tmp/config XDG_CACHE_HOME=$tmp/cache
 export XDG_STATE_HOME=$tmp/state XDG_DATA_HOME=$tmp/data WAYLAND_DISPLAY=bench
@@ -17,7 +17,7 @@ cleanup() {
     rm -rf "$tmp"
 }
 trap cleanup EXIT
-cp -r linux/plasma/io.github.*/contents/ui linux/plasma/tests/Input.qml "$tmp/"
+cp -r linux/plasma/io.github.*/contents/ui linux/plasma/tests/{Input,Resize}.qml "$tmp/"
 linux/plasma/build-input.sh "$tmp/ui"
 mkdir -p "$tmp/web"
 echo '{"title":"Pointer QA","file":"index.html","type":"web"}' >"$tmp/web/project.json"
@@ -35,9 +35,17 @@ qt_env=(QT_SCALE_FACTOR=1.5)
 if [[ $mode == --shm ]]; then
     qt_env+=(QT_WAYLAND_HARDWARE_INTEGRATION=none QT_QUICK_BACKEND=software)
 fi
-env "${qt_env[@]}" qml6 "$tmp/Input.qml" "$tmp/current.png" >"$tmp/desktop.log" 2>&1 & qml=$!
-for _ in {1..100}; do compgen -G "$tmp/frustless-kde-plasma-*[0-9]" >/dev/null && break; sleep .05; done
-if [[ $mode == --shm ]]; then
+start_host() {
+    env "${qt_env[@]}" qml6 "$tmp/$1.qml" "$tmp/$2" >"$tmp/desktop.log" 2>&1 & qml=$!
+    for _ in {1..100}; do
+        if compgen -G "$tmp/frustless-kde-plasma-*[0-9]" >/dev/null; then return; fi
+        sleep .05
+    done
+    cat "$tmp/desktop.log" >&2
+    exit 1
+}
+if [[ $mode != --resize ]]; then start_host Input current.png; fi
+if [[ $mode == --shm || $mode == --resize ]]; then
     mkdir -p "$tmp/scene" "$XDG_CONFIG_HOME/frustless-kde"
     cat >"$tmp/scene/scene.json" <<'JSON'
 {"general":{"clearcolor":"0 0 0","orthogonalprojection":{"width":640,"height":360}},"objects":[
@@ -46,20 +54,40 @@ JSON
     for api in vulkan opengl; do
         rm -f "$tmp/current.png"
         printf '{"graphics_api":"%s"}' "$api" >"$XDG_CONFIG_HOME/frustless-kde/settings.json"
-        RUST_LOG=info timeout 15 "$worker" run-scene "$tmp/scene" --fps 30 --seconds 3 --no-tray --no-pause --mute \
+        duration=3
+        if [[ $mode == --resize ]]; then
+            duration=6
+            start_host Resize "$api-"
+        fi
+        RUST_LOG=info timeout 15 "$worker" run-scene "$tmp/scene" --fps 30 --seconds "$duration" --no-tray --no-pause --mute \
             2>&1 | tee "$tmp/worker.log"
-        grep -q 'Plasma does not advertise DMA-BUF' "$tmp/worker.log"
+        if [[ $mode == --resize ]]; then
+            kill "$qml"; wait "$qml" || true; qml=
+            # SIGTERM can leave a stale socket in the private runtime directory.
+            rm -f "$tmp"/frustless-kde-plasma-*
+            grep -q 'viewport 1920x1080' "$tmp/worker.log"
+            grep -q 'Scene viewport resized to 1440x810' "$tmp/worker.log"
+            grep -q 'Scene viewport resized to 1920x1080' "$tmp/worker.log"
+        else
+            grep -q 'Plasma does not advertise DMA-BUF' "$tmp/worker.log"
+        fi
         backend=Vulkan
         if [[ $api == opengl ]]; then backend=Gl; fi
         grep -q "GPU .*($backend," "$tmp/worker.log"
-        python3 - "$tmp/current.png" "$api" <<'PY'
+        python3 - "$tmp" "$api" "$mode" <<'PY'
+from pathlib import Path
 from PIL import Image
 import sys
-im = Image.open(sys.argv[1]).convert('RGB')
-assert im.size == (1920, 1080), im.size
-red, green, blue = im.getextrema()
-assert red == (0, 255) and green == blue == (0, 0), (red, green, blue)
-print(sys.argv[2], im.size, im.getextrema())
+folder, api, mode = sys.argv[1:]
+frames = [('current.png', (1920, 1080))]
+if mode == '--resize':
+    frames = [(f'{api}-{i}.png', size) for i, size in enumerate([(1920, 1080), (1440, 810), (1920, 1080)])]
+for name, size in frames:
+    im = Image.open(Path(folder) / name).convert('RGB')
+    assert im.size == size, im.size
+    red, green, blue = im.getextrema()
+    assert red == (0, 255) and green == blue == (0, 0), (red, green, blue)
+    print(api, im.size, im.getextrema())
 PY
     done
     exit 0

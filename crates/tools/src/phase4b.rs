@@ -474,10 +474,20 @@ pub(crate) fn cmd_compare(args: &[String]) -> Result<(), String> {
 const RESUME_POLL_MS: u32 = if cfg!(windows) { 100 } else { 500 };
 
 #[cfg(any(windows, target_os = "linux"))]
+fn shared_viewport(sizes: impl Iterator<Item = (u32, u32)>) -> Option<(u32, u32)> {
+    // One renderer shared by multiple surfaces must cover the largest extent on
+    // *each* axis (including mixed portrait and landscape configurations).
+    sizes
+        .filter(|&(w, h)| w > 0 && h > 0)
+        .reduce(|(w, h), (x, y)| (w.max(x), h.max(y)))
+}
+
+#[cfg(any(windows, target_os = "linux"))]
 struct SceneRenderBundle {
     // Field declaration order matters: drop surfaces & renderer before gpu!
     surfaces: HashMap<String, SceneMonitorSurface>,
     renderer: SceneRenderer,
+    viewport: (u32, u32),
     gpu: GpuContext,
 }
 
@@ -503,8 +513,6 @@ impl SceneRenderBundle {
 
         let mut surfaces = HashMap::new();
         let first_dev = first_win.monitor().device_name.clone();
-        let first_w = first_win.monitor().bounds.width();
-        let first_h = first_win.monitor().bounds.height();
 
         let (gpu, first_ms) = if use_blt {
             #[cfg(windows)]
@@ -513,8 +521,8 @@ impl SceneRenderBundle {
                 let ms = SceneMonitorSurface::new_d3d11_blt(
                     &gpu,
                     first_win.hwnd_isize(),
-                    first_w,
-                    first_h,
+                    first_win.monitor().bounds.width(),
+                    first_win.monitor().bounds.height(),
                 )
                 .map_err(|e| e.to_string())?;
                 (gpu, ms)
@@ -529,14 +537,15 @@ impl SceneRenderBundle {
         let preferred_format = first_ms.format();
         surfaces.insert(first_dev.clone(), first_ms);
 
-        let mut max_w = first_w.max(1);
-        let mut max_h = first_h.max(1);
+        let viewport = shared_viewport(host.windows().iter().map(|win| {
+            let b = &win.monitor().bounds;
+            (b.width(), b.height())
+        }))
+        .unwrap_or((1, 1));
         for win in host.windows().iter().skip(1) {
             let dev = win.monitor().device_name.clone();
             let mw = win.monitor().bounds.width().max(1);
             let mh = win.monitor().bounds.height().max(1);
-            max_w = max_w.max(mw);
-            max_h = max_h.max(mh);
             let ms = if use_blt {
                 #[cfg(windows)]
                 {
@@ -557,6 +566,36 @@ impl SceneRenderBundle {
             SceneMonitorSurface::align_formats(&gpu, surfaces.values_mut(), preferred_format)
                 .map_err(|e| e.to_string())?;
 
+        let renderer = Self::load_renderer(
+            &gpu,
+            target_format,
+            scene_path,
+            we_assets,
+            preset_dir,
+            viewport,
+        )?;
+        println!(
+            "Scene loaded in {} ms (viewport {}x{})",
+            started.elapsed().as_millis(),
+            viewport.0,
+            viewport.1
+        );
+        Ok(Self {
+            surfaces,
+            renderer,
+            viewport,
+            gpu,
+        })
+    }
+
+    fn load_renderer(
+        gpu: &GpuContext,
+        target_format: frame_render::TextureFormat,
+        scene_path: &Path,
+        we_assets: Option<&Path>,
+        preset_dir: Option<&Path>,
+        viewport: (u32, u32),
+    ) -> Result<SceneRenderer, String> {
         let mut assets =
             SceneAssetSource::open(scene_path, we_assets).map_err(|e| e.to_string())?;
         let mut quality = SceneQualityConfig::default();
@@ -582,26 +621,21 @@ impl SceneRenderBundle {
             assets = assets.with_user_property_overrides(merged_overrides);
         }
         let renderer = SceneRenderer::load_for_viewport_with_quality(
-            &gpu,
+            gpu,
             &assets,
             target_format,
-            Some((max_w, max_h)),
+            Some(viewport),
             quality,
         )
         .map_err(|e| e.to_string())?;
         drop(assets);
         renderer.run_script_gc();
         trim_process_working_set();
-        println!("Scene loaded in {} ms", started.elapsed().as_millis());
 
-        Ok(Self {
-            surfaces,
-            renderer,
-            gpu,
-        })
+        Ok(renderer)
     }
 
-    fn sync_with_host(&mut self, host: &DesktopHost) -> Result<(), String> {
+    fn sync_with_host(&mut self, host: &DesktopHost) -> Result<Option<(u32, u32)>, String> {
         let active: HashMap<&str, (u32, u32)> = host
             .windows()
             .iter()
@@ -646,7 +680,7 @@ impl SceneRenderBundle {
                 self.surfaces.insert(name.to_string(), ms);
             }
         }
-        Ok(())
+        Ok(shared_viewport(active.values().copied()).filter(|size| *size != self.viewport))
     }
 }
 
@@ -1096,7 +1130,35 @@ pub(crate) fn cmd_run_scene(args: &[String]) -> Result<(), String> {
                     for lost in &ev.topology_diff.removed {
                         b.surfaces.remove(lost);
                     }
-                    b.sync_with_host(&host)?;
+                    // A surface-only resize leaves the old effects, depth and feedback
+                    // targets allocated. Do not reset scripts on mere connector moves.
+                    if let Some(size) = b.sync_with_host(&host)? {
+                        match SceneRenderBundle::load_renderer(
+                            &b.gpu,
+                            b.renderer.target_format(),
+                            &scene_path,
+                            we_assets.as_deref(),
+                            preset_dir.as_deref(),
+                            size,
+                        ) {
+                            Ok(mut renderer) => {
+                                let _ = renderer.take_sound_specs();
+                                if let Some(ref sp) = sound_player {
+                                    renderer.adopt_sound_states(&sp.layer_states());
+                                }
+                                sim_time_sec = renderer.resume_time(sim_time_sec);
+                                b.renderer = renderer;
+                                b.viewport = size;
+                                media_rev = 0;
+                                last_sim_tick = None;
+                                println!("Scene viewport resized to {}x{}", size.0, size.1);
+                                trim_process_working_set();
+                            }
+                            Err(err) => {
+                                tracing::warn!(%err, ?size,"Keeping previous scene after viewport reload failed")
+                            }
+                        }
+                    }
                 } else if cfg!(target_os = "linux") || !ev.topology_diff.added.is_empty() {
                     // Unloaded by the free-memory pause: reload to paint the changed monitors;
                     // the pause branch below unloads again.
@@ -1628,6 +1690,21 @@ pub(crate) fn resolve_dx12_presentation(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(any(windows, target_os = "linux"))]
+    #[test]
+    fn viewport_tracks_physical_extents_not_connector_count() {
+        assert_eq!(
+            shared_viewport([(1920, 1080), (1080, 1920)].into_iter()),
+            Some((1920, 1920))
+        );
+        assert_eq!(
+            shared_viewport([(0, 0), (1280, 720)].into_iter()),
+            Some((1280, 720))
+        );
+        assert_eq!(shared_viewport([(0, 1080)].into_iter()), None);
+        assert_eq!(shared_viewport([].into_iter()), None);
+    }
 
     #[cfg(any(windows, target_os = "linux"))]
     #[test]

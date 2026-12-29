@@ -11,7 +11,7 @@ pub mod context;
 #[path = "linux/plasma.rs"]
 mod plasma;
 pub use context::WallpaperTarget;
-pub use wgpu::Instance;
+pub use wgpu::{Instance, TextureFormat};
 #[cfg(windows)]
 mod d3d11_blt;
 pub mod error;
