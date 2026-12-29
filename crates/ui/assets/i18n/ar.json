@@ -486,7 +486,7 @@
   "status.workerError": "خطأ في العملية",
   "statusbar.displays": "الشاشات: {count}",
   "statusbar.installed": "المثبّتة: {count}",
-  "statusbar.workerResources": "عمليات الخلفية فقط · CPU: نواة واحدة · GPU: محرك الرسوميات · RAM: ‏PSS أو RSS · VRAM: الذاكرة المقيمة · —: قيد الانتظار أو غير متاح. يتم التحديث فقط عندما يكون المدير نشطًا.",
+  "statusbar.workerResources": "عمليات الخلفية فقط · CPU: نسبة من إجمالي المعالجات المنطقية · GPU: محرك الرسوميات · RAM: ‏PSS أو RSS · VRAM: الذاكرة المقيمة · —: قيد الانتظار أو غير متاح. يتم التحديث فقط عندما يكون المدير نشطًا.",
   "statusbar.workerMemory": "· ذاكرة العملية {mb} MB",
   "statusbar.workers": "(العمليات: {count})",
   "toast.addedFavorite": "أُضيفت إلى المفضلة",

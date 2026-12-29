@@ -8,6 +8,8 @@ def sample(pid):
     root = Path('/proc') / str(pid)
     stat = (root / 'stat').read_text().rsplit(')', 1)[1].split()
     cpu = (int(stat[11]) + int(stat[12])) / os.sysconf('SC_CLK_TCK')
+    with open('/proc/stat') as f:
+        capacity = sum(map(int, f.readline().split()[1:9])) / os.sysconf('SC_CLK_TCK')
     pss = next(int(x.split()[1]) for x in (root / 'smaps_rollup').read_text().splitlines() if x.startswith('Pss:'))
     clients = {}
     for fd in (root / 'fdinfo').iterdir():
@@ -23,7 +25,7 @@ def sample(pid):
     if not clients:
         raise RuntimeError('No DRM client')
     return (time.monotonic(), cpu, pss / 1024, total('drm-resident-vram') / 1024,
-            total('drm-engine-gfx'), total('drm-engine-dec'))
+            total('drm-engine-gfx'), total('drm-engine-dec'), capacity)
 
 
 def measure(pid):
@@ -36,7 +38,11 @@ def measure(pid):
         return round((points[-1][i] - points[0][i]) / elapsed * 100 / scale, 2)
     def mean(i):
         return round(statistics.mean(s[i] for s in points), 1)
-    return dict(cpu_pct=pct(1), pss_mib=mean(2), resident_vram_mib=mean(3),
+    # Keep cpu_pct in historical top units. cpu_total_pct uses the manager's scale.
+    capacity = points[-1][6] - points[0][6]
+    share = 100 * (points[-1][1] - points[0][1]) / capacity if capacity > 0 else None
+    return dict(cpu_pct=pct(1), cpu_total_pct=round(min(100, share), 2) if share is not None else None,
+                pss_mib=mean(2), resident_vram_mib=mean(3),
                 gfx_pct=pct(4, 1e9), dec_pct=pct(5, 1e9))
 
 

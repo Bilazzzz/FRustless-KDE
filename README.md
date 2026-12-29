@@ -65,7 +65,7 @@ Quit the manager **from the tray** before updating. Before removal, also disable
 
 ### Wallpaper resource usage
 
-The bottom bar sums wallpaper workers and accessible child processes, excluding the manager and Plasma. **CPU**: 100% is one core. **GPU**: DRM graphics engine time, not total card usage or video decoding. **RAM**: PSS with RSS fallback. **VRAM**: DRM resident memory. A dash means a second sample is pending or a counter is unavailable. Sampling runs at most once every two seconds while the window is active. Losing focus, minimizing or closing to tray stops sampling. No workers? The panel stays hidden.
+The bottom bar sums wallpaper workers and accessible child processes, excluding the manager and Plasma. **CPU**: 100% is the combined capacity of all logical CPUs (one fully busy thread on a 12-thread CPU is about 8.3%). **GPU**: DRM graphics engine time, not total card usage or video decoding. **RAM**: PSS with RSS fallback. **VRAM**: DRM resident memory. A dash means a second sample is pending or a counter is unavailable. Sampling runs at most once every two seconds while the window is active. Losing focus, minimizing or closing to tray stops sampling. No workers? The panel stays hidden.
 
 **Moving from a 3.4.0 test build to 1.0.0?** The fork has independent versioning. Upgrade manually using the same installation method; the old client won't offer a lower version number. Your settings are preserved. Arch, DEB and RPM use `epoch=1`: the package manager's `1:` prefix gives this series priority and isn't part of the app version.
 

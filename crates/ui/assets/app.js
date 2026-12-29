@@ -4708,7 +4708,7 @@
     write("worker-gpu", metricValue(r.gpuPct, "%"));
     write("worker-ram", metricValue(r.ramMib, " MiB"));
     write("worker-vram", metricValue(r.vramMib, " MiB"));
-    panel.title = t("statusbar.workerResources", "Wallpaper processes only · CPU: one core · GPU: graphics engine · RAM: PSS or RSS · VRAM: resident · —: waiting or unavailable. Updates while the manager is active.");
+    panel.title = t("statusbar.workerResources", "Wallpaper processes only · CPU: share of all logical CPUs · GPU: graphics engine · RAM: PSS or RSS · VRAM: resident · —: waiting or unavailable. Updates while the manager is active.");
   }
 
   function renderStatusbar() {

@@ -1,6 +1,7 @@
 //! Per-wallpaper accounting. Owned by the open manager window, never the tray or a worker.
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::{BufRead, BufReader};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
@@ -76,6 +77,20 @@ fn cpu_ticks(stat: &str) -> Option<(u64, u64)> {
     Some((start, user.checked_add(system)?))
 }
 
+// Same USER_HZ as /proc/<pid>/stat. Include idle and all online CPUs, even
+// with a restricted affinity mask. guest and guest_nice are already in user/nice.
+fn total_cpu_ticks(mut stat: impl BufRead) -> Option<u64> {
+    let mut line = String::new();
+    stat.read_line(&mut line).ok()?;
+    let mut fields = line.split_ascii_whitespace();
+    if fields.next()? != "cpu" {
+        return None;
+    }
+    (0..8).try_fold(0_u64, |sum, _| {
+        sum.checked_add(fields.next()?.parse().ok()?)
+    })
+}
+
 /// Only look below our workers. A WebKit helper may be spawned by a non-leader thread.
 fn descendants(roots: &[u32]) -> Vec<u32> {
     let mut pids = roots.to_owned();
@@ -103,6 +118,7 @@ fn descendants(roots: &[u32]) -> Vec<u32> {
 
 #[derive(Default)]
 struct Counters {
+    total_ticks: Option<u64>,
     ticks: BTreeMap<(u32, u64), u64>,
     ram_kib: Option<u64>,
     // Duplicated descriptors (also inherited via fork) name a single DRM client.
@@ -128,7 +144,12 @@ fn resident_bytes(value: &str) -> Option<u64> {
 
 impl Counters {
     fn read(roots: &[u32]) -> Self {
-        let mut out = Self::default();
+        let mut out = Self {
+            total_ticks: fs::File::open("/proc/stat")
+                .ok()
+                .and_then(|f| total_cpu_ticks(BufReader::new(f))),
+            ..Self::default()
+        };
         for pid in descendants(roots) {
             let Ok(stat) = fs::read_to_string(format!("/proc/{pid}/stat")) else {
                 continue;
@@ -198,8 +219,9 @@ impl Counters {
                 .iter()
                 .filter_map(|(key, &n)| n.checked_sub(*old.ticks.get(key)?))
                 .reduce(u64::saturating_add)
-                .map(|delta| {
-                    per_sec * delta as f64 / rustix::param::clock_ticks_per_second() as f64
+                .and_then(|delta| {
+                    let capacity = self.total_ticks?.checked_sub(old.total_ticks?)?;
+                    (capacity != 0).then(|| 100. * delta.min(capacity) as f64 / capacity as f64)
                 });
             out.gpu_pct = self
                 .clients
@@ -222,20 +244,25 @@ mod tests {
             cpu_ticks("1 (a b) c) S 3 4 5 6 7 8 9 10 11 12 23 7 0 0 20 0 1 0 12345 0"),
             Some((12345, 30))
         );
-        let mut old = Counters::default();
+        let mut old = Counters {
+            total_ticks: Some(1000),
+            ..Counters::default()
+        };
         old.ticks.insert((1, 1), 10);
         old.ticks.insert((2, 4), 10);
         old.add_client("drm-client-id: 1\ndrm-engine-gfx: 123 ns");
-        let mut new = Counters::default();
-        new.ticks
-            .insert((1, 1), 10 + rustix::param::clock_ticks_per_second());
+        let mut new = Counters {
+            total_ticks: Some(3400),
+            ..Counters::default()
+        };
+        new.ticks.insert((1, 1), 10 + 60);
         new.ticks.insert((2, 5), 300);
         for _ in 0..2 {
             new.add_client("drm-client-id: 1\ndrm-engine-gfx: 500000123 ns\ndrm-engine-dec: 9999 ns\ndrm-resident-vram: 1024 KiB");
         }
         new.add_client("drm-client-id: 1\ndrm-pdev: 0000:02:00.0\ndrm-resident-local0: 2097152");
         let delta = new.resources(Some((Duration::from_secs(2), &old)));
-        assert_eq!(delta.cpu_pct, Some(50.));
+        assert_eq!(delta.cpu_pct, Some(2.5));
         assert_eq!(delta.gpu_pct, Some(25.));
         assert_eq!(delta.vram_mib, Some(3.));
         assert!(old.resources(None).vram_mib.is_none());
@@ -244,6 +271,42 @@ mod tests {
                 .gpu_pct
                 .is_none()
         );
+    }
+
+    #[test]
+    fn aggregate_includes_idle_but_not_guest_twice() {
+        let stat = "cpu  100 20 30 800 10 5 15 20 80 5\ncpu0 100 20 30 300 0 0 0 0 0 0\n";
+        assert_eq!(total_cpu_ticks(stat.as_bytes()), Some(1000));
+        for bad in [
+            "",
+            "cpu0 1 2 3 4 5 6 7 8",
+            "cpu 1 2 3",
+            "cpu 1 2 3 4 5 6 ? 8",
+        ] {
+            assert_eq!(total_cpu_ticks(bad.as_bytes()), None);
+        }
+    }
+
+    #[test]
+    fn cpu_needs_a_valid_capacity_delta_and_sums_workers() {
+        let old = Counters {
+            total_ticks: Some(100),
+            ticks: [((1, 1), 10), ((2, 2), 20)].into(),
+            ..Counters::default()
+        };
+        let mut new = Counters {
+            ticks: [((1, 1), 30), ((2, 2), 60)].into(),
+            ..Counters::default()
+        };
+        let previous = Some((Duration::from_secs(2), &old));
+        for total in [None, Some(99), Some(100)] {
+            new.total_ticks = total;
+            assert_eq!(new.resources(previous).cpu_pct, None);
+        }
+        new.total_ticks = Some(2500);
+        assert_eq!(new.resources(previous).cpu_pct, Some(2.5));
+        new.total_ticks = Some(159);
+        assert_eq!(new.resources(previous).cpu_pct, Some(100.));
     }
 
     #[test]

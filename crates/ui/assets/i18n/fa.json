@@ -664,7 +664,7 @@
   "status.workerError": "خطای پردازشگر پس‌زمینه",
   "statusbar.displays": "{count} نمایشگر",
   "statusbar.installed": "{count} نصب‌شده",
-  "statusbar.workerResources": "فقط پردازه‌های تصویر زمینه · CPU: یک هسته · GPU: موتور گرافیک · RAM: PSS یا RSS · VRAM: مقیم · —: در انتظار یا ناموجود. فقط وقتی مدیر فعال است.",
+  "statusbar.workerResources": "فقط پردازه‌های تصویر زمینه · CPU: سهم از همهٔ پردازنده‌های منطقی · GPU: موتور گرافیک · RAM: PSS یا RSS · VRAM: مقیم · —: در انتظار یا ناموجود. فقط وقتی مدیر فعال است.",
   "statusbar.workerMemory": " · پردازشگر پس‌زمینه ‎{mb} MB‎",
   "statusbar.workers": " ({count} پردازشگر پس‌زمینه)",
   "tag.videoTexture": "بافت ویدیویی",
