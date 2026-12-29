@@ -36,6 +36,8 @@ Selected [frame-rust 3.5.0](https://github.com/aliumutidiz/frame-rust/releases/t
 
 From [frame-rust 3.6.0](https://github.com/aliumutidiz/frame-rust/releases/tag/v3.6.0) we adapted multi-clip MDLA0007 animation parsing, 3D material ordering, display format negotiation, the Music disc animation and WebKit sandbox helper discovery. The fork keeps its Plasma host and input handling. The renderer can share depth storage with SSAO and defer private history buffers for hidden effects. [Measured impact and limits →](docs/BENCHMARKS.md)
 
+**Monitor resolution.** The scene renderer follows Plasma’s physical output size at 100% render scale. On a resolution change it rebuilds the internal targets. For eligible still layers, the original filter runs once at load time and only its result stays in memory. This is not a 1080p cap: 4K output, animated filters and video keep their normal rendering paths. [Measurements and limits](docs/BENCHMARKS.md).
+
 <a id="install"></a>
 ## Install
 
