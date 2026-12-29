@@ -309,8 +309,7 @@ pub(crate) fn cmd_run_music(args: &[String]) -> Result<(), String> {
         exclude_browsers,
     );
     // Do not start WASAPI loopback capture at all when the visualizer is disabled.
-    let mut audio_capture = render_cfg
-        .visualizer_enabled
+    let mut audio_capture = (render_cfg.visualizer_enabled && !settings.sound_reaction_off)
         .then(WasapiLoopbackCapture::start);
     let mut media_rev = 0u64;
     let mut timeline_rev = 0u64;

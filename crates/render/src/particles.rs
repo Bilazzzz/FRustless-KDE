@@ -1145,7 +1145,8 @@ pub struct ParticleLayer {
     /// Scale of the object in the last frame, for `world_space`.
     object_scale: Cell<f32>,
     camera_z: f32,
-    color_override: Option<[f32; 3]>,
+    /// Color of the particles born from now on, in place of the preset's.
+    color_override: Cell<Option<[f32; 3]>>,
     /// Optional `USERCOLORBLEND` two-color palette `(color1, color2)` from `mat_pass.usershadervalues`.
     user_color_blend: Option<([f32; 3], [f32; 3])>,
     seq_multiplier: f32,
@@ -1819,7 +1820,7 @@ impl ParticleLayer {
             world_space: (def_flags & 1) != 0,
             object_scale: Cell::new(1.0),
             camera_z,
-            color_override: ov.color_override,
+            color_override: Cell::new(ov.color_override),
             user_color_blend,
             seq_multiplier: def.sequencemultiplier.unwrap_or(1.0).max(0.01),
             random_frame: def
@@ -2023,7 +2024,7 @@ impl ParticleLayer {
             world_space: self.world_space,
             object_scale: self.object_scale.clone(),
             camera_z: self.camera_z,
-            color_override: self.color_override,
+            color_override: Cell::new(self.color_override.get()),
             user_color_blend: self.user_color_blend,
             seq_multiplier: self.seq_multiplier,
             random_frame: self.random_frame,
@@ -2097,6 +2098,14 @@ impl ParticleLayer {
         self.custom_shader.is_some()
             || self.resolved_cps.iter().any(|&(_, lock, _)| lock)
             || self.children.iter().any(|c| c.layer.uses_cursor())
+    }
+
+    /// Sets the color of the particles born from now on (a scripted `instanceoverride.colorn`).
+    pub fn set_color_override(&self, color: [f32; 3]) {
+        self.color_override.set(Some(color));
+        for child in &self.children {
+            child.layer.set_color_override(color);
+        }
     }
 
     /// Returns the number of live instances ready to draw (including attached static children).
@@ -3207,7 +3216,7 @@ impl ParticleLayer {
             }
         }
 
-        if let Some(ov_c) = self.color_override {
+        if let Some(ov_c) = self.color_override.get() {
             // Preserve the preset's relative brightness (e.g. dimmed `magic_charge_rays` at ~0.55)
             // while replacing the hue with `instanceoverride.colorn`.
             let base_peak = color[0].max(color[1]).max(color[2]).clamp(0.0, 1.0);

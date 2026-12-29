@@ -174,6 +174,8 @@ pub struct SceneQualityConfig {
     pub particle_density_percent: u8,
     /// Enable scene-wide post-processing bloom (`general.bloom`).
     pub bloom_enabled: bool,
+    /// Whether the scene may move with the mouse (`general.cameraparallax`).
+    pub parallax: bool,
     /// Per-light 3D shadow map tile resolution (`0` = disabled, `512` = medium, `1024` = high).
     pub shadow_tile_dim: u32,
     /// Enable planar 3D floor reflections (`_rt_Reflection`).
@@ -201,6 +203,7 @@ impl Default for SceneQualityConfig {
             render_scale_percent: 100,
             particle_density_percent: 100,
             bloom_enabled: true,
+            parallax: true,
             shadow_tile_dim: SHADOW_TILE_DIM,
             reflections_enabled: true,
             ssao_enabled: true,
@@ -227,6 +230,7 @@ impl SceneQualityConfig {
             render_scale_percent: s.render_scale_percent.clamp(50, 100),
             particle_density_percent: s.particle_density_percent.clamp(25, 100),
             bloom_enabled: s.bloom_enabled,
+            parallax: !s.parallax_off,
             shadow_tile_dim,
             reflections_enabled: s.reflections_enabled,
             ssao_enabled: s.ssao_enabled,
@@ -1506,7 +1510,7 @@ fn camera_object_look_at(origin: [f32; 3], angles: [f32; 3]) -> ([f32; 3], [f32;
     (origin, center, up)
 }
 
-/// Part of a layer's quad, as triangles.
+/// Part of a layer's quad, or the larger area an effect draws on, as triangles.
 #[derive(Clone)]
 struct QuadRegion {
     vertices: wgpu::Buffer,
@@ -2230,7 +2234,8 @@ struct CompiledPass {
     /// How far from each pixel it may read the image of the layer, as a fraction of its size.
     /// `None` if it is not known.
     reach: Option<f32>,
-    /// The part of the layer's quad to draw, if the rest never shows.
+    /// What to draw instead of the layer's quad: the part of it that shows, or the larger area that
+    /// the corner points of an effect span.
     region: Option<QuadRegion>,
 }
 
@@ -2703,6 +2708,8 @@ struct LayerScripts {
     visible: Option<ScriptedBool>,
     alpha: Option<ScriptedF32>,
     color: Option<ScriptedVec3>,
+    /// `instanceoverride.colorn` of a particle layer.
+    particle_color: Option<ScriptedVec3>,
     origin: Option<ScriptedVec3>,
     scale: Option<ScriptedVec3>,
     angles: Option<ScriptedVec3>,
@@ -3654,6 +3661,8 @@ pub struct SceneRenderer {
     fog_distance_params: [f32; 4],
     lights: Vec<SceneLight>,
     parallax: Cell<ScriptParallax>,
+    /// `false` if the user does not want it, whatever a script says.
+    parallax_allowed: bool,
     /// Where the cursor has taken the parallax, from the center of the screen and upwards.
     parallax_cursor: Cell<[f32; 2]>,
     target_format: wgpu::TextureFormat,
@@ -5960,6 +5969,17 @@ impl SceneRenderer {
                     &mut stats,
                 );
 
+                // Rays may leave the quad they belong to: draw as far as their corner points.
+                let mut effect_draws = eff_passes.iter_mut().filter(|pass| pass.is_effect);
+                if is_procedural_quad
+                    && has_directdraw_effect
+                    && let (Some(pass), None) = (effect_draws.next(), effect_draws.next())
+                    && matches!(pass.target, PassTarget::SceneOutput)
+                    && let Some(vertices) = quad_over_corner_points(&layer_quads[1], pass)
+                {
+                    pass.region = Some(quad_region(gpu, &vertices));
+                }
+
                 if !eff_passes.is_empty() {
                     if eff_passes
                         .last()
@@ -7123,7 +7143,11 @@ impl SceneRenderer {
             fog_distance_color,
             fog_distance_params,
             lights,
-            parallax: Cell::new(parallax),
+            parallax: Cell::new(ScriptParallax {
+                enabled: parallax.enabled && quality.parallax,
+                ..parallax
+            }),
+            parallax_allowed: quality.parallax,
             parallax_cursor: Cell::default(),
             target_format,
             has_depth,
@@ -7376,7 +7400,10 @@ impl SceneRenderer {
             self.zoom.set(camera.zoom.max(MIN_ZOOM));
             self.static_camera.set(camera);
         }
-        self.parallax.set(parallax.unwrap_or(self.parallax.get()));
+        if let Some(mut parallax) = parallax {
+            parallax.enabled &= self.parallax_allowed;
+            self.parallax.set(parallax);
+        }
     }
 
     /// Takes what scripts did between frames. The layers they create, and what they set on them,
@@ -7591,6 +7618,15 @@ impl SceneRenderer {
         self.send_cursor_event(CursorEvent::Up, world, &released);
         self.send_cursor_event(CursorEvent::Click, world, &clicked);
         self.follow_cursor(Some((norm_x, norm_y)));
+    }
+
+    /// Stop embedded players as soon as all outputs are paused. Time advances
+    /// again on the next rendered frame, without a seek for a short pause.
+    #[cfg(target_os = "linux")]
+    pub fn stop_video_clocks(&self) {
+        for (_, player) in &self.video_textures {
+            player.stop_clock();
+        }
     }
 
     /// The main button of the mouse is released where the wallpaper is not told: no layer is clicked.
@@ -8232,6 +8268,11 @@ impl SceneRenderer {
                         s.current.set(v);
                         pn.alpha.set(v);
                     }
+                    if let Some(s) = &pn.scripts.particle_color {
+                        let v = se.update_vec3(s.handle, s.current.get());
+                        s.current.set(v);
+                        pn.layer.set_color_override(v);
+                    }
                     if let Some(s) = &pn.scripts.color {
                         let v = se.update_vec3(s.handle, pn.color.get());
                         s.current.set(v);
@@ -8509,7 +8550,7 @@ impl SceneRenderer {
         time_sec: f32,
         cursor_norm: Option<(f32, f32)>,
         opaque_surface: bool,
-    ) {
+    ) -> Option<wgpu::SubmissionIndex> {
         self.step_layer_timelines(time_sec, None);
 
         let fallback = self
@@ -9304,6 +9345,12 @@ impl SceneRenderer {
                                         .set_index_buffer(pib.slice(..), wgpu::IndexFormat::Uint16);
                                     rpass.draw_indexed(0..layer.puppet_index_count, 0, 0..1);
                                 }
+                            }
+                            PassGeometry::LayerQuad | PassGeometry::LayerQuadUnpadded
+                                if let Some(region) = &pass.region =>
+                            {
+                                rpass.set_vertex_buffer(0, region.vertices.slice(..));
+                                rpass.draw(0..region.count, 0..1);
                             }
                             PassGeometry::LayerQuad | PassGeometry::LocalComposeCapture => {
                                 rpass.set_vertex_buffer(0, layer.vertex_buffer.slice(..));
@@ -10660,7 +10707,7 @@ impl SceneRenderer {
             }
         }
 
-        gpu.queue().submit(Some(encoder.finish()));
+        gpu.queue().submit(Some(encoder.finish()))
     }
 
     /// Renders a single headless frame into an off-screen `Rgba8Unorm` texture and reads back
@@ -11027,12 +11074,19 @@ impl SceneMonitorSurface {
 
     fn with_frame_view<F>(&self, gpu: &GpuContext, draw: F) -> Result<()>
     where
-        F: FnOnce(&wgpu::TextureView, u32, u32),
+        F: FnOnce(&wgpu::TextureView, u32, u32) -> Option<wgpu::SubmissionIndex>,
     {
+        // The scene already submitted the frame. Track that submission directly,
+        // not an extra empty one per output per frame. Other renderers without
+        // a returned fence still use a marker. No draw means no new frame.
+        let mut submitted = None;
+        let record = |view: &wgpu::TextureView, w, h| {
+            submitted = Some(draw(view, w, h));
+        };
         // Shared memory presentation already waits for readback.
         #[cfg(target_os = "linux")]
         if matches!(self.inner, SceneSurfaceInner::Plasma(_)) {
-            return self.draw_and_present(gpu, false, draw);
+            return self.draw_and_present(gpu, false, record);
         }
         // Two frames in flight at most: the CPU prepares one while the graphics card draws the
         // other. A card that falls behind would otherwise let frames pile up, and the memory each
@@ -11045,12 +11099,11 @@ impl SceneMonitorSurface {
                 timeout: Some(std::time::Duration::from_secs(1)),
             });
         }
-        let drawn = self.draw_and_present(gpu, false, draw);
-        older.set(newer.take());
-        newer.set(
-            gpu.queue()
-                .submit(std::iter::empty::<wgpu::CommandBuffer>()),
-        );
+        let drawn = self.draw_and_present(gpu, false, record);
+        if let Some(index) = submitted {
+            older.set(newer.take());
+            newer.set(index.or_else(|| gpu.queue().submit([])));
+        }
         drawn
     }
 
@@ -11137,7 +11190,7 @@ impl SceneMonitorSurface {
         self.with_frame_view(gpu, |view, w, h| {
             let opaque = matches!(&self.inner, SceneSurfaceInner::Wgpu { config, .. }
                 if config.alpha_mode == wgpu::CompositeAlphaMode::Opaque);
-            renderer.draw_frame(gpu, view, (w, h), time_sec, cursor_norm, opaque);
+            renderer.draw_frame(gpu, view, (w, h), time_sec, cursor_norm, opaque)
         })
     }
 
@@ -11149,6 +11202,7 @@ impl SceneMonitorSurface {
     ) -> Result<()> {
         self.with_frame_view(gpu, |view, w, h| {
             renderer.render_to_view(gpu, view, w, h);
+            None
         })
     }
 
@@ -11161,6 +11215,7 @@ impl SceneMonitorSurface {
     ) -> Result<()> {
         self.with_frame_view(gpu, |view, w, h| {
             renderer.render_to_view(gpu, view, w, h, time_sec);
+            None
         })
     }
 }
@@ -12010,6 +12065,38 @@ fn compile_layer_scripts(
                 out.alpha = Some(ScriptedF32 {
                     handle,
                     current: Cell::new(init_f),
+                });
+                stats.scripts_loaded += 1;
+            }
+            Err(err) => tracing::warn!("{err}"),
+        }
+    }
+
+    if let Some(raw) = obj
+        .instanceoverride
+        .as_ref()
+        .and_then(|ov| ov.get("colorn").or_else(|| ov.get("color")))
+        && let Some(src) = raw.get("script").and_then(Value::as_str)
+        && let Some(se) = ensure_script_engine(engine, canvas_size, user_props, all_objects)
+    {
+        let [r, g, b, _] = json_value_to_vec4(raw.get("value").unwrap_or(&Value::Null));
+        match se.compile_property_of(
+            layer_target(obj, "instanceoverride.colorn"),
+            &format!("{}.instanceoverride.colorn", obj.name),
+            src,
+            raw.get("scriptproperties"),
+            user_props,
+            &ScriptValue::Vec3([r, g, b]),
+            &layer_info,
+        ) {
+            Ok((handle, init_val)) => {
+                let init_v = match init_val {
+                    ScriptValue::Vec3(v) => v,
+                    _ => [r, g, b],
+                };
+                out.particle_color = Some(ScriptedVec3 {
+                    handle,
+                    current: Cell::new(init_v),
                 });
                 stats.scripts_loaded += 1;
             }
@@ -16626,6 +16713,51 @@ fn build_ndc_quad() -> [SceneVertex; 6] {
     build_quad_from_bounds(-1.0, 1.0, -1.0, 1.0, [1.0, 1.0])
 }
 
+/// `quad`, which has UVs from 0 to 1, enlarged to cover the corner points (`point0` to `point3`) of
+/// an effect that draws by itself. `None` if they are all inside it.
+fn quad_over_corner_points(
+    quad: &[SceneVertex; 6],
+    pass: &CompiledPass,
+) -> Option<[SceneVertex; 6]> {
+    let (mut min, mut max) = ([0.0_f32; 2], [1.0_f32; 2]);
+    for uniform in &pass.vs_uniforms.uniforms {
+        let Some(key @ ("point0" | "point1" | "point2" | "point3")) =
+            uniform.material_key.as_deref()
+        else {
+            continue;
+        };
+        let value = pass.constants.get(key).or(uniform.default_value.as_ref());
+        let [x, y, ..] = json_value_to_vec4(value?);
+        for (axis, at) in [x, y].into_iter().enumerate() {
+            min[axis] = min[axis].min(at);
+            max[axis] = max[axis].max(at);
+        }
+    }
+    if min == [0.0; 2] && max == [1.0; 2] {
+        return None;
+    }
+    let [top_left, _, bottom_right, ..] = quad;
+    Some(quad.map(|vertex| {
+        let uv: [f32; 2] = std::array::from_fn(|axis| {
+            if vertex.uv[axis] < 0.5 {
+                min[axis]
+            } else {
+                max[axis]
+            }
+        });
+        let [x, y] = std::array::from_fn(|axis| {
+            let (from, to) = (top_left.pos[axis], bottom_right.pos[axis]);
+            from + (to - from) * uv[axis]
+        });
+        SceneVertex {
+            pos: [x, y, vertex.pos[2]],
+            uv,
+            uv4: [uv[0], uv[1], uv[0], uv[1]],
+            ..vertex
+        }
+    }))
+}
+
 /// Maps Wallpaper Engine's scene object `colorBlendMode` integer (matching `common_blending.h`)
 /// to a hardware blend mode override when non-Normal.
 fn effective_we_blending(
@@ -18035,6 +18167,49 @@ void main() {
     }
 
     #[test]
+    fn particle_script_changes_new_emissions_without_recoloring_live_particles() {
+        let gpu = headless_gpu();
+        let tex = build_synthetic_tex_v3(9, 0, 4, 4, 4, 4, -1, false, &[255; 16]);
+        let scene = br#"{
+            "general":{"orthogonalprojection":{"width":64,"height":64},"clearcolor":"0 0 0"},
+            "objects":[{"id":10,"name":"Spark","particle":"p.json","origin":"32 32 0",
+                "instanceoverride":{"colorn":{"value":"1 0 0",
+                    "script":"export function update(){return new Vec3(0,1,0);}"}}}]
+        }"#;
+        let particles = br#"{
+            "material":"materials/spark.json", "maxcount":16,
+            "emitter":[{"name":"boxrandom","rate":36,"distancemax":"0 0 0"}],
+            "initializer":[{"name":"lifetimerandom","min":0.12,"max":0.12},
+                           {"name":"sizerandom","min":8,"max":8}],
+            "renderer":[{"name":"sprite"}]
+        }"#;
+        let material = br#"{"passes":[{"blending":"additive","textures":["spark"]}]}"#;
+        let renderer = load_test_scene(
+            &gpu,
+            &[
+                ("scene.json", scene),
+                ("p.json", particles),
+                ("materials/spark.json", material),
+                ("materials/spark.tex", &tex),
+            ],
+        );
+        assert_eq!(renderer.report().scripts_loaded, 1);
+        // The preset warms up red before SceneScript starts. Only subsequent
+        // emissions should inherit the script's green, not particles already alive.
+        let center_at = |time| {
+            let frame = renderer.render_to_rgba(&gpu, 64, 64, time, None).unwrap();
+            let i = 4 * (32 * 64 + 32);
+            [frame[i], frame[i + 1], frame[i + 2]]
+        };
+        assert_eq!(center_at(0.0), [255, 0, 0]);
+        let center = center_at(0.24);
+        assert!(
+            center[1] > 100 && center[0] < 2 && center[2] < 2,
+            "expected green, got {center:?}"
+        );
+    }
+
+    #[test]
     fn particle_system_emits_and_moves_over_time_with_r8_swizzle() {
         let cfg = GpuContextConfig::default();
         let instance = GpuContext::create_instance(cfg);
@@ -19103,6 +19278,95 @@ void main() {
             for x in [12, 52] {
                 let color = color_at(&rgba, x, 32);
                 assert!(is_near(color, [0; 3]), "{color:?} at {x}");
+            }
+        }
+    }
+
+    #[test]
+    fn rays_are_drawn_as_far_as_their_corner_points() {
+        // Workshop 3295315799: the rays start in a corner of a canvas wider than it is high, outside
+        // of the square quad they belong to.
+        let gpu = headless_gpu();
+        let vert = br#"
+uniform mat4 g_ModelViewProjectionMatrix;
+uniform vec2 g_Point0; // {"material":"point0","default":"0.25 0.25"}
+uniform vec2 g_Point1; // {"material":"point1","default":"0.75 0.25"}
+uniform vec2 g_Point3; // {"material":"point3","default":"0.25 0.75"}
+attribute vec3 a_Position;
+attribute vec2 a_TexCoord;
+varying vec2 v_Ray;
+void main() {
+    gl_Position = mul(vec4(a_Position, 1.0), g_ModelViewProjectionMatrix);
+    v_Ray = (a_TexCoord - g_Point0) / vec2(g_Point1.x - g_Point0.x, g_Point3.y - g_Point0.y);
+}
+"#;
+        let frag = br#"
+varying vec2 v_Ray;
+void main() {
+    vec2 inside = step(vec2(0.0, 0.0), v_Ray) * step(v_Ray, vec2(1.0, 1.0));
+    gl_FragColor = vec4(1.0, 1.0, 1.0, inside.x * inside.y);
+}
+"#;
+        // The quad covers x 32..96 of the 128 by 64 canvas.
+        let outside = r#""point0": "0.75 0", "point1": "1.25 0", "point3": "0.75 0.5""#;
+        for (points, lit, dark) in [
+            (
+                outside,
+                [(82, 4), (94, 28), (98, 4), (110, 28)],
+                [(78, 4), (114, 4), (98, 36)],
+            ),
+            (
+                "",
+                [(50, 18), (78, 18), (50, 46), (78, 46)],
+                [(44, 32), (84, 32), (100, 32)],
+            ),
+        ] {
+            let scene = format!(
+                r#"{{
+                    "general": {{
+                        "orthogonalprojection": {{ "width": 128, "height": 64 }},
+                        "clearcolor": "0 0 0"
+                    }},
+                    "objects": [{{ "name": "Rays", "shape": "quad", "origin": "64 32 0",
+                        "effects": [{{ "file": "effects/rays/effect.json", "passes": [{{
+                            "combos": {{ "DIRECTDRAW": 1 }},
+                            "constantshadervalues": {{ {points} }}
+                        }}] }}] }}]
+                }}"#
+            );
+            let renderer = load_test_scene(
+                &gpu,
+                &[
+                    ("scene.json", scene.as_bytes()),
+                    (
+                        "effects/rays/effect.json",
+                        br#"{"passes":[{"material":"materials/rays.json"}]}"#,
+                    ),
+                    (
+                        "materials/rays.json",
+                        br#"{"passes":[{"shader":"effects/rays"}]}"#,
+                    ),
+                    ("shaders/effects/rays.vert", vert),
+                    ("shaders/effects/rays.frag", frag),
+                ],
+            );
+            assert_eq!(renderer.report().effects_loaded, 1);
+            let rgba = renderer
+                .render_to_rgba(&gpu, 128, 64, 0.0, None)
+                .expect("frame");
+            for (x, y) in lit {
+                assert_eq!(
+                    rgba[(y * 128 + x) * 4],
+                    255,
+                    "lit at {x},{y} with [{points}]"
+                );
+            }
+            for (x, y) in dark {
+                assert_eq!(
+                    rgba[(y * 128 + x) * 4],
+                    0,
+                    "dark at {x},{y} with [{points}]"
+                );
             }
         }
     }
@@ -21452,6 +21716,24 @@ void main() {{
         );
         let still = [(128, 128), (128, 192), (32, 224)];
         assert_eq!(shown(0.5, (0.5, 0.5), &still), [true, true, true]);
+    }
+
+    #[test]
+    fn no_script_turns_parallax_on_against_the_user() {
+        let settings = frame_scene::AppSettings {
+            parallax_off: true,
+            ..Default::default()
+        };
+        assert!(!SceneQualityConfig::from_settings(&settings).parallax);
+        let gpu = headless_gpu();
+        let scene = br#"{ "general": { "orthogonalprojection": { "width": 64, "height": 64 },
+            "cameraparallax": true }, "objects": [] }"#;
+        let mut renderer = load_test_scene(&gpu, &[("scene.json", scene)]);
+        let wanted = renderer.parallax.get();
+        assert!(wanted.enabled);
+        renderer.parallax_allowed = false;
+        renderer.change_view(None, Some(wanted));
+        assert!(!renderer.parallax.get().enabled);
     }
 
     #[test]

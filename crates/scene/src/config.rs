@@ -583,6 +583,12 @@ pub struct AppSettings {
     /// Hide the desktop icons after this many idle minutes (`0` = never, the default).
     #[serde(default)]
     pub hide_desktop_icons_minutes: u32,
+    /// Override camera parallax, including changes requested by SceneScript.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub parallax_off: bool,
+    /// Never start a spectrum capture for wallpaper visualizers.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sound_reaction_off: bool,
     /// Launch `frame-ui --minimized` automatically when signing into Windows (default `false`).
     pub start_with_windows: bool,
     /// Match the static Windows desktop wallpaper to a still of the active live wallpaper
@@ -704,6 +710,8 @@ impl Default for AppSettings {
             single_decode_clone: false,
             wallpapers_stopped: false,
             hide_desktop_icons_minutes: 0,
+            parallax_off: false,
+            sound_reaction_off: false,
             start_with_windows: false,
             sync_windows_wallpaper: true,
             sync_windows_lockscreen: false,

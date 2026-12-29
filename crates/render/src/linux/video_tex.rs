@@ -59,6 +59,8 @@ struct Slot {
     recycle_frame: Option<SoftwareFrame>,
     /// mpv signalled a render update.
     dirty: bool,
+    /// Wake free-running mpv without asking VA-API to decode another frame.
+    clock_stopped: bool,
     /// The renderer sent a new time.
     requested: bool,
     stop: bool,
@@ -231,6 +233,17 @@ impl VideoTexturePlayer {
     #[must_use]
     pub const fn has_started(&self) -> bool {
         self.has_presented_frame.get()
+    }
+
+    /// Explicit full pause: don't wait for the stalled-clock heuristic. Leave
+    /// the last texture and idle-close grace period intact for fast alt-tab.
+    pub(crate) fn stop_clock(&self) {
+        let mut slot = self.shared.lock();
+        if slot.advanced_at.take().is_some() {
+            slot.clock_stopped = true;
+            drop(slot);
+            self.shared.wake.notify_one();
+        }
     }
 
     /// Passes the scene clock to the worker without blocking.
@@ -422,7 +435,7 @@ fn run_worker(
     loop {
         let (target, advancing, sync, dirty) = {
             let slot = shared.lock();
-            let idle = |s: &mut Slot| !(s.stop || s.dirty || s.requested);
+            let idle = |s: &mut Slot| !(s.stop || s.dirty || s.requested || s.clock_stopped);
             let mut slot = if decoder.is_none() {
                 // Hidden layers may stay hidden for hours. Once mpv is closed
                 // only a clock change or shutdown needs to wake this thread.
@@ -440,6 +453,7 @@ fn run_worker(
             if slot.stop {
                 return;
             }
+            slot.clock_stopped = false;
             slot.requested = false;
             (
                 slot.target_time_sec,
@@ -910,6 +924,7 @@ mod tests {
         wait(2.999, red);
         wait(3.0, blue);
         wait(4.0, red);
+        player.stop_clock();
         thread::sleep(IDLE_DECODER + Duration::from_millis(500));
         assert!(player.shared.lock().closed);
         assert!(color(red));
@@ -1014,8 +1029,10 @@ mod tests {
         save("live-2s.png", &texture, &live);
         assert!(difference(&first, &live) > 1.0, "the video did not move");
 
-        // A stopped clock stops the video.
+        // Explicit pause does not rely on the 250ms stale-clock timeout.
         frame(&gpu, &player, &texture, 2.0);
+        player.stop_clock();
+        assert!(player.shared.lock().advanced_at.is_none());
         thread::sleep(Duration::from_millis(600));
         frame(&gpu, &player, &texture, 2.0);
         let paused = read_back(&gpu, &texture);

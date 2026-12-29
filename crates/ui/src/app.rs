@@ -2914,6 +2914,8 @@ impl UiApp {
                 single_decode_clone,
                 close_to_tray,
                 hide_desktop_icons_minutes,
+                parallax_off,
+                sound_reaction_off,
                 start_with_windows,
                 allow_web_redirects,
                 allow_web_pointer_input,
@@ -3035,6 +3037,12 @@ impl UiApp {
                 }
                 if let Some(mins) = hide_desktop_icons_minutes {
                     self.settings.hide_desktop_icons_minutes = mins.min(1440);
+                }
+                if let Some(off) = parallax_off {
+                    self.settings.parallax_off = off;
+                }
+                if let Some(off) = sound_reaction_off {
+                    self.settings.sound_reaction_off = off;
                 }
                 if let Some(ct) = close_to_tray {
                     self.settings.close_to_tray = ct;

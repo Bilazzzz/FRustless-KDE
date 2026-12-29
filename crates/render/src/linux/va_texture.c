@@ -16,7 +16,7 @@
     X(avcodec_receive_frame) X(avcodec_flush_buffers) X(av_read_frame) \
     X(av_seek_frame) X(av_dict_set) X(av_dict_free) \
     X(av_hwdevice_ctx_create) X(av_hwframe_map) X(av_frame_alloc) \
-    X(av_frame_free) X(av_packet_alloc) X(av_packet_free) \
+    X(av_frame_free) X(av_frame_unref) X(av_packet_alloc) X(av_packet_free) \
     X(av_packet_unref)
 // clang-format on
 #define DECL(f) static __typeof__(&f) p_##f;
@@ -49,7 +49,7 @@ typedef struct {
     AVFormatContext *fmt;
     AVCodecContext *codec;
     AVPacket *pkt;
-    AVFrame *frame;
+    AVFrame *frame, *mapped;
     int index, draining;
     int width, height;
     double tick, duration, interval, pts;
@@ -59,6 +59,7 @@ void fr_va_close(Decoder *d) {
     if (!d) {
         return;
     }
+    p_av_frame_free(&d->mapped);
     p_av_frame_free(&d->frame);
     p_av_packet_free(&d->pkt);
     p_avcodec_free_context(&d->codec);
@@ -148,8 +149,9 @@ Decoder *fr_va_open(int fd, const char *node, int width, int height, double *dur
     d->pts = -1;
     d->pkt = p_av_packet_alloc();
     d->frame = p_av_frame_alloc();
+    d->mapped = p_av_frame_alloc();
     d->codec = p_avcodec_alloc_context3(codec);
-    if (!d->pkt || !d->frame || !d->codec ||
+    if (!d->pkt || !d->frame || !d->mapped || !d->codec ||
         p_avcodec_parameters_to_context(d->codec, s->codecpar) < 0) {
         goto fail;
     }
@@ -247,22 +249,23 @@ int fr_va_at(Decoder *d, double seconds, uint8_t *out, size_t len) {
         if (seconds + epsilon >= pts + d->interval && pts + d->interval + epsilon < d->duration) {
             continue;
         }
-        AVFrame *cpu = p_av_frame_alloc();
-        if (!cpu) {
-            return -1;
-        }
+        // Keep only the empty descriptor between frames. Release the mapped
+        // storage and our own surface reference immediately after conversion;
+        // reference pictures in the codec's DPB remain entirely codec-owned.
+        AVFrame *cpu = d->mapped;
         cpu->format = AV_PIX_FMT_NV12;
         cpu->width = f->width;
         cpu->height = f->height;
         if (p_av_hwframe_map(cpu, f, AV_HWFRAME_MAP_READ) < 0 || cpu->format != AV_PIX_FMT_NV12 ||
             cpu->width != d->width || cpu->height != d->height || cpu->linesize[0] < d->width ||
             cpu->linesize[1] < d->width || !cpu->data[0] || !cpu->data[1]) {
-            p_av_frame_free(&cpu);
+            p_av_frame_unref(cpu);
             return -1;
         }
         half_nv12(cpu->data[0], cpu->linesize[0], cpu->data[1], cpu->linesize[1], d->width,
                   d->height, f->chroma_location == AVCHROMA_LOC_LEFT, out);
-        p_av_frame_free(&cpu);
+        p_av_frame_unref(cpu);
+        p_av_frame_unref(f);
         return 1;
     }
     return -1;
