@@ -2322,12 +2322,159 @@ type TexturePair = (Arc<GpuTexture>, Arc<GpuTexture>);
 /// Two pre-bound views of the same persistent textures. No pixel copies, new
 /// targets or bind group allocation while drawing a feedback effect.
 struct FrameSwap {
+    cold: Option<Box<ColdFeedback>>,
     alternate: Cell<bool>,
     target: Option<PassTarget>,
     bound: Option<BoundTextures>,
     tinted: Option<BoundTextures>,
     untouched: Option<BoundTextures>,
     copies: Vec<TexturePair>,
+}
+
+/// Private simulation on a hidden layer. The two passes share exactly two
+/// render targets. Each keeps its own pair of bindings after the first draw.
+/// Only this input slot changes; all shader dimensions and samplers survive.
+struct ColdFeedback {
+    targets: Arc<std::sync::OnceLock<[PassTarget; 2]>>,
+    bindings: OnceCell<[BoundTextures; 2]>,
+    slot: usize,
+    writer: bool,
+}
+
+impl ColdFeedback {
+    fn prepare<'a>(
+        &'a self,
+        pass: &CompiledPass,
+        gpu: &GpuContext,
+        white: &Arc<GpuTexture>,
+        alternate: bool,
+    ) -> Option<&'a PassTarget> {
+        let template = &pass.textures[self.slot];
+        let targets = self.targets.get_or_init(|| {
+            let (w, h) = template.texture_size;
+            std::array::from_fn(|_| {
+                let mut t = GpuTexture::render_target(gpu, w, h, template.format, "feedback");
+                t.sampler = template.sampler.clone();
+                PassTarget::Offscreen(Arc::new(t))
+            })
+        });
+        self.bindings.get_or_init(|| {
+            std::array::from_fn(|side| {
+                // Writer samples the other side. Display samples this frame's result.
+                let PassTarget::Offscreen(input) = &targets[side ^ usize::from(self.writer)] else {
+                    unreachable!()
+                };
+                let mut textures = pass.textures.clone();
+                textures[self.slot] = Arc::clone(input);
+                pass.bind_textures(gpu.device(), textures, white)
+            })
+        });
+        self.writer.then_some(&targets[usize::from(alternate)])
+    }
+}
+
+/// Recognize a closed feedback pair *after* compilation and script setup. The
+/// three owners of each texture must be the target, step and display (including
+/// their alternate bindings). No other pass, slot, copy or layer may use it.
+fn park_feedback(
+    layer: &mut PreparedLayer,
+    gpu: &GpuContext,
+    white: &Arc<GpuTexture>,
+    fixed: &HashSet<*const GpuTexture>,
+) {
+    if layer.visible.is_shown() || layer.fitted.is_some() || layer.composite_into.is_some() {
+        return;
+    }
+    for i in 1..layer.passes.len() {
+        let [step, show] = &mut layer.passes[i - 1..=i] else {
+            unreachable!()
+        };
+        let (Some(a), Some(b)) = (&step.swap, &show.swap) else {
+            continue;
+        };
+        let (PassTarget::Offscreen(x), Some(PassTarget::Offscreen(y))) = (&step.target, &a.target)
+        else {
+            continue;
+        };
+        if Arc::strong_count(x) != 3
+            || Arc::strong_count(y) != 3
+            || x.texture_size != y.texture_size
+            || x.format != y.format
+            || x.shader_size.is_some()
+            || y.shader_size.is_some()
+            || x.flags != y.flags
+            || b.target.is_some()
+            || Arc::ptr_eq(x, y)
+        {
+            continue;
+        }
+        let slot = |pass: &CompiledPass, from: &Arc<GpuTexture>, to: &Arc<GpuTexture>| {
+            let swap = pass.swap.as_ref()?;
+            if swap.cold.is_some()
+                || pass.tinted.is_some()
+                || pass.untouched.is_some()
+                || pass.deferred.is_some()
+                || !pass.page_fs_bind_groups.is_empty()
+                || !pass.pre_copies.is_empty()
+                || !swap.copies.is_empty()
+                || pass.only_tinted
+                || pass.switch.is_some()
+            {
+                return None;
+            }
+            let at = pass.textures.iter().position(|t| Arc::ptr_eq(t, from))?;
+            let alt = &swap.bound.as_ref()?.textures;
+            if alt.len() != pass.textures.len() {
+                return None;
+            }
+            // Additional inputs must be fixed assets or ordinary render targets,
+            // not e.g. an album cover which may be rebound while the scene runs.
+            pass.textures
+                .iter()
+                .enumerate()
+                .all(|(j, t)| {
+                    if j == at {
+                        Arc::ptr_eq(&alt[j], to)
+                    } else {
+                        (fixed.contains(&Arc::as_ptr(t))
+                            || t.texture
+                                .usage()
+                                .contains(wgpu::TextureUsages::RENDER_ATTACHMENT))
+                            && Arc::ptr_eq(t, &alt[j])
+                    }
+                })
+                .then_some(at)
+        };
+        let (Some(read), Some(display)) = (slot(step, y, x), slot(show, x, y)) else {
+            continue;
+        };
+        let targets = Arc::new(std::sync::OnceLock::new());
+        for (pass, slot, writer) in [(step, read, true), (show, display, false)] {
+            let swap = pass.swap.as_mut().unwrap();
+            swap.bound = None;
+            swap.target = None;
+            swap.cold = Some(Box::new(ColdFeedback {
+                targets: Arc::clone(&targets),
+                bindings: OnceCell::new(),
+                slot,
+                writer,
+            }));
+            // Retain the dimensions for uniform packing but no references to
+            // either original allocation. These bindings are never submitted.
+            let template = Arc::new(GpuTexture {
+                texture: white.texture.clone(),
+                view: white.view.clone(),
+                ..(*pass.textures[slot]).clone()
+            });
+            if writer {
+                pass.target = PassTarget::Offscreen(Arc::clone(&template));
+            }
+            pass.textures[slot] = template;
+            let bound = pass.bind_textures(gpu.device(), pass.textures.clone(), white);
+            pass.vs_bind_group = bound.vs_bind_group;
+            pass.fs_bind_group = bound.fs_bind_group;
+        }
+    }
 }
 
 fn swapped_texture<'a>(
@@ -2376,6 +2523,7 @@ impl CompiledPass {
             return;
         }
         self.swap = Some(Box::new(FrameSwap {
+            cold: None,
             alternate: Cell::new(true),
             target,
             bound,
@@ -2394,6 +2542,11 @@ impl CompiledPass {
     }
 
     fn bound_input(&self, input: PassInput) -> Option<&BoundTextures> {
+        if let Some(swap) = &self.swap
+            && let Some(cold) = &swap.cold
+        {
+            return Some(&cold.bindings.get()?[usize::from(swap.alternate.get())]);
+        }
         let swap = self.alternate();
         let untouched = self.untouched.as_ref().and_then(|u| u.bound.as_ref());
         match input {
@@ -2883,6 +3036,39 @@ struct PreparedPuppetChannelmap {
     ortho: Mat4,
 }
 
+struct CompositeOutput {
+    shared: Arc<GpuTexture>,
+    /// Conditional endings still need the fully resolved ping-pong result.
+    copy_from: Option<Arc<GpuTexture>>,
+}
+
+impl CompositeOutput {
+    fn new(passes: &mut [CompiledPass], output: Arc<GpuTexture>, shared: Arc<GpuTexture>) -> Self {
+        // The consumer is compiled later; no earlier draw reads `shared`.
+        // Offscreen passes either clear the attachment or replace all pixels.
+        let direct = passes.last_mut().is_some_and(|last| {
+            if last.switch.is_some()
+                || last.swap.is_some()
+                || last.only_tinted
+                || last.untouched.is_some()
+                || last.region.is_some()
+                || output.format != shared.format
+                || output.texture_size != shared.texture_size
+                || output.shader_size.is_some()
+                || !matches!(&last.target, PassTarget::Offscreen(t) if Arc::ptr_eq(t, &output))
+            {
+                return false;
+            }
+            last.target = PassTarget::Offscreen(Arc::clone(&shared));
+            true
+        });
+        Self {
+            shared,
+            copy_from: (!direct).then_some(output),
+        }
+    }
+}
+
 struct PreparedLayer {
     name: String,
     /// A parent is hidden and nothing can show it, whatever this layer's own scripts say.
@@ -2916,9 +3102,9 @@ struct PreparedLayer {
     capture_scene_into: Option<Arc<GpuTexture>>,
     /// If `Some((rt, color))`, clear `rt` to `color` before executing this non-fullscreen compose layer's passes.
     clear_rt_before_passes: Option<(Arc<GpuTexture>, wgpu::Color)>,
-    /// If `Some((rt, shared))`, this layer is never drawn: copy its finished image from the pooled
-    /// `rt` into `shared`, which other layers sample as `_rt_imageLayerComposite_<id>`.
-    composite_into: Option<(Arc<GpuTexture>, Arc<GpuTexture>)>,
+    /// These layers feed `_rt_imageLayerComposite_<id>` rather than the screen.
+    /// Write the shared image directly when the last pass is unconditional.
+    composite_into: Option<CompositeOutput>,
     vertex_buffer: wgpu::Buffer,
     /// Optional unpadded `[0..1]` UV quad matching `vertex_buffer`'s pixel bounds (allocated only
     /// when `primary_tex.uv_scale != [1.0, 1.0]` so downstream effect passes never re-apply padding).
@@ -5973,7 +6159,7 @@ impl SceneRenderer {
             }
 
             // Hand the finished image of this layer to the effects that sample it by layer ID.
-            let mut composite_into: Option<(Arc<GpuTexture>, Arc<GpuTexture>)> = None;
+            let mut composite_into: Option<CompositeOutput> = None;
             if let Some(CompositeSource { key, .. }) = composite_source {
                 let output = match composite_output {
                     Some(rt) => rt,
@@ -6003,7 +6189,7 @@ impl SceneRenderer {
                 let (w, h) = output.texture_size;
                 let shared = Arc::new(GpuTexture::render_target(gpu, w, h, OFFSCREEN_FORMAT, key));
                 tex_cache.insert(key.clone(), Arc::clone(&shared));
-                composite_into = Some((output, shared));
+                composite_into = Some(CompositeOutput::new(&mut prepared_passes, output, shared));
             }
 
             let mut puppet_vb: Option<wgpu::Buffer> = None;
@@ -6728,6 +6914,7 @@ impl SceneRenderer {
             let mut total = 0;
             for node in &mut nodes {
                 if let SceneNode::Image(layer) = node {
+                    park_feedback(layer, gpu, &fallback_white, &fixed);
                     layer.reusable.len = layer.reusable_prefix_len(&fixed);
                     total += layer.reusable.len;
                 }
@@ -9576,7 +9763,7 @@ impl SceneRenderer {
             }
 
             // Skip a composite source while no visible layer samples it.
-            if let Some((_, shared)) = &layer.composite_into
+            if let Some(CompositeOutput { shared, .. }) = &layer.composite_into
                 && !self.nodes.iter().any(|node| {
                     matches!(node, SceneNode::Image(user) if user.visible.is_shown()
                     && user.passes.iter().any(|pass| {
@@ -9796,8 +9983,14 @@ impl SceneRenderer {
                         swap.alternate.set(!swap.alternate.get());
                     }
                     let alternate = cpass.alternate();
-                    let pass_target = alternate
-                        .and_then(|s| s.target.as_ref())
+                    let pass_target = cpass
+                        .swap
+                        .as_ref()
+                        .and_then(|s| s.cold.as_ref())
+                        .and_then(|cold| {
+                            cold.prepare(cpass, gpu, &self.fallback_white, alternate.is_some())
+                        })
+                        .or_else(|| alternate.and_then(|s| s.target.as_ref()))
                         .unwrap_or(&cpass.target);
                     let copies = alternate.map_or(&cpass.pre_copies, |s| &s.copies);
                     if !copies.is_empty() {
@@ -10341,7 +10534,11 @@ impl SceneRenderer {
                 run_passes(None, None);
             }
 
-            if let Some((output, shared)) = &layer.composite_into {
+            if let Some(CompositeOutput {
+                copy_from: Some(output),
+                shared,
+            }) = &layer.composite_into
+            {
                 encoder.copy_texture_to_texture(
                     output.texture.as_image_copy(),
                     shared.texture.as_image_copy(),
@@ -19462,28 +19659,27 @@ void main() {
 
     #[test]
     fn signed_fbo_persists_through_consecutive_swaps() {
-        test_feedback(
-            r#"{"material":"materials/show.json","bind":[{"index":0,"name":"_rt_B"}]},
-                {"command":"swap","source":"_rt_A","target":"_rt_B"}"#,
-            true,
-        );
+        let tail = r#"{"material":"materials/show.json","bind":[{"index":0,"name":"_rt_B"}]},
+                {"command":"swap","source":"_rt_A","target":"_rt_B"}"#;
+        test_feedback(tail, true, false);
+        test_feedback(tail, true, true);
     }
 
     #[test]
     fn feedback_copy_is_elided_only_when_the_display_does_not_read_history() {
-        test_feedback(
-            r#"{"command":"copy","source":"_rt_B","target":"_rt_A"},
-                {"material":"materials/show.json","bind":[{"index":0,"name":"_rt_B"}]}"#,
-            true,
-        );
+        let reads_result = r#"{"command":"copy","source":"_rt_B","target":"_rt_A"},
+                {"material":"materials/show.json","bind":[{"index":0,"name":"_rt_B"}]}"#;
+        test_feedback(reads_result, true, false);
+        test_feedback(reads_result, true, true);
         test_feedback(
             r#"{"command":"copy","source":"_rt_B","target":"_rt_A"},
                 {"material":"materials/show.json","bind":[{"index":0,"name":"_rt_A"}]}"#,
             false,
+            true,
         );
     }
 
-    fn test_feedback(tail: &str, swap: bool) {
+    fn test_feedback(tail: &str, swap: bool, hidden: bool) {
         let gpu = headless_gpu();
         let white = build_synthetic_tex_v3(0, 0, 4, 4, 4, 4, -1, false, &[255; 64]);
         let scene = br#"{
@@ -19507,15 +19703,16 @@ void main() {
         "#;
         let step = br#"
             uniform sampler2D g_Texture0;
+            uniform sampler2D g_Texture1;
             varying vec2 v_TexCoord;
-            void main(){ gl_FragColor=vec4(texSample2D(g_Texture0, v_TexCoord).rg + vec2(-0.125,0.25),0.0,1.0); }
+            void main(){ gl_FragColor=vec4(texSample2D(g_Texture0, v_TexCoord).rg + texSample2D(g_Texture1, v_TexCoord).rg * vec2(-0.125,0.25),0.0,1.0); }
         "#;
         let show = br#"
             uniform sampler2D g_Texture0;
             varying vec2 v_TexCoord;
             void main(){ gl_FragColor=vec4(texSample2D(g_Texture0, v_TexCoord).rg * vec2(-1.0,1.0),0.0,1.0); }
         "#;
-        let renderer = load_test_scene(
+        let mut renderer = load_test_scene(
             &gpu,
             &[
                 ("scene.json", scene),
@@ -19528,7 +19725,7 @@ void main() {
                 ("effects/feedback/effect.json", effect.as_bytes()),
                 (
                     "materials/step.json",
-                    br#"{"passes":[{"shader":"effects/step"}]}"#,
+                    br#"{"passes":[{"shader":"effects/step","textures":[null,"bg"]}]}"#,
                 ),
                 (
                     "materials/show.json",
@@ -19541,7 +19738,7 @@ void main() {
             ],
         );
         assert!(renderer.report().effects_skipped.is_empty());
-        let SceneNode::Image(layer) = &renderer.nodes[0] else {
+        let SceneNode::Image(layer) = &mut renderer.nodes[0] else {
             panic!("expected feedback layer")
         };
         assert_eq!(
@@ -19556,10 +19753,53 @@ void main() {
                 .sum::<usize>(),
             usize::from(!swap)
         );
+        layer.visible.set(!hidden);
+        // An unclassified extra texture may be rebound. Only allow the fixed mask.
+        park_feedback(layer, &gpu, &renderer.fallback_white, &HashSet::new());
+        assert!(
+            layer
+                .passes
+                .iter()
+                .filter_map(|p| p.swap.as_ref())
+                .all(|s| s.cold.is_none())
+        );
+        let fixed = layer
+            .passes
+            .iter()
+            .filter_map(|p| p.textures.get(1))
+            .map(Arc::as_ptr)
+            .collect();
+        park_feedback(layer, &gpu, &renderer.fallback_white, &fixed);
+        let cold = layer
+            .passes
+            .iter()
+            .filter_map(|p| p.swap.as_ref()?.cold.as_ref())
+            .collect::<Vec<_>>();
+        assert_eq!(cold.len(), if swap && hidden { 2 } else { 0 });
+        layer.visible.set(false);
+        let targets = cold.first().map(|c| Arc::clone(&c.targets));
+        renderer.render_to_rgba(&gpu, 64, 64, 0.0, None).unwrap();
+        if let Some(pair) = &targets {
+            assert!(pair.get().is_none());
+        }
+        let SceneNode::Image(layer) = &renderer.nodes[0] else {
+            unreachable!()
+        };
+        layer.visible.set(true);
         for frame in 1..=4 {
+            if frame == 3 {
+                layer.visible.set(false);
+                renderer
+                    .render_to_rgba(&gpu, 64, 64, 2.5 / 30.0, None)
+                    .unwrap();
+                layer.visible.set(true);
+            }
             let rgba = renderer
                 .render_to_rgba(&gpu, 64, 64, frame as f32 / 30.0, None)
                 .unwrap();
+            if let Some(pair) = &targets {
+                assert!(pair.get().is_some());
+            }
             let sample = color_at(&rgba, 32, 32);
             assert!(
                 is_near(sample, [32 * frame, 64 * frame, 0]),
