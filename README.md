@@ -34,6 +34,8 @@ We aim to preserve sharpness, animation, shaders and mouse interaction while red
 
 Selected [frame-rust 3.5.0](https://github.com/aliumutidiz/frame-rust/releases/tag/v3.5.0) features include Wallpaper Engine folder and playlist imports, per-wallpaper scaling, custom shortcuts and rendering changes. Plasma global shortcuts use the desktop portal. [See where visuals match and where they still differ →](COMPATIBILITY.md)
 
+From [frame-rust 3.6.0](https://github.com/aliumutidiz/frame-rust/releases/tag/v3.6.0) we adapted multi-clip MDLA0007 animation parsing, 3D material ordering, display format negotiation, the Music disc animation and WebKit sandbox helper discovery. The fork keeps its Plasma host and input handling. The renderer can share depth storage with SSAO and defer private history buffers for hidden effects. [Measured impact and limits →](docs/BENCHMARKS.md)
+
 <a id="install"></a>
 ## Install
 
