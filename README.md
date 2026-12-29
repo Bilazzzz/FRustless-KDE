@@ -23,6 +23,7 @@ We aim to preserve sharpness, animation, shaders and mouse interaction while red
 | | FRustless-KDE |
 |---|---|
 | **Plasma integration** | A dedicated wallpaper type. A Qt module observes motion and left-button events without grabbing the keyboard or intercepting Plasma clicks. WebKit clicks require separate permission. |
+| **Camera and audio** | Separate controls for camera parallax and sound reaction. Visualizers analyze speaker output, not microphone input. |
 | **Compatibility** | Steam folder IDs, conditional PNGs inside TEXB0004, legacy effects with `null` values, Fluid Simulation buffer swaps and image, MP4 and GIF imports from presets. |
 | **Auto-pause** | KWin reports windows covering the desktop. Fullscreen apps and maximized windows with borders have separate pause controls. |
 | **Lighting and text** | Point, directional and spot lights, distance fog and bloom in 3D scenes. System CJK font fallback and text blending against the background. |
@@ -37,6 +38,10 @@ Selected [frame-rust 3.5.0](https://github.com/aliumutidiz/frame-rust/releases/t
 From [frame-rust 3.6.0](https://github.com/aliumutidiz/frame-rust/releases/tag/v3.6.0) we adapted multi-clip MDLA0007 animation parsing, 3D material ordering, display format negotiation, the Music disc animation and WebKit sandbox helper discovery. The fork keeps its Plasma host and input handling. The renderer can share depth storage with SSAO and defer private history buffers for hidden effects. [Measured impact and limits →](docs/BENCHMARKS.md)
 
 **Monitor resolution.** The scene renderer follows Plasma’s physical output size at 100% render scale. On a resolution change it rebuilds the internal targets. For eligible still layers, the original filter runs once at load time and only its result stays in memory. This is not a 1080p cap: 4K output, animated filters and video keep their normal rendering paths. [Measurements and limits](docs/BENCHMARKS.md).
+
+From [frame-rust 3.7.0](https://github.com/aliumutidiz/frame-rust/releases/tag/v3.7.0) we adapted camera parallax control, SceneScript colors for newly emitted particles, and single-pass light rays that extend beyond the original rectangle. We kept the existing rain physics. On Plasma, the worker can now re-register its KWin observer if the script is unloaded. [Tests and limits](COMPATIBILITY.md).
+
+> **Why might KDE show a recording icon?** The visualizer reads a PipeWire/PulseAudio output monitor. KDE may represent this as a microphone. The stream closes when playback is idle. To disable spectrum capture, turn off **Settings → Audio → Wallpapers react to sound** and save. Playback and the separate other-app sound detector for auto-mute are unaffected.
 
 <a id="install"></a>
 ## Install
