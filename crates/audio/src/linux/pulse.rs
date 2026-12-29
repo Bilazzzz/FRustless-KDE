@@ -5,6 +5,7 @@
 //! a hung server can never stall a shutdown. Struct layouts follow the public headers
 //! `pulse/introspect.h`, `pulse/sample.h`, `pulse/channelmap.h` and `pulse/volume.h`.
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::sync::{Arc, OnceLock};
@@ -24,7 +25,7 @@ const OPERATION_RUNNING: c_int = 0;
 /// `PA_SAMPLE_FLOAT32LE`.
 const SAMPLE_FLOAT32LE: c_int = 5;
 /// `PA_STREAM_DONT_MOVE`.
-pub(super) const STREAM_DONT_MOVE: c_int = 0x0200;
+const STREAM_DONT_MOVE: c_int = 0x0200;
 /// `PA_STREAM_PEAK_DETECT`.
 pub(super) const STREAM_PEAK_DETECT: c_int = 0x0800;
 /// `PA_STREAM_ADJUST_LATENCY`.
@@ -196,6 +197,8 @@ pulse_api! {
     context_get_state: fn(*mut c_void) -> c_int;
     context_disconnect: fn(*mut c_void);
     context_unref: fn(*mut c_void);
+    context_set_subscribe_callback: fn(*mut c_void, SubscribeCb, *mut c_void);
+    context_subscribe: fn(*mut c_void, c_int, Option<SuccessCb>, *mut c_void) -> *mut c_void;
     context_get_server_info: fn(*mut c_void, ServerCb, *mut c_void) -> *mut c_void;
     context_get_sink_info_by_name: fn(*mut c_void, *const c_char, SinkCb, *mut c_void) -> *mut c_void;
     context_get_sink_info_by_index: fn(*mut c_void, u32, SinkCb, *mut c_void) -> *mut c_void;
@@ -207,6 +210,7 @@ pulse_api! {
     stream_new: fn(*mut c_void, *const c_char, *const SampleSpec, *const ChannelMap) -> *mut c_void;
     stream_set_monitor_stream: fn(*mut c_void, u32) -> c_int;
     stream_connect_record: fn(*mut c_void, *const c_char, *const BufferAttr, c_int) -> c_int;
+    stream_get_device_index: fn(*const c_void) -> u32;
     stream_get_state: fn(*mut c_void) -> c_int;
     stream_readable_size: fn(*mut c_void) -> usize;
     stream_peek: fn(*mut c_void, *mut *const c_void, *mut usize) -> c_int;
@@ -215,6 +219,8 @@ pulse_api! {
     stream_unref: fn(*mut c_void);
 }
 
+type SubscribeCb = unsafe extern "C" fn(*mut c_void, c_int, u32, *mut c_void);
+type SuccessCb = unsafe extern "C" fn(*mut c_void, c_int, *mut c_void);
 type ServerCb = unsafe extern "C" fn(*mut c_void, *const ServerInfo, *mut c_void);
 type SinkCb = unsafe extern "C" fn(*mut c_void, *const SinkInfo, c_int, *mut c_void);
 type ClientCb = unsafe extern "C" fn(*mut c_void, *const ClientInfo, c_int, *mut c_void);
@@ -267,6 +273,28 @@ unsafe extern "C" fn server_cb(_c: *mut c_void, info: *const ServerInfo, data: *
     }
 }
 
+/// Only a sink query can create a capture target. Never pass a default
+/// source (which could be a physical microphone) to libpulse.
+#[derive(Debug)]
+pub(super) struct Monitor {
+    index: u32,
+    sink: u32,
+    name: CString,
+}
+
+impl Monitor {
+    fn new(index: u32, sink: u32, name: &str) -> Option<Self> {
+        if index == u32::MAX || name.is_empty() || name.starts_with('@') {
+            return None;
+        }
+        Some(Self {
+            index,
+            sink,
+            name: CString::new(name).ok()?,
+        })
+    }
+}
+
 unsafe extern "C" fn sink_cb(
     _c: *mut c_void,
     info: *const SinkInfo,
@@ -276,10 +304,11 @@ unsafe extern "C" fn sink_cb(
     if eol != 0 {
         return;
     }
-    // SAFETY: as in `server_cb`, with `data` pointing to an `Option<String>`.
+    // SAFETY: as in `server_cb`, with `data` pointing to an `Option<Monitor>`.
     unsafe {
         if let Some(info) = info.as_ref() {
-            *data.cast::<Option<String>>() = owned(info.monitor_source_name);
+            *data.cast::<Option<Monitor>>() = owned(info.monitor_source_name)
+                .and_then(|name| Monitor::new(info.monitor_source, info.index, &name));
         }
     }
 }
@@ -379,6 +408,7 @@ pub(super) struct Connection {
     api: Arc<Api>,
     mainloop: *mut c_void,
     context: *mut c_void,
+    playback_changed: Box<Cell<bool>>,
 }
 
 impl Connection {
@@ -395,6 +425,7 @@ impl Connection {
             api,
             mainloop,
             context: std::ptr::null_mut(),
+            playback_changed: Box::default(),
         };
         // SAFETY: the property list is created, filled with NUL-terminated strings, copied by
         // `context_new_with_proplist` and then freed; `mainloop` outlives the context.
@@ -512,10 +543,14 @@ impl Connection {
         Ok(out)
     }
 
-    /// Returns the monitor source name of the sink called `sink`.
-    pub(super) fn monitor_of(&self, sink: &str, signal: &Signal) -> Result<Option<String>, String> {
+    /// Returns the monitor source of the sink called `sink`.
+    pub(super) fn monitor_of(
+        &self,
+        sink: &str,
+        signal: &Signal,
+    ) -> Result<Option<Monitor>, String> {
         let name = CString::new(sink).map_err(|e| e.to_string())?;
-        let mut out: Option<String> = None;
+        let mut out: Option<Monitor> = None;
         // SAFETY: `name` and `out` outlive the operation, which `finish` completes or cancels.
         let op = unsafe {
             (self.api.context_get_sink_info_by_name)(
@@ -529,13 +564,13 @@ impl Connection {
         Ok(out)
     }
 
-    /// Returns the monitor source name of the sink with index `sink`.
+    /// Returns the monitor source of the sink with index `sink`.
     pub(super) fn monitor_of_index(
         &self,
         sink: u32,
         signal: &Signal,
-    ) -> Result<Option<String>, String> {
-        let mut out: Option<String> = None;
+    ) -> Result<Option<Monitor>, String> {
+        let mut out: Option<Monitor> = None;
         // SAFETY: `out` outlives the operation, which `finish` completes or cancels.
         let op = unsafe {
             (self.api.context_get_sink_info_by_index)(
@@ -547,6 +582,42 @@ impl Connection {
         };
         self.finish(op, signal)?;
         Ok(out)
+    }
+
+    /// Subscribe before the initial snapshot to avoid losing the first playback event.
+    pub(super) fn watch_playback(&self, signal: &Signal) -> Result<(), String> {
+        unsafe extern "C" fn changed(_: *mut c_void, _: c_int, _: u32, data: *mut c_void) {
+            // SAFETY: stable box until the context is unref'd; same mainloop thread.
+            unsafe { &*data.cast::<Cell<bool>>() }.set(true);
+        }
+        const SINK_INPUT_AND_SERVER: c_int = (1 << 2) | (1 << 7);
+        // SAFETY: connected context; the callback only touches the boxed flag above.
+        let op = unsafe {
+            (self.api.context_set_subscribe_callback)(
+                self.context,
+                changed,
+                std::ptr::from_ref(self.playback_changed.as_ref())
+                    .cast_mut()
+                    .cast(),
+            );
+            (self.api.context_subscribe)(
+                self.context,
+                SINK_INPUT_AND_SERVER,
+                None,
+                std::ptr::null_mut(),
+            )
+        };
+        self.finish(op, signal)
+    }
+
+    pub(super) fn playback_changed(&self) -> bool {
+        self.playback_changed.replace(false)
+    }
+
+    pub(super) fn playing_on(&self, monitor: &Monitor, signal: &Signal) -> Result<bool, String> {
+        Ok(self.sink_inputs(signal)?.iter().any(|input| {
+            input.sink == monitor.sink && !input.corked && !input.muted && !input.zero_volume
+        }))
     }
 
     /// Lists all playback streams.
@@ -589,10 +660,9 @@ impl Connection {
     pub(super) fn record(
         &self,
         name: &CStr,
-        source: &str,
+        source: &Monitor,
         params: RecordSpec,
     ) -> Result<RecordStream<'_>, String> {
-        let source = CString::new(source).map_err(|e| e.to_string())?;
         let spec = SampleSpec {
             format: SAMPLE_FLOAT32LE,
             rate: params.rate,
@@ -611,7 +681,11 @@ impl Connection {
         if raw.is_null() {
             return Err("pa_stream_new failed".into());
         }
-        let stream = RecordStream { conn: self, raw };
+        let stream = RecordStream {
+            conn: self,
+            raw,
+            expected_source: source.index,
+        };
         // SAFETY: `raw` is an unconnected stream; `source` and `attr` are copied by the call.
         unsafe {
             if let Some(index) = params.sink_input
@@ -619,7 +693,13 @@ impl Connection {
             {
                 return Err("pa_stream_set_monitor_stream failed".into());
             }
-            if (self.api.stream_connect_record)(raw, source.as_ptr(), &attr, params.flags) < 0 {
+            if (self.api.stream_connect_record)(
+                raw,
+                source.name.as_ptr(),
+                &attr,
+                params.flags | STREAM_DONT_MOVE,
+            ) < 0
+            {
                 return Err("pa_stream_connect_record failed".into());
             }
         }
@@ -644,6 +724,7 @@ impl Drop for Connection {
 /// A record stream, disconnected on drop.
 pub(super) struct RecordStream<'a> {
     conn: &'a Connection,
+    expected_source: u32,
     raw: *mut c_void,
 }
 
@@ -656,6 +737,12 @@ impl RecordStream<'_> {
             STREAM_READY => {}
             state if state >= STREAM_FAILED => return Err("PulseAudio record stream ended".into()),
             _ => return Ok(false),
+        }
+        // DONT_MOVE is a request to the server. Fail closed if the server
+        // restored or rerouted us elsewhere. Never peek at those samples.
+        // SAFETY: raw is ready; only this thread iterates its mainloop.
+        if unsafe { (api.stream_get_device_index)(self.raw) } != self.expected_source {
+            return Err("record stream is not on the requested output monitor".into());
         }
         loop {
             // SAFETY: `raw` is a ready record stream.
@@ -705,6 +792,14 @@ impl Drop for RecordStream<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn missing_or_default_record_targets_are_never_opened() {
+        assert!(Monitor::new(1, 2, "").is_none());
+        assert!(Monitor::new(1, 2, "@DEFAULT_SOURCE@").is_none());
+        assert!(Monitor::new(u32::MAX, 2, "out.monitor").is_none());
+        assert_eq!(Monitor::new(0, 2, "out.monitor").unwrap().index, 0);
+    }
 
     #[test]
     fn struct_layouts_match_the_pulse_headers() {

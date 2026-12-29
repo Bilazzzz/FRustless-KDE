@@ -6,7 +6,7 @@
 //! `pipewire-alsa`) in this process and in a second worker, `mpv` with its default (native
 //! PipeWire) output as libmpv does, and a stand-in carrying the web host's application id.
 //!
-//! Needs `pipewire`, `wireplumber`, `pipewire-pulse`, `pipewire-alsa`, `pw-cli`, `pw-metadata`,
+//! Needs `pipewire`, `wireplumber`, `pipewire-pulse`, `pipewire-alsa`, `pw-cli`, `pw-dump`, `pw-metadata`,
 //! `dbus-daemon`, `mpv`, `aplay`, `bwrap` and `setsid`. Run with:
 //! `cargo test -p frame-audio --test private_pulse -- --ignored --nocapture`
 
@@ -389,14 +389,20 @@ fn checks() {
     describe("idle", &capture.snapshot(), other.is_other_app_playing());
     assert!(capture.snapshot().is_silent());
     assert!(!other.is_other_app_playing());
-    // Listening alone lets an idle output suspend; the tone below is still captured.
+    let recording = || {
+        let listing = Command::new("pw-dump").output().unwrap();
+        assert!(listing.status.success());
+        String::from_utf8_lossy(&listing.stdout).contains("frustless-kde audio visualizer")
+    };
+    // Idle output must not advertise a recording stream in Plasma.
+    assert!(!recording());
     assert!(
         wait_for(15, || node_state("frame_null").contains("suspended")),
         "the idle output stays {}",
         node_state("frame_null")
     );
     println!(
-        "idle output with capture open: {}",
+        "idle output with capture dormant: {}",
         node_state("frame_null")
     );
 
@@ -412,8 +418,10 @@ fn checks() {
     assert!(TONE_BANDS.contains(&loudest(&capture.snapshot().left_64).0));
     assert!(TONE_BANDS.contains(&loudest(&capture.snapshot().right_64).0));
     assert!(!other.is_other_app_playing(), "own process counted");
+    assert!(recording());
     own.wait().unwrap();
     assert!(wait_for(3, || capture.snapshot().is_silent()));
+    assert!(wait_for(4, || !recording()));
 
     own_and_foreign_streams(&capture, &other);
 

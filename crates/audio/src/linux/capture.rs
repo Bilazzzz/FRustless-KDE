@@ -141,10 +141,33 @@ fn capture_thread(shared: &Shared) {
 fn capture_session(shared: &Shared) -> Result<(), String> {
     let signal = &shared.signal;
     let conn = Connection::open(signal)?;
+    conn.watch_playback(signal)?;
     let sink = conn.default_sink(signal)?.ok_or("no default output")?;
     let monitor = conn
         .monitor_of(&sink, signal)?
         .ok_or("the default output has no monitor source")?;
+    // No record stream (and no recording indicator) while the default output
+    // has no playback clients. A real sink input is required even at startup.
+    let mut check = Instant::now();
+    while !conn.playing_on(&monitor, signal)? {
+        loop {
+            signal.wait(SILENT_PERIOD);
+            if signal.stopped() || shared.paused.load(Ordering::Acquire) {
+                return Ok(());
+            }
+            conn.iterate()?;
+            if conn.playback_changed() || check.elapsed() >= DEVICE_CHECK {
+                check = Instant::now();
+                if conn.default_sink(signal)?.as_ref() != Some(&sink) {
+                    return Ok(());
+                }
+                break;
+            }
+        }
+    }
+    if signal.stopped() || shared.paused.load(Ordering::Acquire) {
+        return Ok(());
+    }
     let stream = conn.record(
         c"frustless-kde audio visualizer",
         &monitor,
@@ -153,12 +176,10 @@ fn capture_session(shared: &Shared) -> Result<(), String> {
             channels: 2,
             fragment_bytes: FRAGMENT_BYTES,
             sink_input: None,
-            flags: pulse::STREAM_ADJUST_LATENCY
-                | pulse::STREAM_DONT_MOVE
-                | pulse::STREAM_DONT_INHIBIT_AUTO_SUSPEND,
+            flags: pulse::STREAM_ADJUST_LATENCY | pulse::STREAM_DONT_INHIBIT_AUTO_SUSPEND,
         },
     )?;
-    tracing::debug!(%monitor, "capturing system audio");
+    tracing::debug!(?monitor, "capturing system audio");
 
     let mut analyzer = SpectrumAnalyzer::new(SAMPLE_RATE);
     let mut samples: Vec<f32> = Vec::with_capacity(8192);
@@ -197,10 +218,12 @@ fn capture_session(shared: &Shared) -> Result<(), String> {
             }
         }
 
-        if last_device_check.elapsed() >= DEVICE_CHECK {
+        // Retain the FFT decay tail and avoid reopening between gapless tracks.
+        if last_device_check.elapsed() >= DEVICE_CHECK || (was_silent && conn.playback_changed()) {
             last_device_check = Instant::now();
-            if conn.default_sink(signal)?.is_some_and(|now| now != sink) {
-                tracing::debug!("default audio output changed");
+            if conn.default_sink(signal)?.as_ref() != Some(&sink)
+                || (was_silent && !conn.playing_on(&monitor, signal)?)
+            {
                 return Ok(());
             }
         }
