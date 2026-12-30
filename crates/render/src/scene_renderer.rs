@@ -1181,7 +1181,7 @@ enum PassTarget {
     Offscreen(Arc<GpuTexture>),
     /// Draw into the active scene framebuffer (`scene_rt` or direct swapchain view).
     SceneOutput,
-    /// Draw directly into the final presentation `target_view` (eliminates `scene_blit`).
+    /// Draw into the presentation pass over the background, not into `scene_rt`.
     FinalSwapchain,
 }
 
@@ -4392,7 +4392,7 @@ impl SceneRenderer {
             .collect();
 
         // Identify the last visible drawable object index so a trailing unconditional fullscreen
-        // compose layer can target `PassTarget::FinalSwapchain` directly and skip `scene_blit`.
+        // compose layer can run in the presentation pass without sampling its own attachment.
         let last_drawable_idx = doc.objects.iter().enumerate().rev().find_map(|(i, obj)| {
             let vis = has_dynamic_layer_scripts || obj_can_be_shown(obj, &obj_by_id, &user_props);
             if !vis {
@@ -5890,7 +5890,7 @@ impl SceneRenderer {
 
             // If this is the very last visible drawable node and is an unconditional fullscreen
             // compose layer (and scene bloom does not need to sample final `scene_rt`), target
-            // `PassTarget::FinalSwapchain` directly to eliminate `scene_blit`!
+            // `PassTarget::FinalSwapchain` directly, without a separate scene snapshot.
             // Never bypass `scene_blit` if this layer (or an ancestor) starts invisible or can
             // be toggled invisible at runtime via dynamic layer scripts!
             let direct_swapchain_final = scene_aa == SceneAa::Off
@@ -7042,25 +7042,23 @@ impl SceneRenderer {
             None
         };
 
-        // Only allocate `scene_blit` if `scene_rt` is active AND no trailing fullscreen compose
-        // pass wrote directly to `PassTarget::FinalSwapchain`.
+        // Direct composition still needs the actual scene under semi-transparent fragments.
+        // It consumes this draw inside the presentation pass, not as a separate render pass.
         tracing::debug!(
             direct = direct_resolve.is_some(),
             ?target_format,
             needs_scene_pixels,
             "Scene resolve plan"
         );
-        let scene_blit = if !used_direct_swapchain_final && let Some(rt) = &scene_rt {
-            Some(create_scene_blit_pass(
+        let scene_blit = scene_rt.as_ref().map(|rt| {
+            create_scene_blit_pass(
                 gpu.device(),
                 rt,
                 target_format,
                 quality.color,
                 scene_aa == SceneAa::Fxaa,
-            ))
-        } else {
-            None
-        };
+            )
+        });
         let scene_bloom = if active_bloom && let Some(rt) = &scene_rt {
             Some(create_scene_bloom_pass(
                 gpu,
@@ -8621,7 +8619,7 @@ impl SceneRenderer {
             .as_ref()
             .filter(|d| !opaque_surface || d.size != (viewport_width, viewport_height))
             .map(|d| d.fallback(gpu));
-        let blit = fallback.map(|(_, blit)| blit).or(self.scene_blit.as_ref());
+        let mut blit = fallback.map(|(_, blit)| blit).or(self.scene_blit.as_ref());
         let (scene_view, scene_w, scene_h) =
             if let Some(rt) = fallback.map(|(rt, _)| rt).or(self.scene_rt.as_deref()) {
                 (&rt.view, rt.texture_size.0, rt.texture_size.1)
@@ -10368,11 +10366,16 @@ impl SceneRenderer {
                                 &mut depth_cleared,
                                 self.clear_color,
                             );
-                            // SAFETY: `PassTarget::FinalSwapchain` is only assigned to a trailing
-                            // unconditional fullscreen compose pass using `BlendState::REPLACE` and
-                            // covering `[-1..+1]` NDC, overwriting 100% of `target_view`.
-                            let final_load =
-                                wgpu::LoadOp::DontCare(unsafe { wgpu::LoadOpDontCare::enabled() });
+                            // scene_write_blend uses source alpha. Never blend against
+                            // discarded swapchain contents (visible with Motion Blur).
+                            let background = blit.take();
+                            let final_load = if background.is_some() {
+                                // SAFETY: the first draw is a full-screen triangle with
+                                // REPLACE, no depth test, no discard and all channels enabled.
+                                wgpu::LoadOp::DontCare(unsafe { wgpu::LoadOpDontCare::enabled() })
+                            } else {
+                                wgpu::LoadOp::Load
+                            };
                             let mut rpass =
                                 encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                                     label: Some("scene-direct-swapchain-pass"),
@@ -10390,6 +10393,11 @@ impl SceneRenderer {
                                     timestamp_writes: None,
                                     multiview_mask: None,
                                 });
+                            if let Some(bg) = background {
+                                rpass.set_pipeline(&bg.pipeline);
+                                rpass.set_bind_group(0, &bg.bind_group, &[]);
+                                rpass.draw(0..3, 0..1);
+                            }
                             rpass.set_pipeline(&cpass.pipeline);
                             rpass.set_bind_group(0, active_vs_bg, &[]);
                             rpass.set_bind_group(1, active_fs_bg, &[]);
@@ -19515,7 +19523,7 @@ void main() {
     }
 
     #[test]
-    fn phase4f_trailing_fullscreen_compose_eliminates_scene_blit() {
+    fn phase4f_trailing_fullscreen_compose_blends_in_presentation_pass() {
         let cfg = GpuContextConfig::default();
         let instance = GpuContext::create_instance(cfg);
         let gpu = GpuContext::new(instance, None, cfg).expect("headless gpu");
@@ -19564,7 +19572,7 @@ void main() {
     gl_FragColor = vec4(1.0 - c.rgb, 1.0);
 }
 "#;
-        let load = |scene_json: &[u8], scene_aa| {
+        let load = |scene_json: &[u8], scene_aa, fragment: &[u8]| {
             let pkg_bytes = build_synthetic_pkg(
                 "PKGV0002",
                 &[
@@ -19584,7 +19592,7 @@ void main() {
                         br#"{"passes":[{"shader":"effects/inv"}]}"#,
                     ),
                     ("shaders/effects/inv.vert", invert_vert),
-                    ("shaders/effects/inv.frag", invert_frag),
+                    ("shaders/effects/inv.frag", fragment),
                 ],
             );
             let pkg = PkgArchive::from_bytes(pkg_bytes).unwrap();
@@ -19600,15 +19608,14 @@ void main() {
             )
             .expect("load compose scene")
         };
-        let renderer = load(scene_json, SceneAa::Off);
+        let renderer = load(scene_json, SceneAa::Off, invert_frag);
         assert!(
             renderer.scene_rt.is_some(),
             "expected scene_rt allocated for fullscreen compose"
         );
-        assert!(
-            renderer.scene_blit.is_none(),
-            "expected trailing fullscreen compose pass to target FinalSwapchain directly and eliminate scene_blit"
-        );
+        assert!(renderer.nodes.iter().any(|node| matches!(node,
+            SceneNode::Image(layer) if layer.passes.iter().any(|pass| matches!(pass.target, PassTarget::FinalSwapchain))
+        )));
 
         let rgba = renderer.render_to_rgba(&gpu, 64, 64, 0.0, None).unwrap();
         let center = (32 * 64 + 32) * 4;
@@ -19620,6 +19627,22 @@ void main() {
         assert!((rgba[center + 1] as i32 - 215).abs() <= 3);
         assert!((rgba[center + 2] as i32 - 55).abs() <= 3);
 
+        // Half the scene plus half its inverse must be grey, including on the
+        // first frame. The image supplied by the surface is not the background.
+        let translucent = std::str::from_utf8(invert_frag)
+            .unwrap()
+            .replace("c.rgb, 1.0", "c.rgb, 0.5");
+        let renderer = load(scene_json, SceneAa::Off, translucent.as_bytes());
+        for time in [0.0, 0.5, 1.0] {
+            let rgba = renderer.render_to_rgba(&gpu, 64, 64, time, None).unwrap();
+            let pixel = &rgba[center..center + 4];
+            assert!(
+                pixel[..3].iter().all(|v| (126..=129).contains(v)),
+                "{pixel:?}"
+            );
+            assert_eq!(pixel[3], 255);
+        }
+
         // Two effects read the scene directly in their first offscreen pass. If the
         // batch hasn't flushed and resolved the BG first, inversion twice gives black.
         let mut double: Value = serde_json::from_slice(scene_json).unwrap();
@@ -19627,7 +19650,7 @@ void main() {
         effects.push(effects[0].clone());
         let double = serde_json::to_vec(&double).unwrap();
         for aa in [SceneAa::Off, SceneAa::Msaa4x] {
-            let renderer = load(&double, aa);
+            let renderer = load(&double, aa, invert_frag);
             assert_eq!(renderer.report().effect_passes_compiled, 2);
             let rgba = renderer.render_to_rgba(&gpu, 64, 64, 0.0, None).unwrap();
             assert_eq!(&rgba[center..center + 3], &[20, 40, 200]);
