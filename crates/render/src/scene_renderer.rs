@@ -12,6 +12,7 @@
 
 mod ambient;
 mod baked;
+mod scratch;
 
 use frame_scene::config::SceneAa;
 use std::cell::{Cell, OnceCell, RefCell};
@@ -2266,8 +2267,7 @@ struct BoundTextures {
     fs_bind_group: wgpu::BindGroup,
 }
 
-/// Only the first input of a private pass can be deferred. The compiler
-/// sees the original dimensions, formats and frame table even while hidden.
+/// Preserve the original dimensions, formats and frame table even while hidden.
 struct DeferredInput {
     source: DeferredSource,
     resident: OnceCell<BoundTextures>,
@@ -2275,6 +2275,7 @@ struct DeferredInput {
 
 enum DeferredSource {
     Text,
+    Scratch(scratch::ColdPass),
     /// Keep the original encoded TEX, not decoded pixels or a path which may
     /// disappear if Steam updates the wallpaper while it is running.
     Sheet {
@@ -2292,11 +2293,20 @@ impl DeferredInput {
         })
     }
 
-    fn bind(&self, gpu: &GpuContext, layer: &PreparedLayer, white: &Arc<GpuTexture>) {
+    fn bind(
+        &self,
+        gpu: &GpuContext,
+        layer: &PreparedLayer,
+        pass: &CompiledPass,
+        white: &Arc<GpuTexture>,
+    ) -> Option<&PassTarget> {
+        if let DeferredSource::Scratch(cold) = &self.source {
+            return cold.prepare(pass, gpu, white, &self.resident);
+        }
         self.resident.get_or_init(|| {
-            let pass = &layer.passes[0];
             let mut inputs = pass.textures.clone();
             inputs[0] = match &self.source {
+                DeferredSource::Scratch(_) => unreachable!(),
                 DeferredSource::Text => layer
                     .text_source
                     .as_ref()
@@ -2320,6 +2330,7 @@ impl DeferredInput {
             };
             pass.bind_textures(gpu.device(), inputs, white)
         });
+        None
     }
 }
 
@@ -6914,6 +6925,9 @@ impl SceneRenderer {
             .map(|index| (index, [0.0; 2]))
             .collect();
 
+        // Keep slot identities stable without retaining their GPU allocations
+        // or skewing strong-count checks for other caching decisions.
+        let scratch: Vec<_> = rt_pool.slots.values().map(Arc::downgrade).collect();
         drop(rt_pool);
         park_private_sheets(gpu, &mut nodes, &mut stats, &fallback_white);
         {
@@ -6954,6 +6968,14 @@ impl SceneRenderer {
                 }
             }
             tracing::debug!(total, "Eligible private offscreen passes");
+            scratch::plan(
+                gpu,
+                &mut nodes,
+                &fallback_white,
+                &scratch,
+                &fixed,
+                scene_rt.as_ref(),
+            );
         }
 
         // Flush any remaining texture/buffer uploads and wait once so `wgpu` reclaims load-time staging buffers.
@@ -9873,9 +9895,6 @@ impl SceneRenderer {
                     continue;
                 }
             }
-            if let Some(input) = layer.passes.first().and_then(|p| p.deferred.as_ref()) {
-                input.bind(gpu, layer, &self.fallback_white);
-            }
             let layer_color = layer.color.get();
             let layer_origin = layer.origin.get();
             let layer_scale = layer.scale.get();
@@ -10054,6 +10073,12 @@ impl SceneRenderer {
                             cold.prepare(cpass, gpu, &self.fallback_white, alternate.is_some())
                         })
                         .or_else(|| alternate.and_then(|s| s.target.as_ref()))
+                        .or_else(|| {
+                            cpass
+                                .deferred
+                                .as_ref()?
+                                .bind(gpu, layer, cpass, &self.fallback_white)
+                        })
                         .unwrap_or(&cpass.target);
                     let copies = alternate.map_or(&cpass.pre_copies, |s| &s.copies);
                     if !copies.is_empty() {
@@ -20355,6 +20380,110 @@ void main() {
             let shown = color_at(&rgba, 16, 32);
             assert!(is_near(shown, splash), "{shown:?} at {time}");
             assert!(is_near(color_at(&rgba, 48, 32), [0, 255, 0]));
+        }
+    }
+
+    #[test]
+    fn composition_scratch_preserves_first_show_and_shared_masks() {
+        let gpu = headless_gpu();
+        let red = build_synthetic_tex_v3(0, 0, 4, 4, 4, 4, -1, false, &[211, 0, 0, 255].repeat(16));
+        let vert = br#"
+            uniform mat4 g_ModelViewProjectionMatrix;
+            attribute vec3 a_Position;
+            attribute vec2 a_TexCoord;
+            varying vec2 v_TexCoord;
+            void main(){ gl_Position = mul(vec4(a_Position, 1.0), g_ModelViewProjectionMatrix); v_TexCoord = a_TexCoord; }
+        "#;
+        let frag = br#"
+            uniform sampler2D g_Texture0;
+            varying vec2 v_TexCoord;
+            void main(){ gl_FragColor = texSample2D(g_Texture0, v_TexCoord); }
+        "#;
+        let mix = br#"
+            uniform sampler2D g_Texture0;
+            uniform sampler2D g_Texture1;
+            varying vec2 v_TexCoord;
+            void main(){ gl_FragColor = vec4(texSample2D(g_Texture1, v_TexCoord).r, 1.0 - texSample2D(g_Texture0, v_TexCoord).g, 0.0, 1.0); }
+        "#;
+        // The two passes of one effect both sample the captured scene. In the
+        // last case a second consumer prevents aliasing, even if hidden.
+        for readers in 0..=2 {
+            let mask = if readers == 0 {
+                "mask"
+            } else {
+                "_rt_imageLayerComposite_7_a"
+            };
+            let user = |name| {
+                format!(
+                    r#"{{"name":"{name}","image":"models/util/composelayer.json","size":"32 32","origin":"32 32 0",
+                "visible":{{"value":false,"script":"export function update(){{return engine.runtime > 0.5;}}"}},
+                "effects":[{{"file":"effects/mix.json","passes":[{{}},{{"textures":[null,"{mask}"]}}]}}]}}"#
+                )
+            };
+            let mut objects = vec![user("Spot")];
+            if readers == 2 {
+                objects.push(user("Again"));
+            }
+            if readers > 0 {
+                objects.push(r#"{"name":"Mask","image":"models/mask.json","id":7,"visible":false,"size":"32 32","origin":"32 32 0",
+                    "effects":[{"file":"effects/pass.json"},{"file":"effects/pass.json"},{"file":"effects/pass.json"}]}"#.into());
+            }
+            let scene = format!(
+                r#"{{"general":{{"orthogonalprojection":{{"width":64,"height":64}},"clearcolor":"0 0 0"}},"objects":[{}]}}"#,
+                objects.join(",")
+            );
+            let renderer = load_test_scene(
+                &gpu,
+                &[
+                    ("scene.json", scene.as_bytes()),
+                    ("models/util/composelayer.json", br#"{"material":"materials/base.json","passthrough":true}"#),
+                    ("models/mask.json", br#"{"material":"materials/base.json"}"#),
+                    ("materials/base.json", br#"{"passes":[{"shader":"fallback_test","textures":["mask"]}]}"#),
+                    ("materials/mask.tex", &red),
+                    ("effects/mix.json", br#"{"passes":[{"material":"materials/pass.json"},{"material":"materials/mix.json"}]}"#),
+                    ("effects/pass.json", br#"{"passes":[{"material":"materials/pass.json"}]}"#),
+                    ("materials/pass.json", br#"{"passes":[{"shader":"effects/pass"}]}"#),
+                    ("materials/mix.json", br#"{"passes":[{"shader":"effects/mix"}]}"#),
+                    ("shaders/effects/pass.vert", vert),
+                    ("shaders/effects/pass.frag", frag),
+                    ("shaders/effects/mix.vert", vert),
+                    ("shaders/effects/mix.frag", mix),
+                ],
+            );
+            let layer = renderer
+                .nodes
+                .iter()
+                .find_map(|node| match node {
+                    SceneNode::Image(layer) if layer.name == "Spot" => Some(layer),
+                    _ => None,
+                })
+                .unwrap();
+            assert_eq!(
+                layer.passes.len(),
+                if readers == 1 { 2 } else { 3 },
+                "readers={readers}"
+            );
+            let output = layer.passes.last().unwrap().deferred.as_deref();
+            assert_eq!(output.is_some(), readers == 0);
+            for time in [0.1, 0.7, 1.1] {
+                let pixels = renderer.render_to_rgba(&gpu, 64, 64, time, None).unwrap();
+                let at = (32 * 64 + 32) * 4;
+                let expected = if time < 0.5 {
+                    [0, 0, 0]
+                } else if readers == 2 {
+                    [211, 0, 0]
+                } else {
+                    [211, 255, 0]
+                };
+                assert_eq!(
+                    &pixels[at..at + 3],
+                    &expected,
+                    "readers={readers}, time={time}"
+                );
+                if let Some(output) = output {
+                    assert_eq!(output.resident.get().is_some(), time > 0.5);
+                }
+            }
         }
     }
 
