@@ -6,6 +6,7 @@ pkgbase = frustless-kde-git
 	url = https://github.com/Bilazzzz/FRustless-KDE
 	arch = x86_64
 	license = GPL-3.0-only
+	makedepends = ffmpeg
 	makedepends = git
 	makedepends = imagemagick
 	makedepends = rust
