@@ -124,6 +124,8 @@ If the format or driver doesn't support the sample count, or a scene needs plana
 ~/.local/bin/frustless-kde-tools show-config
 ```
 
+The renderer creates temporary filter textures on demand. A clock can reuse its blur until the digits change, while video, rain and pointer effects keep updating. Translucent final filters now blend over the actual scene, including the built-in Clouds and Motion Blur previews. See [measurements and limitations](docs/BENCHMARKS.md).
+
 **GPU memory.** A local effect can reuse a temporary texture for a mask when only one layer reads it. Private blur buffers for eligible hidden layers are released until first use. These optimizations preserve the render size, effects and input textures. [Measurements by scene](docs/BENCHMARKS.md) distinguish driver memory from renderer allocations.
 
 **Embedded 4K video.** For eligible H.264 backgrounds displayed at half size on each axis, the Linux worker can decode with VA-API and scale with AVX2 Lanczos-3. Both Vulkan and OpenGL use the same frames. This optional path needs one recognized AMD or Intel GPU, AVX2 and matching FFmpeg libraries. The installer requests the build headers. Other configurations keep libmpv. Set `FRAME_NO_VA_TEXTURE=1` before launching to compare. [Measured CPU, GPU and memory trade-offs](docs/BENCHMARKS.md) · [Compatibility](COMPATIBILITY.md).
