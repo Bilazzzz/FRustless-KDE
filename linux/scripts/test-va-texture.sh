@@ -4,6 +4,11 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
+# Only the test links FFmpeg directly; the portable worker still uses dlopen.
+read -ra ffmpeg_flags <<< "$(pkg-config --cflags --libs libavformat libavcodec libavutil)"
+cc -O2 -Wall -Wextra -Werror crates/render/tests/va_seek.c "${ffmpeg_flags[@]}" \
+    -pthread -ldl -lm -o "$tmp/test-seek"
+"$tmp/test-seek"
 export FRAME_VA_TEST_MP4=$tmp/regular.mp4 FRAME_VA_TEST_VFR=$tmp/gap.mp4
 # Red for 12 frames, then blue. One keyframe forces decoding across the gap.
 pattern='color=black:s=3840x2160:r=12:d=2,geq=lum=if(lt(N\,12)\,63\,32):cb=if(lt(N\,12)\,102\,240):cr=if(lt(N\,12)\,240\,118)'

@@ -14,7 +14,7 @@
     X(avcodec_find_decoder) X(avcodec_alloc_context3) X(avcodec_parameters_to_context) \
     X(avcodec_free_context) X(avcodec_open2) X(avcodec_send_packet) \
     X(avcodec_receive_frame) X(avcodec_flush_buffers) X(av_read_frame) \
-    X(av_seek_frame) X(av_dict_set) X(av_dict_free) \
+    X(av_seek_frame) X(av_dict_set) X(av_dict_free) X(avformat_index_get_entry_from_timestamp) \
     X(av_hwdevice_ctx_create) X(av_hwframe_map) X(av_frame_alloc) \
     X(av_frame_free) X(av_frame_unref) X(av_packet_alloc) X(av_packet_free) \
     X(av_packet_unref)
@@ -194,6 +194,26 @@ static int next_frame(Decoder *d) {
     return AVERROR_INVALIDDATA;
 }
 
+// A forward jump within one GOP is cheaper to finish from the live decoder
+// than to seek back and decode the same reference pictures a second time.
+// MP4 indexes decode timestamps. Only compare them to PTS without reordering.
+static int need_seek(Decoder *d, double seconds, double epsilon) {
+    if (seconds + epsilon < d->pts) {
+        return 1;
+    }
+    double delta = seconds - fmax(0, d->pts);
+    if (delta <= 0.5) {
+        return 0;
+    }
+    if (d->pts < 0 || d->codec->has_b_frames || delta >= 255 * d->interval) {
+        return 1;
+    }
+    const AVIndexEntry *key = p_avformat_index_get_entry_from_timestamp(
+        d->fmt->streams[d->index], (int64_t)(seconds / d->tick), AVSEEK_FLAG_BACKWARD);
+    return !key || !(key->flags & AVINDEX_KEYFRAME) || key->timestamp < 0 ||
+           key->timestamp * d->tick > d->pts + epsilon;
+}
+
 // Return 1 for a new frame, 0 if the previously published frame still covers
 // the clock, -1 to switch to libmpv. Never assume the TEX hint matches the bitstream.
 int fr_va_at(Decoder *d, double seconds, uint8_t *out, size_t len) {
@@ -203,7 +223,7 @@ int fr_va_at(Decoder *d, double seconds, uint8_t *out, size_t len) {
     // The renderer supplies f32 seconds. Tolerate rounding, but not a full
     // timebase tick (some streams have one tick per frame).
     const double epsilon = 0.00001;
-    if (seconds + epsilon < d->pts || seconds - fmax(0, d->pts) > 0.5) {
+    if (need_seek(d, seconds, epsilon)) {
         int64_t pos = (int64_t)(seconds / d->tick);
         if (p_av_seek_frame(d->fmt, d->index, pos, AVSEEK_FLAG_BACKWARD) < 0) {
             return -1;
