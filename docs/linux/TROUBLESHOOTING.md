@@ -16,14 +16,7 @@ all of it.
 
 | Symptom | Cause | Fix |
 |---|---|---|
-| **The frustless-kde GNOME extension is turned off.** | The extension is installed but off. This is normal after the first install. | Press **Enable** in the notice. |
-| **Log out and back in to finish setup.** | GNOME has not loaded the new extension yet. | Log out and back in. |
-| **All GNOME extensions are switched off...** | The master switch for extensions is off. | Open the **Extensions** app and turn extensions on. |
-| **Wallpapers need the frustless-kde GNOME extension...** | The extension files are missing. | Install the `.deb` again, then log out and back in. |
-| **...does not support this GNOME version.** | Your GNOME is older than 46 or newer than 51. | Look for a newer frustless-kde release. |
-| **GNOME could not load the frustless-kde extension...** | The extension failed. | Open the **Extensions** app for details, then log out and back in. |
-| **Wallpaper failed:** followed by a line about the GNOME extension | As above. The message says which case it is. | Do what the message says, for example press **Enable** in the notice. |
-| Terminal error that mentions `GNOME Shell extension is not ready` | As above, including a GNOME version the extension does not support. | See [GNOME.md](GNOME.md#troubleshooting). |
+| Plasma shows only its previous background | Wrong wallpaper type or no private compositor socket | Select **FRustless-KDE** in desktop settings, then check `frustless-kde-tools probe-desktop` and restart the worker. |
 | Worker error that starts `Wayland error` | No Wayland session. X11 is not supported. | Log in to a Wayland session. |
 | Worker error about `libmpv` | The video library is missing. | `sudo apt install libmpv2` |
 | Worker error `web wallpapers need the WebKit sandbox...` | The sandbox for web wallpapers cannot start. | `sudo apt install bubblewrap xdg-dbus-proxy`. Your system must also allow unprivileged user namespaces. |
@@ -39,11 +32,8 @@ wrote or fully trust.
 
 | Symptom | Cause | Fix |
 |---|---|---|
-| A scene freezes or does not follow after you change the monitor layout | GNOME stopped updating the wallpaper window. The app replaces the window by itself within a few seconds. | If it stays stuck, press **Reload** and report it. |
 | The wallpaper stops updating for a few seconds when you plug in a monitor | frustless-kde waits for the new window. It waits at most 5 seconds. | Wait. |
-| The normal GNOME background shows in the Activities overview | Known limit. | None. |
 | Right-clicking the desktop does nothing | Known limit: the wallpaper is where the background received clicks. | Keep Ubuntu's desktop icons on; their menu still works. |
-| A strip of normal background at the bottom (GNOME 46) | Known limit of GNOME 46. | None. |
 | A window called `frustless-kde-wallpaper@...` shows in Alt-Tab | The extension is off or was just restarted. | Turn the extension on. If it stays, quit and reopen frustless-kde. |
 
 ## Sound
@@ -62,7 +52,7 @@ To test sound capture, play some music and run `frame-tools probe-audio --second
 | Symptom | Cause | Fix |
 |---|---|---|
 | The wallpaper is paused when you do not expect it | A window is maximized or fullscreen on that display, or a power or application rule applies. | Check **Settings**, **Playback & Rules**, and the Pause button. |
-| It keeps playing under a large window | Only maximized (both directions) or fullscreen windows pause it. | Maximize the window, or add an application rule. |
+| Keeps playing under a window | Other monitors may still be visible | Check the pause rule, affected monitor and KWin script. Compare a normal maximized window below the panel and a fullscreen one. |
 | Clicking the wallpaper does nothing | Clicks are not passed to wallpapers on Linux. | None. |
 
 ## High processor, memory or battery use
@@ -88,7 +78,7 @@ To test sound capture, play some music and run `frame-tools probe-audio --second
 
 | Symptom | Cause | Fix |
 |---|---|---|
-| Ctrl+Alt+P, M, N do nothing | They need GNOME 48 or newer and your confirmation. Another program may use the same keys. | Check **Enable global shortcuts**, and accept GNOME's question. |
+| Global shortcuts do nothing | Portal permission or shortcut conflict | Enable global shortcuts and review the Plasma Shortcuts settings. |
 | No tray icon | The AppIndicator extension is off. | Turn it on in the **Extensions** app. |
 | The window closed but the wallpaper keeps running | This is **Minimize to system tray on close**. | Use the tray icon, or open frustless-kde again. To quit: **Settings**, **Library & System**, **Quit frustless-kde**. |
 
@@ -131,7 +121,7 @@ wallpapers stay.
 
 Report at <https://github.com/Bilazzzz/FRustless-KDE/issues>. Include:
 
-- Your Ubuntu (or other system) version and GNOME version (`gnome-shell --version`).
+- Distribution, Plasma version (`plasmashell --version`), Wayland session and GPU driver.
 - The frustless-kde version (`dpkg -s frustless-kde | grep Version`).
 - Your graphics card, and the number and layout of your displays.
 - The wallpaper type, what you did, what you expected and what happened.

@@ -6,80 +6,11 @@ your windows and desktop icons. Linux support is experimental.
 If something does not work, see [Troubleshooting](TROUBLESHOOTING.md). To make your own
 wallpapers, see [Making wallpapers](MAKE_WALLPAPERS.md).
 
-## What you need
-
-- A 64-bit Intel or AMD computer (x86_64).
-- A Wayland desktop, such as GNOME or Hyprland.
-- A graphics driver with Vulkan support.
-
-| System | State |
-|---|---|
-| Ubuntu 26.04, GNOME 50 | The main tested system. |
-| Ubuntu 26.10, GNOME 51 | Passed tests in a virtual machine without a real graphics card. |
-| GNOME 46 | The lowest supported version. It has [extra limits](GNOME.md#known-limits). The package on the releases page installs on Ubuntu 24.04; one you build on 26.04 does not. |
-| GNOME 47, 48, 49 | Accepted by the extension, not tested. |
-| KDE Plasma 6, Wayland | Experimental [FRustless-KDE wallpaper plugin](#kde-plasma-6). |
-| Arch Linux, Hyprland | Experimental native layer-shell support. |
-
-Setups with several displays were tested with virtual displays only, not with real monitors.
-
 ## Install
 
-### Arch Linux
-
-Download `frustless-kde-git-*-x86_64.pkg.tar.zst` and `SHA256SUMS-arch.txt` from the same
-[GitHub release](https://github.com/Bilazzzz/FRustless-KDE/releases) into an empty folder.
-On an up-to-date Arch system, open a terminal in that folder and run the following.
-
-```sh
-sha256sum -c SHA256SUMS-arch.txt && sudo pacman -U ./frustless-kde-git-*-x86_64.pkg.tar.zst
-```
-
-If no Arch package is attached to the release, use the [Arch package recipe](../../linux/packaging/arch/README.md)
-to build it locally. The package installs the manager and wallpaper worker with their runtime
-dependencies. Launch **frustless-kde** from the app menu or run `frustless-kde` in a terminal.
-GNOME users follow the extension setup below.
-
-### Debian and Ubuntu
-
-Download the `frustless-kde_<version>_amd64.deb` file from the project's [releases page](https://github.com/Bilazzzz/FRustless-KDE/releases),
-or [build it yourself](../linux.md#packaging).
-
-1. Put the `.deb` file in your **Downloads** folder.
-2. Open the Terminal: press the **Super** key (the Windows key), type `terminal`, press **Enter**.
-3. Type these two lines, pressing **Enter** after each. Type your password when asked (nothing
-   shows while you type it).
-
-   ```sh
-   cd ~/Downloads
-   sudo apt install ./frustless-kde_*_amd64.deb
-   ```
-
-4. **Log out and log back in.** This is needed once, after the first install. GNOME only finds a
-   new extension when you log in.
-
-## First start and the GNOME extension
-
-Hyprland uses layer-shell and skips extension setup. GNOME needs a small extension, installed
-with the package, to keep the wallpaper behind your windows. It is switched off until you turn it on.
-
-1. Press **Super**, type `frustless-kde` and open it.
-2. On GNOME, after the first install the extension is installed but still off. The app shows the notice
-   **The frustless-kde GNOME extension is turned off.** Press **Enable** in that notice. Wallpapers
-   do not show until you do.
-3. The **Initial Setup** window opens. It has three steps:
-   - **Quality**: a preset from Low to Ultra. High (30 frames per second) is the default.
-   - **Power**: when to pause, what closing the window does, and **Start at login**.
-   - **Library**: a summary of what was found.
-4. Press **Finish**, or **Skip** at any point.
-
-You can run it again with **Settings**, then **Run Setup Wizard**.
-
-You can also turn the extension on from the Terminal:
-
-```sh
-gnome-extensions enable frustless-kde@bilazzzz.github.io
-```
+Use a Linux session running KDE Plasma 6 on Wayland. Follow the [installer guide](../../README.md)
+for dependencies, a local installation and package options. Set the wallpaper type on each
+intended desktop to **FRustless-KDE**. This project does not install a GNOME extension.
 
 ## KDE Plasma 6
 
@@ -243,7 +174,7 @@ with a visualizer. Press **Apply to Desktop** to use it on the default display.
   forgotten.
 - **Default display** is where a wallpaper goes when you do not choose, for example one you
   download and apply at once. **All Displays** and **Clone** always cover every display.
-- **Arrange displays…** opens the GNOME display settings. Move, rotate or scale your displays
+- **Arrange displays…** opens the Plasma display settings. Move, rotate or scale your displays
   there; frustless-kde follows.
 - **Refresh** reads the display list again.
 
@@ -266,12 +197,12 @@ If the display you chose as default is not connected, the wallpaper covers the d
 - If two displays show the same wallpaper, only one plays its sound.
 - Web wallpapers can be muted, but their volume slider has no effect.
 
-## Interactive web wallpapers on Plasma and layer-shell desktops
+## Interactive web wallpapers on Plasma
 
 Open **Settings**, **Playback & Rules** and enable **Interactive web wallpapers**, then
 **Save & Apply**. This lets web wallpapers receive mouse clicks and drags on exposed areas of
-a layer-shell desktop such as Hyprland. Plasma forwards primary clicks even on desktop items, so enable this only for trusted content. Windows above the wallpaper still receive their own
-input. The setting is off by default, and GNOME keeps its existing behavior.
+the desktop. Plasma forwards primary clicks even on desktop items, so enable this only for trusted content. Windows above the wallpaper still receive their own
+input. The setting is off by default. A canvas that waits for its first movement may receive a neutral center position, never a click or your actual pointer position through that initialization.
 
 For a single run, use `frustless-kde-tools run-web <path> --interactive` (or
 `frustless-kde-tools run-wallpaper <path> --interactive`). Use `--no-interactive` to override the
@@ -320,10 +251,9 @@ own playlist, every display shows its own wallpaper; this has no effect in **Clo
 | Ctrl + Alt + M | Mute or unmute |
 | Ctrl + Alt + N | Next wallpaper |
 
-These work everywhere on GNOME 48 and newer. GNOME asks you once to confirm them.
+These use the Plasma global shortcuts portal. Approve them in the system dialog.
 **Cancel** turns **Enable global shortcuts** off; you can turn it on again at any time in
-**Settings**, **Playlists & Hotkeys**. On GNOME 46 and 47
-they do not work, even though the Settings page still lists them.
+**Settings**, **Playlists & Hotkeys**.
 
 Inside the app window: **/** searches, **Space** pauses, **Esc** closes menus.
 
@@ -344,33 +274,13 @@ the tray and shows your saved wallpaper.
 
 ## Update
 
-frustless-kde does not update itself on Linux. When a newer release is found, the app can open the
-releases page. To install a newer package:
-
-1. Quit frustless-kde (tray icon, **Exit**).
-2. Download the newer package and follow the commands for your distribution in [Install](#install).
-3. On GNOME, log out and back in so GNOME loads the new extension.
-
-You can turn the check off with **Check for updates automatically**.
+The update checker opens the fork’s release page. Quit from the tray and use your original
+installation method. For a source install, update your checkout and run `./install.sh update`.
 
 ## Uninstall
 
-1. Turn off **Start at login**, then quit frustless-kde.
-2. Remove the package with the command for your distribution.
-
-   Arch Linux
-
-   ```sh
-   sudo pacman -R frustless-kde-git
-   ```
-
-   Debian and Ubuntu
-
-   ```sh
-   sudo apt remove frustless-kde
-   ```
-
-3. On GNOME, log out and back in.
+Switch Plasma to another wallpaper, disable **Start at login**, and quit the manager.
+Use `./install.sh uninstall` for a source install or your package manager for a packaged build.
 
 Your own files are not removed. These folders stay behind (the leading `.` hides them; press
 **Ctrl + H** in the Files app to see them):

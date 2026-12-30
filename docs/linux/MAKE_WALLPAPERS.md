@@ -144,7 +144,7 @@ To add it, use **Import**, then **Import Folder…**, and choose `my-web`.
 - `wallpaperRegisterAudioListener` for sound visualisers, and the
   `wallpaperRegisterMedia...Listener` functions for what a media player is playing. There is no
   album art on Linux.
-- Mouse movement reaches the page on GNOME. Clicks and dragging never do.
+- On Plasma, enable interactive web wallpapers only for trusted projects to forward pointer events.
 - Each wallpaper folder has its own `localStorage`.
 - Links that redirect to websites are blocked unless you turn on **Settings**, **Playback &
   Rules**, **Allow web wallpapers to open websites**.

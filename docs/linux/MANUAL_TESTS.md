@@ -1,158 +1,20 @@
-# Linux manual test list
+# Plasma 6 / Wayland acceptance tests
 
-Checks that need a real Wayland session, real hardware or downloaded media. This is the
-Linux counterpart of [`docs/MANUAL_TESTS.md`](../MANUAL_TESTS.md). Copy the tables into your
-report and mark each row Pass, Fail or Not run.
+Use the real Plasma session for reported desktop results. Get permission before switching
+the wallpaper, preserve the settings, use short-lived processes, and restore the initial selection.
+Use a temporary prefix for install/uninstall checks. Never test a release by publishing it.
 
-## Record for each run
-
-- Commit tested
-- `lsb_release -d`, `gnome-shell --version`, `echo $XDG_SESSION_TYPE` (expect `wayland`)
-- GPU and driver (`vulkaninfo --summary`)
-- Monitors: count, resolutions, scale, orientation; real or virtual
-- `dpkg -s libmpv2 | grep Version`
-
-## Build prerequisites
-
-```sh
-sudo apt install build-essential pkg-config libasound2-dev libwayland-dev libvulkan1 \
-  mesa-vulkan-drivers vulkan-tools fonts-dejavu-core libwebkit2gtk-4.1-dev libgtk-3-dev dbus
-```
-
-Runtime for video: `sudo apt install libmpv2`.
-
-## Test files
-
-Use files you may use: your own, public domain, or generated. `tests/fixtures/` is gitignored;
-never commit media or Wallpaper Engine assets. A web and a scene example are in
-[Making wallpapers](MAKE_WALLPAPERS.md).
-
-## Automated checks first
-
-```sh
-env -u WAYLAND_DISPLAY -u DISPLAY cargo xtask ci
-env -u WAYLAND_DISPLAY -u DISPLAY dbus-run-session -- bash linux/scripts/run-dbus-tests.sh
-linux/packaging/build-deb.sh
-```
-
-GNOME integration tests run in a private headless GNOME Shell. See the header of
-`linux/scripts/headless-gnome.sh`. Do not run those tests against your own desktop session.
-
-## Manager and session lifecycle
-
-With Sway, `swaymsg`, D-Bus and `jq` installed, run:
-
-```sh
-linux/scripts/test-wayland-manager.sh
-```
-
-This starts a headless Sway compositor, a private D-Bus without service activation
-and temporary XDG directories. It checks minimized startup with a saved scene,
-single-instance activation, close-to-tray and reopening without a tray host,
-early worker failure recovery (including a new Wayland buffer), and worker
-termination after a manager crash. It can run alongside a normal desktop session.
-
-The private D-Bus and audio checks also exercise lock state, power state, MPRIS
-and PipeWire without changing the active session:
-
-```sh
-cargo test --locked -p frame-audio --test private_pulse -- --ignored --nocapture
-cargo test --locked -p frame-ui --lib hotkeys::tests
-```
-
-Verify the following on Hyprland with a real session when available.
-
-| Action | Expected behavior |
-| --- | --- |
-| Enable start at login, log out and back in | A single minimized manager restores saved wallpapers |
-| Lock and unlock; suspend and resume | Wallpaper follows the selected pause policies and resumes when allowed |
-| Enable global shortcuts and accept the portal request | The configured actions work; disabling shortcuts releases the session |
-| Decline the portal request and reopen the manager | Shortcuts remain disabled until explicitly enabled again |
-| Quit from a visible system tray | Manager and wallpaper workers exit cleanly |
-
-## Native Hyprland regression checks
-
-Run from an active Hyprland session after building the new branch. The smoke script requires
-`hyprctl`, `jq`, `ffmpeg` and GNU `timeout`. It creates its own scene and video and temporarily
-maps muted wallpapers for a few seconds. Settings and generated files are isolated in a temporary
-directory. It does not change compositor configuration, dispatch window commands, install anything
-or require the GNOME extension.
-
-```sh
-linux/scripts/test-hyprland.sh
-```
-
-The script checks the selected layer-shell backend, output count, repeated host configuration,
-color rendering on one and all outputs, scene and video rendering, clean process exit and a named
-error for an invalid output. It checks actual Wayland buffer attachments. It cannot tell whether
-another wallpaper daemon obscures those surfaces, whether the pixels look correct or whether input
-is unaffected. Verify those separately on the desktop.
-
-Use the existing pause diagnostic to record transitions while exercising the following steps.
-Run in a terminal, then focus the test application. Keep the terminal open until the diagnostic
-finishes.
-
-```sh
-FRAME_PAUSE_SECONDS=90 cargo test --locked -p frame-desktop-host print_pause_states -- --ignored --nocapture
-```
-
-| Action | Expected policy behavior |
-| --- | --- |
-| Fullscreen a window on the active workspace, then exit fullscreen | Covered output pauses, then resumes |
-| Maximize a window, then unmaximize | With pause-on-maximized enabled, covered output pauses, then resumes |
-| Switch to a workspace without the fullscreen window; return | Wallpaper resumes while the fullscreen window is hidden, and pauses on return |
-| Focus a different output while a fullscreen window remains visible | Covered output stays paused; other outputs remain active |
-| Move the fullscreen window to a different output | Old output resumes, new covered output pauses |
-| Float a window without covering the output | Wallpaper stays active |
-| Run with `FRAME_PAUSE_RULES=app_id=keep` or `app_id=pause` (replace `app_id` with a real Wayland app ID) | Foreground app rule takes effect and clears when focus leaves |
-| Stop a live wallpaper with Ctrl+C, then start it again | No stale surface; the worker starts and stops cleanly |
-| Move the mouse and type with a non-interactive wallpaper running | Normal windows receive input; the wallpaper remains click-through |
-
-For the existing foreign-toplevel fallback, maximized and visible but unfocused fullscreen windows
-are known limitations. Record actual outcomes separately from desired policy behavior. See
-[GNOME details](GNOME.md#auto-pause) for the fallback limitations. Rows requiring a second output,
-real hotplug or mixed scale are **Not run** unless that hardware is available.
-
-### Interactive wallpaper checks
-
-Run `linux/scripts/test-hyprland-input.sh` to verify a synthetic cursor-aware scene receives
-native cursor metadata without requesting image frames. On compositors offering native pointer
-input, the following ignored diagnostic temporarily shows a wallpaper and waits for a primary
-button press and release on an exposed area:
-
-```sh
-FRAME_POINTER_SECONDS=20 cargo test --locked -p frame-desktop-host --lib \
-  layer_shell_pointer_click_and_release -- --ignored --nocapture
-```
-
-With `gtk-layer-shell` available, use a scratch directory for the WebKit input routing check:
-
-```sh
-FRAME_WEB_TEST_DIR=$(mktemp -d) PULSE_PROP=state.restore-props=false \
-  cargo test --locked -p frame-web --lib interactive_layer_shell_suppresses_synthetic_clicks \
-  -- --ignored --nocapture
-```
-
-Use synthetic or locally owned interactive wallpapers for these manual checks.
-
-| Action | Expected behavior |
-| --- | --- |
-| Move the pointer across a scene with cursor-reactive text, particles or parallax | Effects follow the cursor with correct scaling |
-| Click and drag an interactive scene or Live2D surface | Press, drag and release reach the wallpaper while exposed |
-| Enable Interactive web wallpapers; click and drag on an exposed web canvas | Native web input fires once per action |
-| Disable Interactive web wallpapers | Global hover continues where supported; clicks pass through |
-| Focus, type and click in an application above an interactive wallpaper | The application receives input and wallpaper clicks do not fire |
-| Pause during interaction, resume, then close and restart | No stuck button state or stale cursor |
-| Move between displays, including negative origins and mixed display scales | The pointer maps to the correct wallpaper and local coordinates |
-
-## Install and first start
-
-| Check | Expected |
-| --- | --- |
-| Install the `.deb` on a clean system | Installs with its dependencies |
-| Log out and in, open the app | Notice that the extension is turned off, with **Enable** |
-| Press **Enable** | Notice disappears; `gnome-extensions info` shows the extension active |
-| Initial Setup | Three steps; choices are kept after **Finish** |
+1. Run [build and test commands](../linux.md). Record commit, distribution, Plasma, monitor sizes,
+   fractional scale, render API/driver, FPS, AA, sound and pause policy. Watch for fallback shaders.
+2. Check the Qt plugin on each output, pointer motion, click and release, fractional scaling,
+   a display mode change and return. Check both hardware APIs. Do not equate SHM and DMA-BUF.
+3. Measure worker and children after warm-up; compare against the manager total in the tooltip.
+   Hide the window and verify sampling stops. Check fullscreen and framed maximized windows
+   with a transparent top panel: rendered frames and decoder activity should stop on the covered
+   output and resume when restored. Repeat for multiple monitors, lock/unlock and manual pause.
+4. For web content verify sandboxing, a canvas waiting for motion, ordinary pages, no synthetic click,
+   permitted drag and release. Do not assume web helper processes have zero memory cost.
+5. Save measurements without private project data in [benchmarks](../BENCHMARKS.md).
 
 ## Wallpapers and library
 
@@ -193,7 +55,6 @@ Use synthetic or locally owned interactive wallpapers for these manual checks.
 | Sound; same wallpaper on two displays; mute when another app plays | One sound source; no self-mute |
 | Rotation with and without a playlist | Changes at the chosen interval |
 | A playlist and interval of its own on each display, **Next** on one, **Off (Manual)** | Each display follows its own; **Off** never changes |
-| Ctrl+Alt+P, M, N (GNOME 48+) | Confirmation from GNOME, then they work |
 | Tray menu; close window; quit | Wallpaper keeps running after close; quit stops it |
 | Start at login, reboot | App starts in the tray with the saved wallpaper |
 | Upgrade the `.deb`, log out and in | Settings kept; extension still on |
@@ -219,21 +80,6 @@ Use synthetic or locally owned interactive wallpapers for these manual checks.
 | Fill the disk holding the cache, try a Discover item | Error message; desktop unchanged |
 | Reach the button and both bar buttons with Tab, press Enter | Each works |
 | Switch the language to Turkish and Chinese | Button, bar and messages are translated |
-| Windows: repeat the first eight rows | Same results (not run) |
-
-## What has been run so far
-
-| Area | State |
-| --- | --- |
-| Ubuntu 26.04, GNOME 50 | Main tested system. Install, uninstall, start at login, tray, pause shortcut and wallpaper types passed in a virtual machine. |
-| Ubuntu 26.10, GNOME 51 | Passed in a virtual machine with software rendering. |
-| GNOME 46 | Partial checks only; see [known limits](GNOME.md#known-limits). |
-| GNOME 47, 48, 49 | Not run |
-| Hyprland 0.56.2, Omarchy (Arch), Intel Iris Xe, eDP-1 1920×1080 at 60 Hz and scale 1.25 | PR #92 baseline `7cdd071`: native smoke script passed. Fullscreen paused, switching away resumed, returning paused again, and closing resumed. Maximized window left the wallpaper active (known fallback limitation). Actual desktop input and multi-output behavior were not tested. |
-| Several real monitors, real hotplug | Not run (virtual displays only) |
-| Drag and drop from a file manager | Not run |
-| NVIDIA-only systems | Not run |
-| Try on desktop | Headless GNOME 50, virtual displays: go back, keep, timeout, cancel, restart, unplug, crash, full disk. Real monitors and Windows not run. |
 
 ## Videos inside scenes
 

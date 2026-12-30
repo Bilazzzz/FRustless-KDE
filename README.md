@@ -76,6 +76,10 @@ Quit the manager **from the tray** before updating. Before removal, also disable
 
 The bottom bar sums wallpaper workers and accessible child processes, excluding the manager and Plasma. **CPU**: 100% is the combined capacity of all logical CPUs (one fully busy thread on a 12-thread CPU is about 8.3%). **GPU**: DRM graphics engine time, not total card usage or video decoding. **RAM**: PSS with RSS fallback. **VRAM**: DRM resident memory. A dash means a second sample is pending or a counter is unavailable. Sampling runs at most once every two seconds while the window is active. Losing focus, minimizing or closing to tray stops sampling. No workers? The panel stays hidden.
 
+Hover over the counters to compare **wallpapers** with **the entire app** (including the manager and its reachable helpers), process counts and **DEC** video decoding. Neither includes KWin, Plasma or unrelated processes. Shared buffers may be reported by more than one DRM client; this is not a physical card total. These figures are not directly comparable with Task Manager on Windows.
+
+[15 real Plasma desktop measurements](docs/BENCHMARKS.md) · `3305612141` used 129.6 instead of 157.4 MiB resident VRAM with the same tested frames. Immutable filter chains run once; hidden private images can be restored from compressed source bytes when revealed. A canvas waiting for its first motion may receive a neutral position at its center, not a click or the real desktop cursor.
+
 **Moving from a 3.4.0 test build to 1.0.0?** The fork has independent versioning. Upgrade manually using the same installation method; the old client won't offer a lower version number. Your settings are preserved. Arch, DEB and RPM use `epoch=1`: the package manager's `1:` prefix gives this series priority and isn't part of the app version.
 
 <a id="packages"></a>
