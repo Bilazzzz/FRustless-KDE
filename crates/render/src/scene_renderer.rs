@@ -5135,8 +5135,7 @@ impl SceneRenderer {
                             {
                                 (None, Vec::new(), text_tex)
                             } else {
-                                let ping_a = rt_pool.get_or_alloc(gpu, (rt_w, rt_h), 0);
-                                let ping_b = rt_pool.get_or_alloc(gpu, (rt_w, rt_h), 1);
+                                let rt_size = (rt_w, rt_h).into();
                                 let eff_layer_info = ScriptLayerInfo {
                                     name: obj.name.clone(),
                                     origin,
@@ -5181,7 +5180,9 @@ impl SceneRenderer {
                                         None,
                                         Some("nocull"),
                                         PassGeometry::LayerQuad,
-                                        PassTarget::Offscreen(Arc::clone(&ping_a)),
+                                        PassTarget::Offscreen(
+                                            rt_pool.get_or_alloc(gpu, rt_size, 0),
+                                        ),
                                         Vec::new(),
                                         &fallback_white,
                                     )?)
@@ -5192,8 +5193,7 @@ impl SceneRenderer {
                                         assets,
                                         &obj.name,
                                         &visible_text_effects,
-                                        &ping_a,
-                                        &ping_b,
+                                        rt_size,
                                         opacity_pass.is_none().then_some(&text_tex),
                                         &mut rt_pool,
                                         rt_max_dim,
@@ -5224,7 +5224,7 @@ impl SceneRenderer {
                                 let source = if !eff_passes.is_empty() {
                                     final_rt
                                 } else if opacity_pass.is_some() {
-                                    Arc::clone(&ping_a)
+                                    rt_pool.get_or_alloc(gpu, rt_size, 0)
                                 } else {
                                     Arc::clone(&text_tex)
                                 };
@@ -5908,10 +5908,6 @@ impl SceneRenderer {
                 && !obj.alpha.as_ref().is_some_and(DynamicValue::has_script);
 
             if !visible_effects.is_empty() {
-                // Reuse shared ping-pong RTs from `rt_pool` instead of allocating fresh per-layer RTs.
-                let ping_a = rt_pool.get_or_alloc(gpu, rt_size, 0);
-                let ping_b = rt_pool.get_or_alloc(gpu, rt_size, 1);
-
                 let simple_base_shader = mat_pass.shader.as_deref().is_none_or(|s| {
                     s.eq_ignore_ascii_case("genericimage2")
                         || s.eq_ignore_ascii_case("genericimage4")
@@ -5994,8 +5990,7 @@ impl SceneRenderer {
                     assets,
                     &obj.name,
                     &visible_effects,
-                    &ping_a,
-                    &ping_b,
+                    rt_size,
                     if can_skip_base_pass {
                         Some(primary_tex)
                     } else {
@@ -6045,7 +6040,7 @@ impl SceneRenderer {
                     if is_fullscreen_compose {
                         if !used_direct_input {
                             // Single-pass compose layer: snapshot `scene_rt` -> `ping_a` before draw.
-                            capture_scene_into = Some(Arc::clone(&ping_a));
+                            capture_scene_into = Some(rt_pool.get_or_alloc(gpu, rt_size, 0));
                         }
                     } else if is_compose {
                         if copies_background(obj)
@@ -6072,15 +6067,17 @@ impl SceneRenderer {
                                 None,
                                 Some("nocull"),
                                 PassGeometry::LocalComposeCapture,
-                                PassTarget::Offscreen(Arc::clone(&ping_a)),
+                                PassTarget::Offscreen(rt_pool.get_or_alloc(gpu, rt_size, 0)),
                                 Vec::new(),
                                 &fallback_white,
                             )
                         {
                             prepared_passes.push(cap_pass);
                         } else {
-                            clear_rt_before_passes =
-                                Some((Arc::clone(&ping_a), wgpu::Color::TRANSPARENT));
+                            clear_rt_before_passes = Some((
+                                rt_pool.get_or_alloc(gpu, rt_size, 0),
+                                wgpu::Color::TRANSPARENT,
+                            ));
                         }
                     } else if !used_direct_input {
                         // Draw base layer (unskinned atlas quad) into `ping_a` first.
@@ -6095,7 +6092,7 @@ impl SceneRenderer {
                             OFFSCREEN_FORMAT,
                             wgpu::BlendState::REPLACE,
                             None,
-                            PassTarget::Offscreen(Arc::clone(&ping_a)),
+                            PassTarget::Offscreen(rt_pool.get_or_alloc(gpu, rt_size, 0)),
                             None,
                             &mut tex_cache,
                             &fallback_white,
@@ -6103,7 +6100,7 @@ impl SceneRenderer {
                         )?;
                         prepared_passes.push(base_pass);
                         if has_channelmaps {
-                            puppet_channelmap_rt = Some(Arc::clone(&ping_a));
+                            puppet_channelmap_rt = Some(rt_pool.get_or_alloc(gpu, rt_size, 0));
                         }
                     } else if tint_can_change {
                         // The effects read the texture of the layer, unless there is something to
@@ -12763,8 +12760,7 @@ fn build_layer_effect_passes(
     assets: &SceneAssetSource,
     layer_name: &str,
     visible_effects: &[&frame_scene::SceneEffect],
-    ping_a: &Arc<GpuTexture>,
-    ping_b: &Arc<GpuTexture>,
+    rt_size: TargetSize,
     direct_base_tex: Option<&Arc<GpuTexture>>,
     rt_pool: &mut RenderTargetPool,
     rt_max_dim: u32,
@@ -12810,7 +12806,7 @@ fn build_layer_effect_passes(
     }
 
     if parsed_effects.is_empty() {
-        return (Vec::new(), Arc::clone(ping_a), false);
+        return (Vec::new(), rt_pool.get_or_alloc(gpu, rt_size, 0), false);
     }
 
     // Determine whether pass 0 can read directly from its source texture without an extra copy pass:
@@ -12821,23 +12817,23 @@ fn build_layer_effect_passes(
     let mut all_passes: Vec<CompiledPass> = Vec::new();
     // Whether scripts can hide every effect so far.
     let mut all_switched = true;
-    let (mut prev_rt, mut next_rt, used_direct_input) = if let Some(base_tex) = direct_base_tex {
-        (Arc::clone(base_tex), Arc::clone(ping_a), true)
+    // Select the spare slot by index. A single direct pass to the screen needs
+    // neither slot; a two-effect chain with a direct input needs only slot 0.
+    let (mut prev_rt, mut next_slot, used_direct_input) = if let Some(base_tex) = direct_base_tex {
+        (Arc::clone(base_tex), 0, true)
     } else if is_compose
         // A trailing post-process writes to a different surface, even with only
         // one effect. Avoid snapshotting the scene into a full-size ping texture.
         && (parsed_effects.len() >= 2 || matches!(final_output_target, PassTarget::FinalSwapchain))
         && let Some(srt) = scene_rt
-        && srt.texture_size == ping_a.texture_size
-        && srt.format == ping_a.format
+        && srt.texture_size == rt_size.drawn
+        && srt.format == rt_size.format
     {
-        (Arc::clone(srt), Arc::clone(ping_a), true)
+        (Arc::clone(srt), 0, true)
     } else {
-        (Arc::clone(ping_a), Arc::clone(ping_b), false)
+        (rt_pool.get_or_alloc(gpu, rt_size, 0), 1, false)
     };
-    let spare_rt = Arc::clone(ping_b);
     let untouched_image = Arc::clone(&prev_rt);
-    let mut first_direct_swap = used_direct_input;
     let total_effects = parsed_effects.len();
 
     for (eff_idx, (scene_eff, eff_def)) in parsed_effects.into_iter().enumerate() {
@@ -12998,8 +12994,13 @@ fn build_layer_effect_passes(
                 if let (Some(src_name), Some(dst_name)) =
                     (pass_spec.source.as_deref(), pass_spec.target.as_deref())
                 {
-                    let src = resolve_rt_ref(src_name, &prev_rt, scene_rt, &fbo_map);
-                    let dst = resolve_rt_ref(dst_name, &next_rt, scene_rt, &fbo_map);
+                    let src = resolve_rt_ref(src_name, || Arc::clone(&prev_rt), scene_rt, &fbo_map);
+                    let dst = resolve_rt_ref(
+                        dst_name,
+                        || rt_pool.get_or_alloc(gpu, rt_size, next_slot),
+                        scene_rt,
+                        &fbo_map,
+                    );
                     if let (Some(s), Some(d)) = (src, dst) {
                         pending_copy = Some((s, d));
                     }
@@ -13125,7 +13126,9 @@ fn build_layer_effect_passes(
                         stats.add_cover_slot(gpu, assets, previous, placeholder, aspect);
                     slot_is_bound[slot] = true;
                 } else if let Some(tref) = opt_ref {
-                    if let Some(rt) = resolve_rt_ref(tref, &prev_rt, scene_rt, &fbo_map) {
+                    if let Some(rt) =
+                        resolve_rt_ref(tref, || Arc::clone(&prev_rt), scene_rt, &fbo_map)
+                    {
                         resolved_textures[slot] = rt;
                         slot_is_bound[slot] = true;
                     } else if let Some(gpu_tex) = try_load_or_cache_texture(
@@ -13155,7 +13158,9 @@ fn build_layer_effect_passes(
                     resolved_textures.resize(b.index + 1, Arc::clone(fallback_white));
                     slot_is_bound.resize(b.index + 1, false);
                 }
-                if let Some(rt) = resolve_rt_ref(&b.name, &prev_rt, scene_rt, &fbo_map) {
+                if let Some(rt) =
+                    resolve_rt_ref(&b.name, || Arc::clone(&prev_rt), scene_rt, &fbo_map)
+                {
                     resolved_textures[b.index] = rt;
                     slot_is_bound[b.index] = true;
                 }
@@ -13180,7 +13185,9 @@ fn build_layer_effect_passes(
                     && !slot_is_bound[slot]
                     && let Some(def_tex) = annot.default_texture.as_deref()
                 {
-                    if let Some(rt) = resolve_rt_ref(def_tex, &prev_rt, scene_rt, &fbo_map) {
+                    if let Some(rt) =
+                        resolve_rt_ref(def_tex, || Arc::clone(&prev_rt), scene_rt, &fbo_map)
+                    {
                         resolved_textures[slot] = rt;
                         slot_is_bound[slot] = true;
                         bound_from_rt = true;
@@ -13288,30 +13295,34 @@ fn build_layer_effect_passes(
                 };
 
             // Decide output target, format, blend state, and geometry.
-            let (pass_target, pass_format, pass_blend) = if let Some(target_name) =
-                pass_spec.target.as_deref()
-            {
-                let Some(fbo_rt) = resolve_rt_ref(target_name, &next_rt, scene_rt, &fbo_map) else {
-                    effect_failed_reason = Some(format!("unknown FBO target `{target_name}`"));
-                    break;
+            let (pass_target, pass_format, pass_blend) =
+                if let Some(target_name) = pass_spec.target.as_deref() {
+                    let Some(fbo_rt) = resolve_rt_ref(
+                        target_name,
+                        || rt_pool.get_or_alloc(gpu, rt_size, next_slot),
+                        scene_rt,
+                        &fbo_map,
+                    ) else {
+                        effect_failed_reason = Some(format!("unknown FBO target `{target_name}`"));
+                        break;
+                    };
+                    let format = fbo_rt.format;
+                    (
+                        PassTarget::Offscreen(fbo_rt),
+                        format,
+                        wgpu::BlendState::REPLACE,
+                    )
+                } else if is_last_effect && is_last_pass_of_effect && !final_to_offscreen {
+                    let blend = scene_write_blend(is_compose, layer_blending);
+                    (final_output_target.clone(), final_output_format, blend)
+                } else {
+                    effect_wrote_ping_pong = true;
+                    (
+                        PassTarget::Offscreen(rt_pool.get_or_alloc(gpu, rt_size, next_slot)),
+                        OFFSCREEN_FORMAT,
+                        wgpu::BlendState::REPLACE,
+                    )
                 };
-                let format = fbo_rt.format;
-                (
-                    PassTarget::Offscreen(fbo_rt),
-                    format,
-                    wgpu::BlendState::REPLACE,
-                )
-            } else if is_last_effect && is_last_pass_of_effect && !final_to_offscreen {
-                let blend = scene_write_blend(is_compose, layer_blending);
-                (final_output_target.clone(), final_output_format, blend)
-            } else {
-                effect_wrote_ping_pong = true;
-                (
-                    PassTarget::Offscreen(Arc::clone(&next_rt)),
-                    OFFSCREEN_FORMAT,
-                    wgpu::BlendState::REPLACE,
-                )
-            };
 
             let geometry = if pass_spec.target.is_some() || !vert_uses_mvp_in_main(&vert_src) {
                 PassGeometry::NdcQuad
@@ -13394,10 +13405,10 @@ fn build_layer_effect_passes(
             let reach = if pass_spec.target.is_none() {
                 effect_reach(shader_name, &combos_used, &compiled, layer_rt_size)
             } else {
-                let reads_layer = compiled
-                    .textures
-                    .iter()
-                    .any(|tex| Arc::ptr_eq(tex, &prev_rt) || Arc::ptr_eq(tex, &next_rt));
+                let next_rt = rt_pool.slots.get(&(rt_size, next_slot));
+                let reads_layer = compiled.textures.iter().any(|tex| {
+                    Arc::ptr_eq(tex, &prev_rt) || next_rt.is_some_and(|next| Arc::ptr_eq(tex, next))
+                });
                 (!reads_layer).then_some(0.0)
             };
             effect_compiled_passes.push(CompiledPass {
@@ -13471,7 +13482,8 @@ fn build_layer_effect_passes(
                     })
                 } else {
                     effect_wrote_ping_pong.then(|| {
-                        let target = PassTarget::Offscreen(Arc::clone(&next_rt));
+                        let target =
+                            PassTarget::Offscreen(rt_pool.get_or_alloc(gpu, rt_size, next_slot));
                         (target, OFFSCREEN_FORMAT, None, None)
                     })
                 };
@@ -13514,13 +13526,8 @@ fn build_layer_effect_passes(
             }
             all_passes.append(&mut effect_compiled_passes);
             if effect_wrote_ping_pong {
-                if first_direct_swap {
-                    prev_rt = Arc::clone(&next_rt);
-                    next_rt = Arc::clone(&spare_rt);
-                    first_direct_swap = false;
-                } else {
-                    std::mem::swap(&mut prev_rt, &mut next_rt);
-                }
+                prev_rt = rt_pool.get_or_alloc(gpu, rt_size, next_slot);
+                next_slot ^= 1;
             }
         }
     }
@@ -15215,17 +15222,15 @@ fn insert_composite_sources(
 
 fn resolve_rt_ref(
     name: &str,
-    prev_or_next_rt: &Arc<GpuTexture>,
+    prev_or_next_rt: impl FnOnce() -> Arc<GpuTexture>,
     scene_rt: Option<&Arc<GpuTexture>>,
     fbo_map: &HashMap<String, Arc<GpuTexture>>,
 ) -> Option<Arc<GpuTexture>> {
     if name.eq_ignore_ascii_case("previous") || name.starts_with("_rt_imageLayerComposite") {
-        return Some(Arc::clone(prev_or_next_rt));
+        return Some(prev_or_next_rt());
     }
     if name == "_rt_FullFrameBuffer" || name == "_rt_MipMappedFrameBuffer" {
-        return scene_rt
-            .map(Arc::clone)
-            .or_else(|| Some(Arc::clone(prev_or_next_rt)));
+        return Some(scene_rt.cloned().unwrap_or_else(prev_or_next_rt));
     }
     fbo_map.get(name).map(Arc::clone)
 }
