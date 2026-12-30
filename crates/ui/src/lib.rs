@@ -1,64 +1,36 @@
-//! Desktop GUI application (`frame-ui`) built on a native Win32 window + on-demand
-//! WebView2 (`wry`), Wallpaper Engine–inspired library browser, dynamic `project.json`
+//! Desktop GUI application (`frame-ui`) with an on-demand GTK / WebKitGTK window, Wallpaper Engine–inspired library browser, dynamic `project.json`
 //! property inspector, multi-monitor display map, system tray integration, and an
 //! isolated background wallpaper worker supervisor.
 
-#[cfg(any(windows, target_os = "linux"))]
 pub mod app;
 pub mod archive;
-#[cfg(any(windows, target_os = "linux"))]
-#[cfg_attr(target_os = "linux", path = "linux/autostart.rs")]
+#[path = "linux/autostart.rs"]
 pub mod autostart;
-#[cfg(any(windows, target_os = "linux"))]
 pub mod browse;
 pub mod catalog;
-#[cfg(any(windows, target_os = "linux"))]
-#[cfg_attr(target_os = "linux", path = "linux/hotkeys.rs")]
+#[path = "linux/hotkeys.rs"]
 pub mod hotkeys;
 pub mod i18n;
-#[cfg(windows)]
-mod icons;
-#[cfg(any(windows, target_os = "linux"))]
-#[cfg_attr(target_os = "linux", path = "linux/instance.rs")]
+
+#[path = "linux/instance.rs"]
 pub mod instance;
-#[cfg(any(windows, target_os = "linux"))]
 pub mod ipc;
-#[cfg(target_os = "linux")]
 mod linux;
 pub mod protocol;
 pub mod sources;
-#[cfg(any(windows, target_os = "linux"))]
-#[cfg_attr(target_os = "linux", path = "linux/static_wallpaper.rs")]
-pub mod static_wallpaper;
-#[cfg(any(windows, target_os = "linux"))]
-#[cfg(any(windows, target_os = "linux"))]
 pub mod supervisor;
-#[cfg(any(windows, target_os = "linux"))]
 pub mod trial;
-#[cfg(windows)]
-pub mod update_helper;
+
 pub mod updater;
 /// Folders and playlists out of Wallpaper Engine.
 pub mod we_import;
-#[cfg(any(windows, target_os = "linux"))]
-#[cfg_attr(target_os = "linux", path = "linux/window.rs")]
+#[path = "linux/window.rs"]
 pub mod window;
 pub mod workshop;
 pub mod youtube;
 
-/// Returns the per-user diagnostics log directory (`%LOCALAPPDATA%\frustless-kde\logs`).
-#[cfg(not(target_os = "linux"))]
-#[must_use]
-pub fn logs_dir() -> std::path::PathBuf {
-    let base = std::env::var_os("LOCALAPPDATA")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir);
-    base.join("frustless-kde").join("logs")
-}
-
 /// Returns the per-user diagnostics log directory (`$XDG_STATE_HOME/frustless-kde/logs`, default
 /// `~/.local/state/frustless-kde/logs`).
-#[cfg(target_os = "linux")]
 #[must_use]
 pub fn logs_dir() -> std::path::PathBuf {
     let absolute = |name: &str| {
@@ -75,9 +47,7 @@ pub fn logs_dir() -> std::path::PathBuf {
     base.join("frustless-kde").join("logs")
 }
 
-#[cfg(any(windows, target_os = "linux"))]
 pub use app::{UiApp, UiAppConfig};
-#[cfg(any(windows, target_os = "linux"))]
 pub use supervisor::{SupervisorStatus, WallpaperSupervisor};
 
 /// Returns the crate identifier for smoke testing the workspace layout.

@@ -6,16 +6,16 @@ body:
   - type: input
     id: version
     attributes:
-      label: frustless-kde version
-      placeholder: e.g. v2.3.1
+      label: FRustless-KDE version
+      placeholder: e.g. 1.0.0 + main commit
     validations:
       required: true
 
   - type: input
     id: system
     attributes:
-      label: Windows version & monitor setup
-      placeholder: e.g. Windows 11 24H2 (26100), 1920x1080 + 2560x1440 (125% DPI)
+      label: Linux distribution, Plasma version & monitor setup
+      placeholder: e.g. Kubuntu 26.04, Plasma 6 Wayland, 1920x1080 + 2560x1440 (125% DPI)
     validations:
       required: true
 

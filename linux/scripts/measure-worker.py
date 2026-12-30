@@ -4,6 +4,13 @@ from pathlib import Path
 import os, sys, subprocess, time, statistics, json
 
 
+def resident_bytes(value):
+    # DRM can switch from KiB to MiB for a single sample or client.
+    number, *units = value.split()
+    unit = units[0] if units else 'B'
+    return int(number) * {'B': 1, 'KiB': 1024, 'MiB': 1024**2, 'GiB': 1024**3}[unit]
+
+
 def sample(pid):
     root = Path('/proc') / str(pid)
     stat = (root / 'stat').read_text().rsplit(')', 1)[1].split()
@@ -24,7 +31,11 @@ def sample(pid):
         return sum(int(c[key].split()[0]) for c in clients.values() if key in c)
     if not clients:
         raise RuntimeError('No DRM client')
-    return (time.monotonic(), cpu, pss / 1024, total('drm-resident-vram') / 1024,
+    memory = [c.get('drm-resident-vram', c.get('drm-resident-local0')) for c in clients.values()]
+    if not any(memory):
+        raise RuntimeError('No DRM resident VRAM counters')
+    vram = sum(resident_bytes(value) for value in memory if value) / 1024**2
+    return (time.monotonic(), cpu, pss / 1024, vram,
             total('drm-engine-gfx'), total('drm-engine-dec'), capacity)
 
 

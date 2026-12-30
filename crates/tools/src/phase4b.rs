@@ -3,15 +3,11 @@
 //! - `compare`: quantitative visual parity diff (PSNR, SSIM, p99 error, amplified diff PNG).
 //! - `run-scene`: live multi-monitor behind-icons scene wallpaper runner.
 
-#[cfg(any(windows, target_os = "linux"))]
 use std::collections::HashMap;
-#[cfg(any(windows, target_os = "linux"))]
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
-#[cfg(any(windows, target_os = "linux"))]
 use std::sync::atomic::Ordering;
-#[cfg(any(windows, target_os = "linux"))]
 use std::time::Duration;
 use std::time::Instant;
 
@@ -19,34 +15,26 @@ use frame_audio::{
     AudioSpectrumSnapshot, MediaCover, MediaMetadataSnapshot,
     MediaPlaybackState as AudioMediaPlaybackState,
 };
-#[cfg(any(windows, target_os = "linux"))]
 use frame_audio::{
     MediaSourceFilter, OtherAudioMonitor, SceneSoundPlayer, SmtcMediaMonitor, WasapiLoopbackCapture,
 };
-#[cfg(any(windows, target_os = "linux"))]
 use frame_desktop_host::{
     DesktopHost, DesktopHostConfig, FullscreenPauseScope, PausePolicy, SurfaceCompositionHint,
-    SystemTrayIcon, TrayCommand, enable_per_monitor_dpi_awareness, trim_process_working_set,
+    SystemTrayIcon, TrayCommand, trim_process_working_set,
 };
-#[cfg(any(windows, target_os = "linux"))]
 use frame_render::ScriptSoundOp;
-#[cfg(windows)]
-use frame_render::still_frame::{Picture, StillFrame};
+
 use frame_render::{
-    Dx12PresentationMode, GpuContext, GpuContextConfig, GpuPowerProfile, GraphicsBackendPreference,
-    SceneAssetSource, SceneRenderer, compare_png_files,
+    GpuContext, GpuContextConfig, GpuPowerProfile, GraphicsBackendPreference, SceneAssetSource,
+    SceneRenderer, compare_png_files,
 };
-#[cfg(any(windows, target_os = "linux"))]
 use frame_render::{SceneAlignment, SceneMonitorSurface, SceneQualityConfig};
 
-#[cfg(any(windows, target_os = "linux"))]
 use crate::present_stall::PresentStalls;
 use crate::{has_flag, parse_str_flag};
-#[cfg(any(windows, target_os = "linux"))]
 use crate::{install_ctrlc_flag, parse_opt_u64_flag, parse_u64_flag};
 
 /// Linux monitor rectangles can overlap in physical coordinates under mixed scaling.
-#[cfg(any(windows, target_os = "linux"))]
 fn scene_cursor_key(cursor: &frame_desktop_host::CursorSnapshot) -> (&str, (i32, i32)) {
     let monitor = if cfg!(target_os = "linux") {
         cursor.monitor_device.as_str()
@@ -57,7 +45,6 @@ fn scene_cursor_key(cursor: &frame_desktop_host::CursorSnapshot) -> (&str, (i32,
 }
 
 /// Passes what SceneScript asked of sound layers on to the player.
-#[cfg(any(windows, target_os = "linux"))]
 fn apply_sound_ops(player: &mut SceneSoundPlayer, ops: Vec<ScriptSoundOp>) {
     for op in ops {
         match op {
@@ -70,7 +57,6 @@ fn apply_sound_ops(player: &mut SceneSoundPlayer, ops: Vec<ScriptSoundOp>) {
 }
 
 /// Follows what is playing, with its cover: scenes show it and take colors from it.
-#[cfg(any(windows, target_os = "linux"))]
 fn start_media_monitor() -> SmtcMediaMonitor {
     SmtcMediaMonitor::start_with_options(MediaSourceFilter::All, true, false)
 }
@@ -201,22 +187,17 @@ pub(crate) fn cmd_render_scene(args: &[String]) -> Result<(), String> {
         frame_scene::AppSettings::load_or_default(&frame_scene::AppSettings::default_path())
             .unwrap_or_default();
     let cfg = GpuContextConfig {
-        #[cfg(windows)]
-        backend: GraphicsBackendPreference::Dx12WithVulkanFallback,
-        #[cfg(target_os = "linux")]
         backend: resolve_graphics_backend(
             parse_str_flag(args, "--backend"),
             saved_settings.graphics_api,
         )?,
-        #[cfg(not(any(windows, target_os = "linux")))]
-        backend: GraphicsBackendPreference::Vulkan,
-        dx12_presentation: Dx12PresentationMode::DirectCompositionVisual,
+
         power_profile: if high_perf {
             GpuPowerProfile::HighPerformance
         } else {
             GpuPowerProfile::LowPower
         },
-        allow_software_fallback: !cfg!(target_os = "linux") || has_flag(args, "--allow-software"),
+        allow_software_fallback: has_flag(args, "--allow-software"),
     };
     let gpu = offscreen_gpu(cfg)?;
 
@@ -370,7 +351,6 @@ pub(crate) fn cmd_render_scene(args: &[String]) -> Result<(), String> {
         gpu.summary().backend,
         gpu.supports_bc_compression()
     );
-    #[cfg(target_os = "linux")]
     println!("GPU type   : {:?}", gpu.summary().device_type);
     println!("Ortho      : {}x{}", r.ortho_size.0, r.ortho_size.1);
     println!("Output     : {} ({width}x{height})", out_path.display());
@@ -470,10 +450,8 @@ pub(crate) fn cmd_compare(args: &[String]) -> Result<(), String> {
 
 /// How often a paused wallpaper looks whether it can be seen again. Only measured on Windows, where
 /// 100 ms costs 0.5% of one core.
-#[cfg(any(windows, target_os = "linux"))]
-const RESUME_POLL_MS: u32 = if cfg!(windows) { 100 } else { 500 };
+const RESUME_POLL_MS: u32 = 500;
 
-#[cfg(any(windows, target_os = "linux"))]
 fn shared_viewport(sizes: impl Iterator<Item = (u32, u32)>) -> Option<(u32, u32)> {
     // One renderer shared by multiple surfaces must cover the largest extent on
     // *each* axis (including mixed portrait and landscape configurations).
@@ -482,7 +460,6 @@ fn shared_viewport(sizes: impl Iterator<Item = (u32, u32)>) -> Option<(u32, u32)
         .reduce(|(w, h), (x, y)| (w.max(x), h.max(y)))
 }
 
-#[cfg(any(windows, target_os = "linux"))]
 struct SceneRenderBundle {
     // Field declaration order matters: drop surfaces & renderer before gpu!
     surfaces: HashMap<String, SceneMonitorSurface>,
@@ -491,7 +468,6 @@ struct SceneRenderBundle {
     gpu: GpuContext,
 }
 
-#[cfg(any(windows, target_os = "linux"))]
 impl SceneRenderBundle {
     fn build(
         host: &DesktopHost,
@@ -506,34 +482,13 @@ impl SceneRenderBundle {
             .first()
             .ok_or_else(|| "no monitor windows created by DesktopHost".to_string())?;
 
-        #[cfg(windows)]
-        let use_blt = gpu_cfg.dx12_presentation == Dx12PresentationMode::BltSwapchain;
-        #[cfg(not(windows))]
-        let use_blt = false;
-
         let mut surfaces = HashMap::new();
         let first_dev = first_win.monitor().device_name.clone();
 
-        let (gpu, first_ms) = if use_blt {
-            #[cfg(windows)]
-            {
-                let gpu = offscreen_gpu(gpu_cfg)?;
-                let ms = SceneMonitorSurface::new_d3d11_blt(
-                    &gpu,
-                    first_win.hwnd_isize(),
-                    first_win.monitor().bounds.width(),
-                    first_win.monitor().bounds.height(),
-                )
-                .map_err(|e| e.to_string())?;
-                (gpu, ms)
-            }
-            #[cfg(not(windows))]
-            unreachable!()
-        } else {
+        let (gpu, first_ms) = {
             // SAFETY: the bundle is dropped before DesktopHost's windows.
             unsafe { first_scene_surface(first_win, gpu_cfg) }?
         };
-        let _awake = gpu.keep_awake();
         let preferred_format = first_ms.format();
         surfaces.insert(first_dev.clone(), first_ms);
 
@@ -546,15 +501,7 @@ impl SceneRenderBundle {
             let dev = win.monitor().device_name.clone();
             let mw = win.monitor().bounds.width().max(1);
             let mh = win.monitor().bounds.height().max(1);
-            let ms = if use_blt {
-                #[cfg(windows)]
-                {
-                    SceneMonitorSurface::new_d3d11_blt(&gpu, win.hwnd_isize(), mw, mh)
-                        .map_err(|e| e.to_string())?
-                }
-                #[cfg(not(windows))]
-                unreachable!()
-            } else {
+            let ms = {
                 // SAFETY: `surfaces` are always dropped before `DesktopHost` drops windows.
                 let surf = unsafe { crate::wallpaper_target(gpu.instance(), win) }
                     .map_err(|e| e.to_string())?;
@@ -656,20 +603,7 @@ impl SceneRenderBundle {
             if let Some(ms) = self.surfaces.get_mut(name) {
                 ms.resize(&self.gpu, w, h).map_err(|e| e.to_string())?;
             } else {
-                #[cfg(windows)]
-                let use_blt =
-                    self.gpu.summary().dx12_presentation == Dx12PresentationMode::BltSwapchain;
-                #[cfg(not(windows))]
-                let use_blt = false;
-                let mut ms = if use_blt {
-                    #[cfg(windows)]
-                    {
-                        SceneMonitorSurface::new_d3d11_blt(&self.gpu, win.hwnd_isize(), w, h)
-                            .map_err(|e| e.to_string())?
-                    }
-                    #[cfg(not(windows))]
-                    unreachable!()
-                } else {
+                let mut ms = {
                     // SAFETY: `surfaces` are always dropped before `DesktopHost` drops windows.
                     let surf = unsafe { crate::wallpaper_target(self.gpu.instance(), win) }
                         .map_err(|e| e.to_string())?;
@@ -684,109 +618,7 @@ impl SceneRenderBundle {
     }
 }
 
-/// The last picture of each window, on screen while the scene is not loaded ("Create wallpaper
-/// cache"). The copy on disk is for when the wallpaper starts.
-#[cfg(windows)]
-struct LastFrames {
-    /// `None` when the setting is off.
-    dir: Option<PathBuf>,
-    /// By monitor, with the frames the scene has drawn under it since it came back.
-    shown: HashMap<String, (StillFrame, u8)>,
-    saved_at: Option<Instant>,
-}
-
-#[cfg(windows)]
-impl LastFrames {
-    /// The copy on disk is not written more often than this, to spare the drive.
-    const SAVE_INTERVAL: Duration = Duration::from_secs(10 * 60);
-    /// By then the first frame of the scene is on screen, not only on its way.
-    const FRAMES_UNDER: u8 = 3;
-
-    fn new(dir: Option<PathBuf>) -> Self {
-        Self {
-            dir,
-            shown: HashMap::new(),
-            saved_at: None,
-        }
-    }
-
-    fn show_saved(&mut self, host: &DesktopHost) {
-        let Some(dir) = self.dir.clone() else { return };
-        for win in host.windows() {
-            let bounds = win.monitor().bounds;
-            if let Some(picture) = Picture::load(&dir, bounds.width(), bounds.height()) {
-                self.show(&win.monitor().device_name, win.hwnd_isize(), &picture);
-            }
-        }
-    }
-
-    /// Leaves in each window what the scene shows now.
-    fn keep(&mut self, host: &DesktopHost, bundle: &SceneRenderBundle, time_sec: f32) {
-        let Some(dir) = self.dir.clone() else { return };
-        let started = Instant::now();
-        let save = self
-            .saved_at
-            .is_none_or(|at| at.elapsed() >= Self::SAVE_INTERVAL);
-        let mut written = 0;
-        for win in host.windows() {
-            let monitor = win.monitor();
-            let cursor = host
-                .last_cursor()
-                .filter(|c| c.monitor_device == monitor.device_name)
-                .map(|c| c.normalized_xy);
-            let (w, h) = (monitor.bounds.width(), monitor.bounds.height());
-            let captured = bundle
-                .renderer
-                .capture_frame(&bundle.gpu, w, h, time_sec, cursor);
-            match captured {
-                Ok(picture) => {
-                    self.show(&monitor.device_name, win.hwnd_isize(), &picture);
-                    if save {
-                        match picture.save(&dir) {
-                            Ok(bytes) => written += bytes,
-                            Err(err) => eprintln!("Could not save the last frame: {err}"),
-                        }
-                        self.saved_at = Some(started);
-                    }
-                }
-                Err(err) => eprintln!("Could not keep the last frame: {err}"),
-            }
-        }
-        println!(
-            "Last frame kept in {} ms, {} KB written",
-            started.elapsed().as_millis(),
-            written.div_ceil(1024)
-        );
-    }
-
-    fn show(&mut self, device: &str, hwnd: isize, picture: &Picture) {
-        // A window has room for one.
-        self.shown.remove(device);
-        match StillFrame::show(hwnd, picture) {
-            Ok(still) => {
-                self.shown.insert(device.to_string(), (still, 0));
-            }
-            Err(err) => eprintln!("Could not show the last frame: {err}"),
-        }
-    }
-
-    /// The scene has drawn a frame on `device`. `last` when it will not draw more.
-    fn painted(&mut self, device: &str, last: bool) {
-        if let Some((_, frames)) = self.shown.get_mut(device) {
-            *frames += 1;
-            if last || *frames >= Self::FRAMES_UNDER {
-                self.shown.remove(device);
-            }
-        }
-    }
-
-    fn clear(&mut self) {
-        self.shown.clear();
-    }
-}
-
 /// `frame-tools run-scene <scene-dir-or-pkg> [--fps 30] [--seconds N] [--we-assets <path>] [--synthetic] [--no-pause] [--high-perf] [--mute] [--volume 0..100]`
-#[cfg(any(windows, target_os = "linux"))]
 pub(crate) fn cmd_run_scene(args: &[String]) -> Result<(), String> {
     let scene_path = args
         .first()
@@ -808,7 +640,6 @@ pub(crate) fn cmd_run_scene(args: &[String]) -> Result<(), String> {
     let we_assets = parse_str_flag(args, "--we-assets").map(PathBuf::from);
     let preset_dir = parse_str_flag(args, "--preset-dir").map(PathBuf::from);
 
-    let dpi_status = enable_per_monitor_dpi_awareness();
     let stop_flag = install_ctrlc_flag()?;
 
     let saved_settings =
@@ -828,18 +659,9 @@ pub(crate) fn cmd_run_scene(args: &[String]) -> Result<(), String> {
         crate::build_pause_policy(&saved_settings, FullscreenPauseScope::PerMonitor)
     };
 
-    let presentation_flag = parse_str_flag(args, "--presentation");
     let backend_flag = parse_str_flag(args, "--backend");
     let backend = resolve_graphics_backend(backend_flag, saved_settings.graphics_api)?;
-    let explicit_hwnd_or_vulkan = matches!(
-        presentation_flag.map(str::to_ascii_lowercase).as_deref(),
-        Some("hwnd" | "blt")
-    ) || backend == GraphicsBackendPreference::Vulkan;
-    let composition_hint = if explicit_hwnd_or_vulkan {
-        SurfaceCompositionHint::LayeredChild
-    } else {
-        SurfaceCompositionHint::DirectCompositionChild
-    };
+    let composition_hint = SurfaceCompositionHint::LayeredChild;
 
     // Use lightweight per-frame `GetCursorPos` sampling instead of 1000 Hz `WM_INPUT`
     // interrupts so moving the mouse or dragging windows never wakes the host thread early
@@ -858,34 +680,19 @@ pub(crate) fn cmd_run_scene(args: &[String]) -> Result<(), String> {
     let mut host = DesktopHost::new(host_cfg)
         .map_err(|e| crate::host_error(e, parse_str_flag(args, "--monitor")))?;
     let mut transition = crate::transition::Transition::show(args, &host);
-    let dx12_presentation = resolve_dx12_presentation(presentation_flag, host.embed_target().mode)?;
 
     let gpu_cfg = GpuContextConfig {
         backend,
-        dx12_presentation,
         power_profile: if high_perf {
             GpuPowerProfile::HighPerformance
         } else {
             GpuPowerProfile::LowPower
         },
-        allow_software_fallback: !cfg!(target_os = "linux"),
+        allow_software_fallback: false,
     };
-    #[cfg(windows)]
-    let mut last_frames = {
-        let dir = saved_settings
-            .uses_wallpaper_cache()
-            .then(|| {
-                frame_scene::wallpaper_cache::dir_for(preset_dir.as_deref().unwrap_or(&scene_path))
-            })
-            .flatten();
-        let composed = dx12_presentation == Dx12PresentationMode::DirectCompositionVisual;
-        LastFrames::new(dir.filter(|_| composed && backend == GraphicsBackendPreference::Dx12))
-    };
+
     // Without a wallpaper to replace, the window is in view from the start.
-    #[cfg(windows)]
-    if ready_event.is_none() {
-        last_frames.show_saved(&host);
-    }
+
     let mut bundle = SceneRenderBundle::build(
         &host,
         gpu_cfg,
@@ -897,11 +704,8 @@ pub(crate) fn cmd_run_scene(args: &[String]) -> Result<(), String> {
 
     println!("=== FRustless-KDE Phase 4b Scene Runner ===");
     println!("Scene        : {}", scene_path.display());
-    println!("DPI          : {dpi_status:?}");
     println!("Host Mode    : {:?}", host.embed_target().mode);
-    #[cfg(windows)]
-    let presentation = format!("{:?}", bundle.gpu.summary().dx12_presentation);
-    #[cfg(target_os = "linux")]
+
     let presentation = "Wayland";
     println!(
         "GPU          : {} ({:?}, present={}, format={:?}, BC={})",
@@ -1112,8 +916,7 @@ pub(crate) fn cmd_run_scene(args: &[String]) -> Result<(), String> {
 
             let now = Instant::now();
             // Coming back is what someone is waiting for.
-            let check_pause = (cfg!(windows) && was_all_paused)
-                || last_pause_check.elapsed() >= pause_poll_interval;
+            let check_pause = last_pause_check.elapsed() >= pause_poll_interval;
             if check_pause {
                 last_pause_check = now;
             }
@@ -1172,8 +975,7 @@ pub(crate) fn cmd_run_scene(args: &[String]) -> Result<(), String> {
                     bundle_opt = Some(rebuilt);
                     media_rev = 0;
                 }
-                #[cfg(windows)]
-                last_frames.clear();
+
                 static_frame_painted = false;
                 unpainted = crate::unpainted_monitors(&host);
                 crate::owe_new_windows_a_frame(&mut unpainted, &ev.topology_diff);
@@ -1246,7 +1048,6 @@ pub(crate) fn cmd_run_scene(args: &[String]) -> Result<(), String> {
                         audio.set_paused(true);
                     }
                     if let Some(ref b) = bundle_opt {
-                        #[cfg(target_os = "linux")]
                         b.renderer.stop_video_clocks();
                         b.renderer.run_script_gc();
                         b.gpu.wait_idle();
@@ -1262,10 +1063,7 @@ pub(crate) fn cmd_run_scene(args: &[String]) -> Result<(), String> {
                     println!(
                         "Free-memory pause mode: unloading scene GPU resources after 2s pause..."
                     );
-                    #[cfg(windows)]
-                    if let Some(ref b) = bundle_opt {
-                        last_frames.keep(&host, b, sim_time_sec);
-                    }
+
                     bundle_opt = None;
                     static_frame_painted = false;
                     trim_process_working_set();
@@ -1411,12 +1209,7 @@ pub(crate) fn cmd_run_scene(args: &[String]) -> Result<(), String> {
                 prev_lbutton_down = lbutton_down;
             } else {
                 bundle.renderer.set_pointer_buttons(false, false);
-                #[cfg(windows)]
-                if !lbutton_down {
-                    prev_lbutton_down = false;
-                    bundle.renderer.release_cursor();
-                }
-                #[cfg(target_os = "linux")]
+
                 {
                     bundle.renderer.release_cursor();
                     prev_lbutton_down = lbutton_down;
@@ -1473,8 +1266,6 @@ pub(crate) fn cmd_run_scene(args: &[String]) -> Result<(), String> {
                     Ok(()) => {
                         any_rendered = true;
                         unpainted.remove(dev);
-                        #[cfg(windows)]
-                        last_frames.painted(dev, bundle.renderer.is_strictly_static());
                     }
                     Err(err) => {
                         all_rendered = false;
@@ -1543,8 +1334,7 @@ pub(crate) fn cmd_run_scene(args: &[String]) -> Result<(), String> {
         audio.stop();
     }
     // Explicit teardown ordering: drop tray & wgpu surfaces/renderer/gpu BEFORE DesktopHost HWNDs.
-    #[cfg(windows)]
-    last_frames.clear();
+
     drop(tray);
     drop(bundle_opt);
     drop(host);
@@ -1570,7 +1360,6 @@ fn start_gpu<T>(
     cfg: GpuContextConfig,
     mut attempt: impl FnMut(GpuContextConfig) -> frame_render::Result<T>,
 ) -> Result<T, String> {
-    #[cfg(target_os = "linux")]
     {
         let mut cfg = cfg;
         if cfg.backend == GraphicsBackendPreference::Vulkan {
@@ -1584,8 +1373,6 @@ fn start_gpu<T>(
         }
         attempt(cfg).map_err(|err| err.to_string())
     }
-    #[cfg(not(target_os = "linux"))]
-    attempt(cfg).map_err(|err| err.to_string())
 }
 
 pub(crate) fn offscreen_gpu(cfg: GpuContextConfig) -> Result<GpuContext, String> {
@@ -1596,13 +1383,11 @@ pub(crate) fn offscreen_gpu(cfg: GpuContextConfig) -> Result<GpuContext, String>
 
 /// # Safety
 /// Drop the returned surface before destroying `window`.
-#[cfg(any(windows, target_os = "linux"))]
 pub(crate) unsafe fn first_scene_surface(
     window: &frame_desktop_host::WallpaperWindow,
     cfg: GpuContextConfig,
 ) -> Result<(GpuContext, SceneMonitorSurface), String> {
     start_gpu(cfg, |cfg| {
-        #[cfg(target_os = "linux")]
         let instance = if window.plasma_shm_target().is_some() {
             // Qt cannot import GPU buffers here. Binding EGL to that display
             // can force Mesa to llvmpipe even though surfaceless EGL has a GPU.
@@ -1610,8 +1395,7 @@ pub(crate) unsafe fn first_scene_surface(
         } else {
             GpuContext::create_instance_with_display(cfg, Some(Box::new(window.owned_display())))
         };
-        #[cfg(windows)]
-        let instance = GpuContext::create_instance(cfg);
+
         // SAFETY: caller keeps this window alive for the lifetime of the surface.
         let surface = unsafe { crate::wallpaper_target(&instance, window) }?;
         let gpu = GpuContext::new(instance, surface.compatible_surface(), cfg)?;
@@ -1621,68 +1405,17 @@ pub(crate) unsafe fn first_scene_surface(
     })
 }
 
-#[cfg(any(windows, target_os = "linux"))]
 pub(crate) fn resolve_graphics_backend(
     flag: Option<&str>,
     saved: frame_scene::config::GraphicsApi,
 ) -> Result<GraphicsBackendPreference, String> {
-    #[cfg(target_os = "linux")]
     use frame_scene::config::GraphicsApi;
     match (flag.map(str::to_ascii_lowercase).as_deref(), saved) {
-        #[cfg(windows)]
-        (None | Some("auto" | "dx12"), _) => Ok(GraphicsBackendPreference::Dx12),
-        #[cfg(target_os = "linux")]
         (None, GraphicsApi::OpenGl) | (Some("opengl"), _) => Ok(GraphicsBackendPreference::OpenGl),
-        #[cfg(target_os = "linux")]
         (None, GraphicsApi::Vulkan) | (Some("auto"), _) => Ok(GraphicsBackendPreference::Vulkan),
         (Some("vulkan"), _) => Ok(GraphicsBackendPreference::Vulkan),
         (Some(other), _) => Err(format!(
-            "invalid --backend `{other}` (use auto|vulkan|{})",
-            if cfg!(windows) { "dx12" } else { "opengl" }
-        )),
-    }
-}
-
-/// Chooses the DX12 swapchain presentation strategy.
-///
-/// On Windows 11 24H2 `RaisedDesktopProgmanChild` (where our child HWND has
-/// `WS_EX_NOREDIRECTIONBITMAP`), `DirectCompositionVisual` (`DxgiFromVisual`) is required so
-/// `SHELLDLL_DefView` desktop icons compose cleanly above the wallpaper.
-///
-/// On classic Windows 10 / Windows 11 <=23H2 (`ClassicWorkerWSibling`), the child HWND lives
-/// inside a sibling `WorkerW` without `WS_EX_NOREDIRECTIONBITMAP`; using a DirectComposition
-/// visual swapchain there can trigger DWM/driver plane arbitration flickers over app windows
-/// on multi-monitor setups (see issue #30), so default to `HwndSwapchain` (`DxgiFromHwnd`).
-#[cfg(any(windows, target_os = "linux"))]
-pub(crate) fn resolve_dx12_presentation(
-    flag: Option<&str>,
-    mode: frame_desktop_host::EmbeddingMode,
-) -> Result<Dx12PresentationMode, String> {
-    match flag.map(str::to_ascii_lowercase).as_deref() {
-        None | Some("auto") => {
-            #[cfg(windows)]
-            {
-                match mode {
-                    frame_desktop_host::EmbeddingMode::RaisedDesktopProgmanChild => {
-                        Ok(Dx12PresentationMode::DirectCompositionVisual)
-                    }
-                    frame_desktop_host::EmbeddingMode::ClassicWorkerWSibling
-                    | frame_desktop_host::EmbeddingMode::ProgmanChildWorkerWFallback => {
-                        Ok(Dx12PresentationMode::HwndSwapchain)
-                    }
-                }
-            }
-            #[cfg(not(windows))]
-            {
-                let _ = mode;
-                Ok(Dx12PresentationMode::DirectCompositionVisual)
-            }
-        }
-        Some("visual") => Ok(Dx12PresentationMode::DirectCompositionVisual),
-        Some("hwnd") => Ok(Dx12PresentationMode::HwndSwapchain),
-        Some("blt") => Ok(Dx12PresentationMode::BltSwapchain),
-        Some(other) => Err(format!(
-            "invalid --presentation `{other}` (use auto|visual|hwnd|blt)"
+            "invalid --backend `{other}` (use auto|vulkan|opengl)"
         )),
     }
 }
@@ -1691,7 +1424,6 @@ pub(crate) fn resolve_dx12_presentation(
 mod tests {
     use super::*;
 
-    #[cfg(any(windows, target_os = "linux"))]
     #[test]
     fn viewport_tracks_physical_extents_not_connector_count() {
         assert_eq!(
@@ -1706,7 +1438,6 @@ mod tests {
         assert_eq!(shared_viewport([].into_iter()), None);
     }
 
-    #[cfg(any(windows, target_os = "linux"))]
     #[test]
     fn scene_cursor_key_distinguishes_linux_outputs() {
         let first = frame_desktop_host::CursorSnapshot {
@@ -1718,49 +1449,11 @@ mod tests {
         };
         let mut second = first.clone();
         second.monitor_device = "B".into();
-        assert_eq!(
-            scene_cursor_key(&first) == scene_cursor_key(&second),
-            cfg!(windows)
-        );
+        assert_ne!(scene_cursor_key(&first), scene_cursor_key(&second));
         second.local_px = (120, 100);
         assert_ne!(scene_cursor_key(&first), scene_cursor_key(&second));
     }
 
-    #[cfg(windows)]
-    #[test]
-    fn auto_presentation_uses_hwnd_on_classic_win10_and_visual_on_24h2() {
-        use frame_desktop_host::EmbeddingMode;
-
-        assert_eq!(
-            resolve_dx12_presentation(None, EmbeddingMode::RaisedDesktopProgmanChild),
-            Ok(Dx12PresentationMode::DirectCompositionVisual)
-        );
-        assert_eq!(
-            resolve_dx12_presentation(Some("auto"), EmbeddingMode::ClassicWorkerWSibling),
-            Ok(Dx12PresentationMode::HwndSwapchain)
-        );
-        assert_eq!(
-            resolve_dx12_presentation(None, EmbeddingMode::ProgmanChildWorkerWFallback),
-            Ok(Dx12PresentationMode::HwndSwapchain)
-        );
-        assert_eq!(
-            resolve_dx12_presentation(Some("visual"), EmbeddingMode::ClassicWorkerWSibling),
-            Ok(Dx12PresentationMode::DirectCompositionVisual)
-        );
-        assert_eq!(
-            resolve_dx12_presentation(Some("hwnd"), EmbeddingMode::RaisedDesktopProgmanChild),
-            Ok(Dx12PresentationMode::HwndSwapchain)
-        );
-        assert_eq!(
-            resolve_dx12_presentation(Some("blt"), EmbeddingMode::ClassicWorkerWSibling),
-            Ok(Dx12PresentationMode::BltSwapchain)
-        );
-        assert!(
-            resolve_dx12_presentation(Some("bogus"), EmbeddingMode::ClassicWorkerWSibling).is_err()
-        );
-    }
-
-    #[cfg(target_os = "linux")]
     #[test]
     fn hardware_startup_is_lazy_and_only_retries_vulkan() {
         use GraphicsBackendPreference::{OpenGl, Vulkan};
@@ -1775,7 +1468,6 @@ mod tests {
                 backend: first,
                 allow_software_fallback: false,
                 power_profile: GpuPowerProfile::HighPerformance,
-                ..Default::default()
             };
             let mut calls = Vec::new();
             let result = start_gpu(cfg, |attempt| {
@@ -1798,19 +1490,13 @@ mod tests {
         assert!(err.contains("Vulkan:") && err.contains("OpenGL:"));
     }
 
-    #[cfg(any(windows, target_os = "linux"))]
     #[test]
     fn graphics_backend_flag_parses_overrides() {
         use frame_scene::config::GraphicsApi;
         let parse = |flag| resolve_graphics_backend(flag, GraphicsApi::default());
         assert_eq!(parse(Some("VULKAN")), Ok(GraphicsBackendPreference::Vulkan));
         assert!(parse(Some("unknown")).is_err());
-        #[cfg(windows)]
-        {
-            assert_eq!(parse(Some("dx12")), Ok(GraphicsBackendPreference::Dx12));
-            assert!(parse(Some("opengl")).is_err());
-        }
-        #[cfg(target_os = "linux")]
+
         {
             assert_eq!(parse(None), Ok(GraphicsBackendPreference::Vulkan));
             assert_eq!(parse(Some("OpenGL")), Ok(GraphicsBackendPreference::OpenGl));

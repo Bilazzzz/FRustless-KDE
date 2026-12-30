@@ -1,6 +1,6 @@
-//! Wayland wallpaper window: one xdg toplevel or layer surface per monitor.
+//! Wayland wallpaper window: one xdg toplevel per monitor.
 //!
-//! The GNOME Shell extension adopts the toplevel by app id and title (see
+//! Plasma identifies the toplevel by app id and title (see
 //! [`WALLPAPER_APP_ID`] and [`wallpaper_title`]), so the client never requests fullscreen.
 //! Sizing follows `wp_fractional_scale_v1`: the swapchain is
 //! `round(logical * preferred_scale / 120)` pixels and `wp_viewport` maps it onto the logical
@@ -20,7 +20,6 @@ use raw_window_handle::{
 };
 use smithay_client_toolkit::compositor::CompositorHandler;
 use smithay_client_toolkit::shell::WaylandSurface;
-use smithay_client_toolkit::shell::wlr_layer::LayerSurface;
 use smithay_client_toolkit::shell::xdg::window::{
     Window, WindowConfigure, WindowDecorations, WindowHandler,
 };
@@ -35,8 +34,6 @@ use wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_v1:
 use wayland_protocols::wp::viewporter::client::wp_viewport::WpViewport;
 use wayland_protocols::wp::viewporter::client::wp_viewporter::WpViewporter;
 
-use super::backend::BackendKind;
-use super::layer_shell;
 use super::monitor::buffer_size;
 use super::wayland::WaylandState;
 use crate::{
@@ -166,17 +163,6 @@ pub(crate) struct WindowShared {
 }
 
 impl WindowShared {
-    pub(crate) fn request_close(&self) {
-        self.lock().close_requested = true;
-    }
-
-    pub(crate) fn configure_layer(&self, size: (u32, u32)) {
-        let mut inner = self.lock();
-        inner.acked_configure = true;
-        inner.configured = Some(size);
-        inner.update_viewport();
-    }
-
     pub(crate) fn pointer_enabled(&self) -> bool {
         self.lock().pointer_enabled
     }
@@ -187,35 +173,13 @@ impl WindowShared {
     }
 }
 
-#[derive(Debug)]
-enum WindowRole {
-    Xdg(Window),
-    Layer(LayerSurface),
-}
-
-impl WindowRole {
-    fn wl_surface(&self) -> &WlSurface {
-        match self {
-            Self::Xdg(window) => window.wl_surface(),
-            Self::Layer(layer) => layer.wl_surface(),
-        }
-    }
-
-    fn commit(&self) {
-        match self {
-            Self::Xdg(window) => window.commit(),
-            Self::Layer(layer) => layer.commit(),
-        }
-    }
-}
-
 /// Per-monitor wallpaper window backed by a Wayland surface.
 ///
 /// Created by the desktop host, which owns the Wayland event queue. Drop destroys the
 /// shell role and surface; any `wgpu::Surface` made from this window must be dropped first.
 #[derive(Debug)]
 pub struct WallpaperWindow {
-    window: WindowRole,
+    window: Window,
     connection: Connection,
     plasma_shm: Option<WlShm>,
     shm: Option<WlShm>,
@@ -239,24 +203,16 @@ impl WallpaperWindow {
         qh: &QueueHandle<WaylandState>,
         connection: &Connection,
         monitor: MonitorInfo,
-        kind: BackendKind,
     ) -> Result<Self> {
         let shared = Arc::new(WindowShared::default());
-        let surface = state.compositor_state.create_surface(qh).into();
-        let window = match kind {
-            BackendKind::GnomeShell | BackendKind::Plasma => {
-                let shell = state.xdg_shell.as_ref().ok_or_else(|| {
-                    DesktopHostError::Wayland("compositor lacks xdg_wm_base".to_owned())
-                })?;
-                let window = shell.create_window(surface, WindowDecorations::None, qh);
-                window.set_title(wallpaper_title(&monitor.device_name));
-                window.set_app_id(WALLPAPER_APP_ID);
-                WindowRole::Xdg(window)
-            }
-            BackendKind::WlrLayerShell => {
-                WindowRole::Layer(layer_shell::create_surface(state, qh, surface, &monitor)?)
-            }
-        };
+        let surface = state.compositor_state.create_surface(qh);
+        let shell = state
+            .xdg_shell
+            .as_ref()
+            .ok_or_else(|| DesktopHostError::Wayland("compositor lacks xdg_wm_base".to_owned()))?;
+        let window = shell.create_window(surface, WindowDecorations::None, qh);
+        window.set_title(wallpaper_title(&monitor.device_name));
+        window.set_app_id(WALLPAPER_APP_ID);
         let surface = window.wl_surface();
         state.register_window(surface.id(), &shared);
 
@@ -290,7 +246,7 @@ impl WallpaperWindow {
         Ok(Self {
             window,
             connection: connection.clone(),
-            plasma_shm: if kind == BackendKind::Plasma && !state.gpu_buffers {
+            plasma_shm: if !state.gpu_buffers {
                 state.shm.as_ref().map(|shm| shm.wl_shm().clone())
             } else {
                 None
@@ -353,11 +309,6 @@ impl WallpaperWindow {
     }
 
     pub(crate) fn enable_pointer_input(&self) {
-        if matches!(self.window, WindowRole::Layer(_)) {
-            // The next renderer present applies this pending state. Committing a
-            // Vulkan-owned surface here would violate its explicit-sync state.
-            self.window.wl_surface().set_input_region(None);
-        }
         // Plasma xdg surfaces already have the default full input region.
         self.shared.lock().pointer_enabled = true;
     }
@@ -678,30 +629,6 @@ mod tests {
         assert_eq!(integer_scale_120(250), 240);
     }
 
-    #[test]
-    fn layer_configure_uses_compositor_size_and_monitor_fallback_per_axis() {
-        let shared = WindowShared::default();
-        {
-            let mut inner = shared.lock();
-            inner.monitor_physical = (1920, 1080);
-            inner.fallback_scale_120 = 240;
-        }
-        assert!(!shared.lock().acked_configure);
-        shared.configure_layer((800, 600));
-        assert!(shared.lock().acked_configure);
-        assert_eq!(shared.lock().logical_size(), (800, 600));
-        shared.configure_layer((0, 400));
-        assert_eq!(shared.lock().logical_size(), (960, 400));
-        shared.configure_layer((700, 0));
-        assert_eq!(shared.lock().logical_size(), (700, 540));
-        shared.configure_layer((0, 0));
-        assert_eq!(shared.lock().logical_size(), (960, 540));
-        shared.lock().monitor_physical = (2560, 1440);
-        assert_eq!(shared.lock().logical_size(), (1280, 720));
-        shared.request_close();
-        assert!(shared.lock().close_requested);
-    }
-
     /// Manual check against a live compositor, no extension needed (the window is then an
     /// ordinary unmapped toplevel): `WAYLAND_DISPLAY=<socket> cargo test -p frame-desktop-host
     /// window_configures_against_live_compositor -- --ignored --nocapture`.
@@ -714,11 +641,8 @@ mod tests {
         let (conn, mut queue, mut state) = connect().expect("connect");
         let monitor = monitors_from_state(&state).remove(0);
         println!("monitor: {monitor:?}");
-        println!("layer shell advertised: {}", state.has_layer_shell());
         let qh = queue.handle();
-        let mut window =
-            WallpaperWindow::create(&mut state, &qh, &conn, monitor, BackendKind::GnomeShell)
-                .expect("create");
+        let mut window = WallpaperWindow::create(&mut state, &qh, &conn, monitor).expect("create");
         for _ in 0..5 {
             queue.roundtrip(&mut state).expect("roundtrip");
         }

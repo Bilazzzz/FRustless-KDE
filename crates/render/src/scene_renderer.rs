@@ -2274,6 +2274,7 @@ struct DeferredInput {
 }
 
 enum DeferredSource {
+    Still(ColdStill),
     Text,
     Scratch(scratch::ColdPass),
     /// Keep the original encoded TEX, not decoded pixels or a path which may
@@ -2307,6 +2308,14 @@ impl DeferredInput {
             let mut inputs = pass.textures.clone();
             inputs[0] = match &self.source {
                 DeferredSource::Scratch(_) => unreachable!(),
+                DeferredSource::Still(still) => {
+                    let tex = TexFile::from_bytes(&still.encoded.take())
+                        .expect("previously validated still TEX");
+                    Arc::new(
+                        GpuTexture::from_tex_file_capped(gpu, &tex, &still.path, still.limit)
+                            .expect("previously uploaded still TEX"),
+                    )
+                }
                 DeferredSource::Text => layer
                     .text_source
                     .as_ref()
@@ -3167,8 +3176,9 @@ struct ReusablePrefix {
 
 impl CompiledPass {
     /// Restrict the middle of a cached ping-pong chain to fixed-size filters.
-    /// NdcQuad uses an identity MVP. `g_Scale` is a material constant unless scripted or animated.
-    fn fixed_scratch_step(&self) -> bool {
+    /// NdcQuad uses identity MVP, non-fullscreen layers use their fixed RT
+    /// size for texels. Material values are immutable unless animated or scripted.
+    fn fixed_scratch_step(&self, fullscreen: bool) -> bool {
         self.geometry == PassGeometry::NdcQuad
             && self.deferred.is_none()
             && self.animated_constants.is_empty()
@@ -3182,7 +3192,8 @@ impl CompiledPass {
                     matches!(
                         u.name.as_str(),
                         "g_Texture0Resolution" | "g_Scale" | "g_ModelViewProjectionMatrix"
-                    )
+                    ) || (!fullscreen && u.name == "g_TexelSize")
+                        || u.name.starts_with("u_")
                 })
     }
 }
@@ -3236,7 +3247,7 @@ impl PreparedLayer {
             // Never stop within that group or start rendering halfway through it.
             // The first writer may change (we check its UBOs before skipping it),
             // but all following passes up to the last overwrite must be invariant.
-            if i != safe_len && !pass.fixed_scratch_step() {
+            if i != safe_len && !pass.fixed_scratch_step(self.fullscreen) {
                 break;
             }
             // Reject pooled/external targets, feedback and other indirect owners.
@@ -6999,11 +7010,27 @@ impl SceneRenderer {
                 }
             }
             // Finish pointer-based reuse analysis before freeing any cached images.
+            let mut stills: HashMap<_, _> = stats
+                .cold_stills
+                .drain()
+                .filter_map(|(name, still)| {
+                    let original = tex_cache.get(&name)?;
+                    Some((Arc::as_ptr(original), (Arc::downgrade(original), still)))
+                })
+                .collect();
             drop(tex_cache);
             for node in &mut nodes {
                 if let SceneNode::Image(layer) = node {
                     if scaled_viewport.is_some() {
+                        baked::cache_chain(gpu, layer, &ndc_quad_vb);
                         baked::cache_background(gpu, layer, &fixed, &fallback_white);
+                    }
+                    if let Some(input) = layer.passes.first().and_then(|p| p.textures.first())
+                        && let Some((original, still)) = stills.remove(&Arc::as_ptr(input))
+                        && original.strong_count() == 1
+                        && fixed.contains(&Arc::as_ptr(input))
+                    {
+                        park_private_still(layer, gpu, &fallback_white, still);
                     }
                     total += layer.reusable.len;
                 }
@@ -7073,11 +7100,6 @@ impl SceneRenderer {
         } else {
             None
         };
-
-        #[cfg(not(any(windows, target_os = "linux")))]
-        if let Some(error) = stats.unsupported_video_texture {
-            return Err(RenderError::TextureUpload(error));
-        }
 
         let report = SceneLoadReport {
             scene_aa,
@@ -7683,7 +7705,6 @@ impl SceneRenderer {
 
     /// Stop embedded players as soon as all outputs are paused. Time advances
     /// again on the next rendered frame, without a seek for a short pause.
-    #[cfg(target_os = "linux")]
     pub fn stop_video_clocks(&self) {
         for (_, player) in &self.video_textures {
             player.stop_clock();
@@ -10803,38 +10824,6 @@ impl SceneRenderer {
         self.render_and_read_back(gpu, width, height, time_sec, cursor_norm, true)
     }
 
-    /// Draws the frame of `time_sec` once more and returns it as opaque BGRA8 pixels.
-    #[cfg(windows)]
-    pub fn capture_frame(
-        &self,
-        gpu: &GpuContext,
-        width: u32,
-        height: u32,
-        time_sec: f32,
-        cursor_norm: Option<(f32, f32)>,
-    ) -> Result<crate::still_frame::Picture> {
-        let swap = match self.target_format {
-            wgpu::TextureFormat::Rgba8Unorm => true,
-            wgpu::TextureFormat::Bgra8Unorm => false,
-            other => {
-                return Err(RenderError::Io(format!("cannot read back {other:?}")));
-            }
-        };
-        let mut bgra =
-            self.render_and_read_back(gpu, width, height, time_sec, cursor_norm, true)?;
-        for pixel in bgra.as_chunks_mut::<4>().0 {
-            if swap {
-                pixel.swap(0, 2);
-            }
-            pixel[3] = 255;
-        }
-        Ok(crate::still_frame::Picture {
-            width: width.max(1),
-            height: height.max(1),
-            bgra,
-        })
-    }
-
     /// The pixels are in `target_format`, 4 bytes each.
     fn render_and_read_back(
         &self,
@@ -10968,14 +10957,11 @@ fn shared_scene_format(
 }
 
 enum SceneSurfaceInner {
-    #[cfg(target_os = "linux")]
     Plasma(Box<crate::plasma::PlasmaSurface>),
     Wgpu {
         surface: wgpu::Surface<'static>,
         config: wgpu::SurfaceConfiguration,
     },
-    #[cfg(windows)]
-    D3d11Blt(crate::d3d11_blt::D3d11BltSurface),
 }
 
 /// Manages one monitor's presentation surface configured for `Unorm` WE scene rendering.
@@ -11013,7 +10999,6 @@ impl SceneMonitorSurface {
                 surface.configure(gpu.device(), &config);
                 SceneSurfaceInner::Wgpu { surface, config }
             }
-            #[cfg(target_os = "linux")]
             crate::WallpaperTarget::Plasma(target) => {
                 let format = if srgb {
                     wgpu::TextureFormat::Bgra8UnormSrgb
@@ -11035,31 +11020,12 @@ impl SceneMonitorSurface {
         })
     }
 
-    /// Configures a zero-copy D3D11 Blt-model (`DXGI_SWAP_EFFECT_DISCARD`) swapchain bound to
-    /// `hwnd_isize` on the same GPU adapter as `gpu` (issue #30 DirectFlip-free path).
-    #[cfg(windows)]
-    pub fn new_d3d11_blt(
-        gpu: &GpuContext,
-        hwnd_isize: isize,
-        width: u32,
-        height: u32,
-    ) -> Result<Self> {
-        let blt = crate::d3d11_blt::D3d11BltSurface::new(gpu, hwnd_isize, width, height)?;
-        Ok(Self {
-            inner: SceneSurfaceInner::D3d11Blt(blt),
-            in_flight: Default::default(),
-        })
-    }
-
     /// Returns the active swapchain texture format.
     #[must_use]
     pub fn format(&self) -> wgpu::TextureFormat {
         match &self.inner {
-            #[cfg(target_os = "linux")]
             SceneSurfaceInner::Plasma(p) => p.format(),
             SceneSurfaceInner::Wgpu { config, .. } => config.format,
-            #[cfg(windows)]
-            SceneSurfaceInner::D3d11Blt(blt) => blt.format(),
         }
     }
 
@@ -11115,7 +11081,6 @@ impl SceneMonitorSurface {
     /// Reconfigures the swapchain after a resize or DPI change.
     pub fn resize(&mut self, gpu: &GpuContext, width: u32, height: u32) -> Result<()> {
         match &mut self.inner {
-            #[cfg(target_os = "linux")]
             SceneSurfaceInner::Plasma(p) => p.resize(gpu, width.max(1), height.max(1))?,
             SceneSurfaceInner::Wgpu { surface, config } => {
                 let w = width.max(1);
@@ -11127,8 +11092,6 @@ impl SceneMonitorSurface {
                 config.height = h;
                 surface.configure(gpu.device(), config);
             }
-            #[cfg(windows)]
-            SceneSurfaceInner::D3d11Blt(blt) => blt.resize(gpu, width, height),
         }
         Ok(())
     }
@@ -11139,9 +11102,7 @@ impl SceneMonitorSurface {
             SceneSurfaceInner::Wgpu { surface, config } => {
                 surface.configure(gpu.device(), config);
             }
-            #[cfg(windows)]
-            SceneSurfaceInner::D3d11Blt(_) => {}
-            #[cfg(target_os = "linux")]
+
             SceneSurfaceInner::Plasma(_) => {}
         }
     }
@@ -11158,7 +11119,6 @@ impl SceneMonitorSurface {
             submitted = Some(draw(view, w, h));
         };
         // Shared memory presentation already waits for readback.
-        #[cfg(target_os = "linux")]
         if matches!(self.inner, SceneSurfaceInner::Plasma(_)) {
             return self.draw_and_present(gpu, false, record);
         }
@@ -11191,9 +11151,6 @@ impl SceneMonitorSurface {
         F: FnOnce(&wgpu::TextureView, u32, u32),
     {
         match &self.inner {
-            #[cfg(windows)]
-            SceneSurfaceInner::D3d11Blt(blt) => blt.render_and_present(gpu, draw),
-            #[cfg(target_os = "linux")]
             SceneSurfaceInner::Plasma(p) => p.draw(gpu, draw),
             SceneSurfaceInner::Wgpu { surface, config } => {
                 let (frame, reconfigure_after_present) = match surface.get_current_texture() {
@@ -11310,8 +11267,7 @@ struct LoadStats {
     sounds_loaded: usize,
     lights_loaded: usize,
     effects_skipped: Vec<String>,
-    #[cfg(not(any(windows, target_os = "linux")))]
-    unsupported_video_texture: Option<String>,
+
     video_textures: Vec<(Arc<GpuTexture>, VideoTexturePlayer)>,
     gif_textures: Vec<(Arc<GpuTexture>, RefCell<GifPlayer>)>,
     max_video_tex_dim: Option<u32>,
@@ -11321,6 +11277,8 @@ struct LoadStats {
     /// Animated textures by file. `None` if the texture has a single image.
     sheets: HashMap<String, Option<Arc<SpriteSheet>>>,
     cold_sources: HashMap<String, Vec<u8>>,
+    hidden_inputs: HashSet<String>,
+    cold_stills: HashMap<String, ColdStill>,
     /// Layers that show each texture.
     shown_sizes: HashMap<String, Vec<ShownSize>>,
 }
@@ -12762,6 +12720,56 @@ fn take_feedback_copy(
     display.pre_copies.pop()
 }
 
+/// Specialize a square-grid dot kernel, not an effect name or scene ID. Only
+/// match the audited source revision (FNV-1a ignoring CRLF); any edit to grid,
+/// noise sampling or accumulation must keep the author's full neighbourhood.
+/// Do this before translation so the normal shader cache sees distinct inputs.
+fn bound_square_grid(source: &mut String, noise: Option<wgpu::TextureFormat>) {
+    use wgpu::TextureFormat as F;
+    const RADIUS: &str =
+        "float influence = ceil(max(0, baseSize) + max(0,mouseInfluence) + max(0,mapInfluence));";
+    if !matches!(
+        noise,
+        Some(
+            F::R8Unorm
+                | F::Rg8Unorm
+                | F::Rgba8Unorm
+                | F::Bgra8Unorm
+                | F::Bc1RgbaUnorm
+                | F::Bc3RgbaUnorm
+                | F::Bc4RUnorm
+        )
+    ) {
+        return;
+    }
+    let Some(start) = source.find(RADIUS) else {
+        return;
+    };
+    let fingerprint = source
+        .bytes()
+        .filter(|&b| b != b'\r')
+        .fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+            (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+        });
+    if fingerprint != 0x2d29_6a9f_46a5_b79b {
+        return;
+    }
+    // Local coordinates are fract(uv)-0.5. Every noncentral integer offset
+    // is at least 0.5 away. With UNORM noise and positive mouse radius both
+    // multipliers are in [0,1]. Leave margin for rounding, and keep this test
+    // uniform across fragments so implicit texture derivatives remain valid.
+    source.insert_str(
+        start + RADIUS.len(),
+        r#"
+    if (smoothing > 0.00001 && scale > 0.00001 && mouseRadius > 0.00001 &&
+        max(0.0, baseSize) + max(0.0, mouseInfluence) + max(0.0, mapInfluence) < 0.499) {
+        influence = 0.0;
+    }
+"#,
+    );
+    tracing::debug!("enabled bounded square-grid kernel");
+}
+
 #[allow(clippy::too_many_arguments)]
 fn build_layer_effect_passes(
     gpu: &GpuContext,
@@ -13035,7 +13043,7 @@ fn build_layer_effect_passes(
                 effect_failed_reason = Some(format!("material `{mat_path}` has no shader"));
                 break;
             };
-            let Some((vert_src, frag_src)) = assets.read_shader_pair(shader_name) else {
+            let Some((vert_src, mut frag_src)) = assets.read_shader_pair(shader_name) else {
                 effect_failed_reason = Some(format!("missing shader `{shader_name}`"));
                 break;
             };
@@ -13278,6 +13286,7 @@ fn build_layer_effect_passes(
                 }
             }
 
+            bound_square_grid(&mut frag_src, resolved_textures.get(1).map(|t| t.format));
             let combos_used = combos.clone();
             // Translate the effect shader pair via `naga`.
             let (vs_meta, fs_meta) =
@@ -15268,7 +15277,6 @@ fn preload_scene_textures_parallel(
 ) {
     // Leave initially hidden sheets to the regular loader: it retains
     // compact source data until all consumers are known.
-    let mut hidden_sheets = HashSet::new();
     let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut refs: Vec<String> = Vec::new();
     let mut push_ref = |r: &str| {
@@ -15316,15 +15324,15 @@ fn preload_scene_textures_parallel(
             {
                 combos.extend(extra.iter().map(|(k, v)| (k.clone(), v.clone())));
             }
-            if spritesheet_combo_enabled(&combos, user_props)
-                && let Some(resolved) = main_texture.and_then(|t| assets.resolve_texture_path(t))
-            {
+            if let Some(resolved) = main_texture.and_then(|t| assets.resolve_texture_path(t)) {
                 let key = crate::texture::normalize_texture_cache_key(&resolved);
-                let shown = shown_size(obj, &model_def, obj_by_id, user_props, pixels_per_unit);
                 if !obj_is_visible(obj, user_props) {
-                    hidden_sheets.insert(key.clone());
+                    stats.hidden_inputs.insert(key.clone());
                 }
-                stats.shown_sizes.entry(key).or_default().push(shown);
+                if spritesheet_combo_enabled(&combos, user_props) {
+                    let shown = shown_size(obj, &model_def, obj_by_id, user_props, pixels_per_unit);
+                    stats.shown_sizes.entry(key).or_default().push(shown);
+                }
             }
         }
         for eff in &obj.effects {
@@ -15359,7 +15367,7 @@ fn preload_scene_textures_parallel(
             continue;
         };
         let canonical = crate::texture::normalize_texture_cache_key(&resolved);
-        if hidden_sheets.contains(&canonical) {
+        if stats.hidden_inputs.contains(&canonical) && stats.shown_sizes.contains_key(&canonical) {
             continue;
         }
         if let Some(&existing_idx) = job_idx_by_resolved.get(&canonical) {
@@ -15385,6 +15393,8 @@ fn preload_scene_textures_parallel(
         std::sync::Mutex::new(Vec::with_capacity(jobs.len()));
     let sheets: std::sync::Mutex<Vec<(String, SpriteSheet)>> = std::sync::Mutex::default();
     let shown_sizes = &stats.shown_sizes;
+    let hidden = &stats.hidden_inputs;
+    let parked = std::sync::Mutex::new(&mut stats.cold_stills);
 
     std::thread::scope(|scope| {
         for _ in 0..worker_count {
@@ -15395,19 +15405,15 @@ fn preload_scene_textures_parallel(
                         break;
                     }
                     let (ref aliases, ref canonical, ref resolved) = jobs[i];
-                    // Drop the raw bytes as soon as the texture is parsed so only the decoded
-                    // mip payloads of in-flight jobs stay resident.
-                    let tf = {
-                        let Some(bytes) = assets.asset_bytes(resolved) else {
-                            continue;
-                        };
-                        // Up to eight are unpacked at once; the main layer loader takes the
-                        // larger ones, one at a time.
-                        let Ok(tf) = TexFile::from_bytes_capped(&bytes, MAX_PRELOAD_BYTES) else {
-                            continue;
-                        };
-                        tf
+                    // Keep ordinary uploads parallel and in their original order. Only
+                    // retain compressed bytes for a potential large hidden input.
+                    let Some(bytes) = assets.asset_bytes(resolved) else {
+                        continue;
                     };
+                    let Ok(tf) = TexFile::from_bytes_capped(&bytes, MAX_PRELOAD_BYTES) else {
+                        continue;
+                    };
+                    let candidate = hidden.contains(canonical).then_some(bytes);
                     if let Some(shown) = shown_sizes.get(canonical)
                         && let Some(sheet) = SpriteSheet::load(gpu, &tf, resolved, shown)
                         && let Ok(mut guard) = sheets.lock()
@@ -15415,7 +15421,7 @@ fn preload_scene_textures_parallel(
                         guard.push((canonical.clone(), sheet));
                         continue;
                     }
-                    // Leave embedded MP4 video streams (COM STA Media Foundation) and other
+                    // Leave embedded MP4 video streams and other
                     // textures with several images for the main layer loader.
                     if tf.video_mp4_bytes().is_some()
                         || tf.images.len() > 1
@@ -15430,6 +15436,20 @@ fn preload_scene_textures_parallel(
                         GpuTexture::from_tex_file_capped(gpu, &tf, resolved, max_uncompressed_dim)
                         && let Ok(mut guard) = results.lock()
                     {
+                        if let Some(bytes) = candidate
+                            && can_defer_still(&gpu_tex, &tf, bytes.len())
+                            && let Ok(mut stills) = parked.lock()
+                            && still_budget(&mut stills, bytes.len())
+                        {
+                            stills.insert(
+                                canonical.clone(),
+                                ColdStill {
+                                    encoded: Cell::new(bytes.into_owned()),
+                                    path: resolved.clone(),
+                                    limit: max_uncompressed_dim,
+                                },
+                            );
+                        }
                         guard.push((aliases.clone(), canonical.clone(), Arc::new(gpu_tex)));
                     }
                 }
@@ -15454,6 +15474,72 @@ fn preload_scene_textures_parallel(
             }
         }
     }
+}
+
+/// Preserve original bytes, never a path into a mutable Workshop directory.
+struct ColdStill {
+    encoded: Cell<Vec<u8>>,
+    path: String,
+    limit: Option<u32>,
+}
+
+fn still_budget(stills: &mut HashMap<String, ColdStill>, extra: usize) -> bool {
+    let used: usize = stills.values_mut().map(|s| s.encoded.get_mut().len()).sum();
+    extra + used <= 12 * 1024 * 1024
+}
+
+fn can_defer_still(tex: &GpuTexture, tf: &TexFile, len: usize) -> bool {
+    let (w, h) = tex.texture_size;
+    tex.format == wgpu::TextureFormat::Rgba8Unorm
+        && tf.images.len() == 1
+        && tf.spritesheet.is_none()
+        && u64::from(w) * u64::from(h) >= 900_000
+        && len as u64 <= u64::from(w) * u64::from(h)
+}
+
+impl LoadStats {
+    fn can_park(&mut self, len: usize) -> bool {
+        still_budget(
+            &mut self.cold_stills,
+            len + self.cold_sources.values().map(Vec::len).sum::<usize>(),
+        )
+    }
+}
+
+/// Only a plain, private image in a single pass. Metadata and the original
+/// sampler remain available for uniforms even before its first visible frame.
+fn park_private_still(
+    layer: &mut PreparedLayer,
+    gpu: &GpuContext,
+    white: &Arc<GpuTexture>,
+    still: ColdStill,
+) {
+    let [pass] = layer.passes.as_mut_slice() else {
+        return;
+    };
+    if layer.visible.is_shown()
+        || layer.spritesheet.is_some()
+        || layer.text_source.is_some()
+        || pass.deferred.is_some()
+        || pass.swap.is_some()
+        || pass.untouched.is_some()
+        || pass.tinted.is_some()
+        || !pass.page_fs_bind_groups.is_empty()
+        || pass.switch.is_some()
+        || !matches!(pass.target, PassTarget::SceneOutput)
+    {
+        return;
+    }
+    let [input] = pass.textures.as_slice() else {
+        return;
+    };
+    let stub = Arc::new(GpuTexture {
+        texture: white.texture.clone(),
+        view: white.view.clone(),
+        ..(**input).clone()
+    });
+    pass.replace_texture(gpu.device(), &Arc::clone(input), &stub, white);
+    pass.deferred = Some(DeferredInput::new(DeferredSource::Still(still)));
 }
 
 /// Bound the total amount of encoded data we trade for VRAM. Only take a
@@ -15563,8 +15649,7 @@ fn load_or_cache_sheet(
         && sheet
             .as_deref()
             .is_some_and(|s| compact_sheet(s, bytes.len()))
-        && bytes.len() + stats.cold_sources.values().map(Vec::len).sum::<usize>()
-            <= 12 * 1024 * 1024
+        && stats.can_park(bytes.len())
     {
         stats.cold_sources.insert(key.clone(), bytes.into_owned());
     }
@@ -15628,7 +15713,6 @@ fn try_load_or_cache_texture(
     };
     if let Some(mp4_bytes) = tf.video_mp4_bytes() {
         let cap = stats.max_video_tex_dim.or(max_uncompressed_dim);
-        #[cfg(target_os = "linux")]
         let video = VideoTexturePlayer::open(
             gpu,
             mp4_bytes,
@@ -15637,14 +15721,7 @@ fn try_load_or_cache_texture(
             cap,
             Some((tf.header.texture_width, tf.header.texture_height)),
         );
-        #[cfg(not(target_os = "linux"))]
-        let video = VideoTexturePlayer::from_mp4_bytes(
-            gpu,
-            mp4_bytes,
-            tf.header.flags_raw,
-            &resolved_path,
-            cap,
-        );
+
         match video {
             Ok((player, gpu_tex)) => {
                 stats.uncompressed_textures += 1;
@@ -15655,10 +15732,6 @@ fn try_load_or_cache_texture(
                 return Some(arc);
             }
             Err(err) => {
-                #[cfg(not(any(windows, target_os = "linux")))]
-                {
-                    stats.unsupported_video_texture = Some(format!("{tex_ref}: {err}"));
-                }
                 tracing::warn!(
                     texture = %tex_ref,
                     error = %err,
@@ -15674,6 +15747,19 @@ fn try_load_or_cache_texture(
                 stats.bc_textures += 1;
             } else {
                 stats.uncompressed_textures += 1;
+            }
+            if stats.hidden_inputs.contains(&canonical_key)
+                && can_defer_still(&gpu_tex, &tf, bytes.len())
+                && stats.can_park(bytes.len())
+            {
+                stats.cold_stills.insert(
+                    canonical_key.clone(),
+                    ColdStill {
+                        encoded: Cell::new(bytes.into_owned()),
+                        path: resolved_path,
+                        limit: max_uncompressed_dim,
+                    },
+                );
             }
             let arc = Arc::new(gpu_tex);
             tex_cache.insert(canonical_key, Arc::clone(&arc));
@@ -17691,6 +17777,70 @@ void main() {
     }
 
     #[test]
+    fn a_hidden_still_is_restored_once_unless_it_has_another_reader() {
+        let gpu = headless_gpu();
+        let tex = build_synthetic_tex_v3(
+            0,
+            0,
+            1024,
+            1024,
+            1024,
+            1024,
+            -1,
+            true,
+            &[34, 201, 55, 255].repeat(1024 * 1024),
+        );
+        let mut doc = serde_json::json!({
+            "general":{"clearcolor":"0 0 0", "orthogonalprojection":{"width":64,"height":64}},
+            "objects":[{"id":1,"name":"Hidden","image":"models/bg.json","origin":"32 32 0","size":"64 64",
+                "visible":{"value":false,"script":"export function update(){return engine.runtime > 0.5;}"}}]
+        });
+        for shared in [false, true] {
+            if shared {
+                doc["objects"].as_array_mut().unwrap().push(serde_json::json!({"id":2,"name":"Shared","image":"models/bg.json","origin":"32 32 0","size":"64 64"}));
+            }
+            let json = doc.to_string();
+            let renderer = load_test_scene(
+                &gpu,
+                &[
+                    ("scene.json", json.as_bytes()),
+                    ("models/bg.json", br#"{"material":"materials/bg.json"}"#),
+                    (
+                        "materials/bg.json",
+                        br#"{"passes":[{"shader":"test_copy","textures":["bg"]}]}"#,
+                    ),
+                    ("shaders/test_copy.vert", FALLBACK_SPRITE_VERT_WE.as_bytes()),
+                    ("shaders/test_copy.frag", LAYER_COPY_FRAG_WE.as_bytes()),
+                    ("materials/bg.tex", &tex),
+                ],
+            );
+            let SceneNode::Image(layer) = &renderer.nodes[0] else {
+                panic!()
+            };
+            let cold = layer.passes[0].deferred.as_ref();
+            assert_eq!(cold.is_none(), shared);
+            for t in [0.1, 0.6, 1.1] {
+                let pixels = renderer.render_to_rgba(&gpu, 64, 64, t, None).unwrap();
+                let expected = if shared || t > 0.5 {
+                    [34, 201, 55]
+                } else {
+                    [0; 3]
+                };
+                assert_eq!(&pixels[(32 * 64 + 32) * 4..][..3], &expected);
+                if let Some(input) = cold {
+                    assert_eq!(input.resident.get().is_some(), t > 0.5);
+                    if t > 0.5 {
+                        let DeferredSource::Still(still) = &input.source else {
+                            panic!()
+                        };
+                        assert!(still.encoded.take().is_empty());
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn layers_share_animations_reduced_to_their_size_on_screen() {
         let gpu = headless_gpu();
         // A page with two frames of 160x160: one red, one green.
@@ -18966,7 +19116,11 @@ void main() {
                         if live {
                             animated
                         } else {
-                            LAYER_COPY_FRAG_WE.as_bytes()
+                            br#"uniform vec2 g_TexelSize;
+                                uniform float u_blend;
+                                uniform sampler2D g_Texture0;
+                                varying vec2 v_TexCoord;
+                                void main(){gl_FragColor=texSample2D(g_Texture0,v_TexCoord+u_blend*g_TexelSize);}"#
                         },
                     ),
                 ],

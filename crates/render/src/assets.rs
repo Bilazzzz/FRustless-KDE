@@ -548,7 +548,6 @@ fn find_asset_file(root: &Path, relative: &str) -> Option<PathBuf> {
         return Some(exact);
     }
 
-    #[cfg(target_os = "linux")]
     {
         // WE assets were authored on case-insensitive Windows filesystems. Only inspect
         // the immediate directory when an exact component is missing; reject ambiguity.
@@ -573,8 +572,6 @@ fn find_asset_file(root: &Path, relative: &str) -> Option<PathBuf> {
         }
         path.is_file().then_some(path)
     }
-    #[cfg(not(target_os = "linux"))]
-    None
 }
 
 /// Finds the `.pkg` archive inside a scene wallpaper directory.
@@ -815,7 +812,6 @@ mod tests {
         assert_eq!(bytes, b"SPACEDTEX");
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
     fn loose_assets_match_case_insensitively_without_discarding_exact_paths() {
         let unique = std::time::SystemTime::now()

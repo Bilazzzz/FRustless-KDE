@@ -50,7 +50,7 @@ typedef struct {
     AVCodecContext *codec;
     AVPacket *pkt;
     AVFrame *frame, *mapped;
-    int index, draining;
+    int index, draining, direct;
     int width, height;
     double tick, duration, interval, pts;
 } Decoder;
@@ -77,7 +77,7 @@ static enum AVPixelFormat va_only(AVCodecContext *ctx, const enum AVPixelFormat 
     return AV_PIX_FMT_NONE;
 }
 
-Decoder *fr_va_open(int fd, const char *node, int width, int height, double *duration) {
+Decoder *fr_va_open(int fd, const char *node, int width, int height, double *duration, int direct) {
     pthread_once(&once, load);
     if (!available || width < 32 || width > 4096 || width % 32 || height < 2 || height > 4096 ||
         height % 2) {
@@ -137,6 +137,7 @@ Decoder *fr_va_open(int fd, const char *node, int width, int height, double *dur
         }
     }
 #endif
+    d->direct = direct;
     d->width = width;
     d->height = height;
     d->index = s->index;
@@ -214,10 +215,38 @@ static int need_seek(Decoder *d, double seconds, double epsilon) {
            key->timestamp * d->tick > d->pts + epsilon;
 }
 
-// Return 1 for a new frame, 0 if the previously published frame still covers
-// the clock, -1 to switch to libmpv. Never assume the TEX hint matches the bitstream.
-int fr_va_at(Decoder *d, double seconds, uint8_t *out, size_t len) {
-    if (len != (size_t)d->width * d->height || !(seconds >= 0 && seconds < d->duration)) {
+// A direct mapping avoids Mesa's additional linear NV12 image on AMD.
+// It is optional even on a supported GPU: reject unexpected layouts before
+// dereferencing either plane and retry the same surface via the copying map.
+static int map_nv12(Decoder *d, int flags) {
+    AVFrame *cpu = d->mapped;
+    cpu->format = AV_PIX_FMT_NV12;
+    cpu->width = d->width;
+    cpu->height = d->height;
+    if (p_av_hwframe_map(cpu, d->frame, AV_HWFRAME_MAP_READ | flags) < 0 ||
+        cpu->format != AV_PIX_FMT_NV12 || cpu->width != d->width || cpu->height != d->height ||
+        cpu->linesize[0] < d->width || cpu->linesize[1] < d->width || !cpu->data[0] ||
+        !cpu->data[1]) {
+        p_av_frame_unref(cpu);
+        return 0;
+    }
+    return 1;
+}
+
+static int map_surface(Decoder *d) {
+    if (d->direct) {
+        if (map_nv12(d, AV_HWFRAME_MAP_DIRECT)) {
+            return 1;
+        }
+        d->direct = 0;
+    }
+    return map_nv12(d, 0) ? 1 : -1;
+}
+
+// Return 1 for a mapped frame (must call fr_va_read), 0 if the previous frame
+// still covers the clock, -1 to switch to libmpv. No output storage needed yet.
+int fr_va_at(Decoder *d, double seconds) {
+    if (d->mapped->data[0] || !(seconds >= 0 && seconds < d->duration)) {
         return -1;
     }
     // The renderer supplies f32 seconds. Tolerate rounding, but not a full
@@ -269,24 +298,21 @@ int fr_va_at(Decoder *d, double seconds, uint8_t *out, size_t len) {
         if (seconds + epsilon >= pts + d->interval && pts + d->interval + epsilon < d->duration) {
             continue;
         }
-        // Keep only the empty descriptor between frames. Release the mapped
-        // storage and our own surface reference immediately after conversion;
-        // reference pictures in the codec's DPB remain entirely codec-owned.
-        AVFrame *cpu = d->mapped;
-        cpu->format = AV_PIX_FMT_NV12;
-        cpu->width = f->width;
-        cpu->height = f->height;
-        if (p_av_hwframe_map(cpu, f, AV_HWFRAME_MAP_READ) < 0 || cpu->format != AV_PIX_FMT_NV12 ||
-            cpu->width != d->width || cpu->height != d->height || cpu->linesize[0] < d->width ||
-            cpu->linesize[1] < d->width || !cpu->data[0] || !cpu->data[1]) {
-            p_av_frame_unref(cpu);
-            return -1;
-        }
-        half_nv12(cpu->data[0], cpu->linesize[0], cpu->data[1], cpu->linesize[1], d->width,
-                  d->height, f->chroma_location == AVCHROMA_LOC_LEFT, out);
-        p_av_frame_unref(cpu);
-        p_av_frame_unref(f);
-        return 1;
+        return map_surface(d);
     }
     return -1;
+}
+
+// Release the mapping and our own surface reference immediately after conversion.
+// Reference pictures in the codec's DPB remain entirely codec-owned.
+int fr_va_read(Decoder *d, uint8_t *out, size_t len) {
+    AVFrame *cpu = d->mapped;
+    if (!cpu->data[0] || !out || len != (size_t)d->width * d->height) {
+        return -1;
+    }
+    half_nv12(cpu->data[0], cpu->linesize[0], cpu->data[1], cpu->linesize[1], d->width,
+              d->height, d->frame->chroma_location == AVCHROMA_LOC_LEFT, out);
+    p_av_frame_unref(cpu);
+    p_av_frame_unref(d->frame);
+    return 0;
 }

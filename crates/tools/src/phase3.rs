@@ -1,5 +1,5 @@
-//! Phase 3 CLI subcommands: `run-web` (multi-monitor WebView2 wallpaper host)
-//! and `test-web-shim` (live WebView2 + WE JS API verification on synthetic 24H2 host).
+//! Phase 3 CLI subcommands: `run-web` (multi-monitor WebKitGTK wallpaper host)
+//! and `test-web-shim` (live WebKitGTK + WE JS API verification on a test surface).
 //!
 //! On Linux the views are WebKitGTK windows (see `frame_web`), and waiting runs the GLib loop.
 
@@ -16,7 +16,7 @@ use frame_audio::{
 };
 use frame_desktop_host::{
     DesktopHost, DesktopHostConfig, FullscreenPauseScope, PausePolicy, SurfaceCompositionHint,
-    WallpaperWindow, enable_per_monitor_dpi_awareness,
+    WallpaperWindow,
 };
 use frame_scene::WallpaperType;
 use frame_web::{
@@ -30,7 +30,6 @@ use crate::{has_flag, install_ctrlc_flag, parse_opt_u64_flag, parse_str_flag, pa
 /// `frame-tools run-web <web-dir-or-html> [options]`
 pub fn cmd_run_web(args: &[String]) -> Result<(), String> {
     // SAFETY: a worker runs one command and has started no thread yet.
-    #[cfg(target_os = "linux")]
     unsafe {
         frame_web::isolate_audio_streams();
     }
@@ -57,7 +56,6 @@ pub fn cmd_run_web(args: &[String]) -> Result<(), String> {
     let synthetic = has_flag(flag_args, "--synthetic");
     let devtools = has_flag(flag_args, "--devtools");
 
-    let _ = enable_per_monitor_dpi_awareness();
     let composition_hint = match parse_str_flag(flag_args, "--child-style").unwrap_or("dcomp") {
         "dcomp" => SurfaceCompositionHint::DirectCompositionChild,
         "layered" => SurfaceCompositionHint::LayeredChild,
@@ -118,8 +116,7 @@ pub fn cmd_run_web(args: &[String]) -> Result<(), String> {
     }
 
     let stop = install_ctrlc_flag()?;
-    // Never enable 1000 Hz `WM_INPUT` on the WebView2 STA thread; sample cursor on the paced
-    // tick below so WebView2 COM messages never trigger an unbounded `evaluate_script` storm.
+    // Only relay permitted cursor updates on paced ticks, never on every input event.
     let ready_event = parse_str_flag(flag_args, "--ready-event").map(str::to_string);
     let span_all = has_flag(flag_args, "--span");
     let mut host = DesktopHost::new(DesktopHostConfig {
@@ -180,39 +177,13 @@ pub fn cmd_run_web(args: &[String]) -> Result<(), String> {
     );
 
     // The retiring worker leaves on the ready signal, so do not send it for a blank window.
-    #[cfg(target_os = "linux")]
     if let Some(ev) = ready_event.as_deref() {
         wait_until_presented(&host, &mut views, &stop);
         host.reveal_windows();
         frame_desktop_host::signal_named_event(ev);
         transition.begin();
     }
-    #[cfg(windows)]
-    if let Some(ev) = ready_event.as_deref() {
-        // Wait for WebView2 to finish DOM load + first compositor paint before revealing the
-        // hidden HWND and signaling readiness so switching/flipping Web wallpapers never flashes
-        // an unpainted white WebView2 surface.
-        let wait_start = Instant::now();
-        let mut dom_ready_at: Option<Instant> = None;
-        while !stop.load(Ordering::Acquire) && wait_start.elapsed() < Duration::from_millis(2500) {
-            let _ = host.poll_events(false);
-            if dom_ready_at.is_none()
-                && !views.is_empty()
-                && views.values().all(WebWallpaperView::is_dom_ready)
-            {
-                dom_ready_at = Some(Instant::now());
-            }
-            if let Some(ready_at) = dom_ready_at
-                && ready_at.elapsed() >= Duration::from_millis(120)
-            {
-                break;
-            }
-            host.wait_for_events(15);
-        }
-        host.reveal_windows();
-        frame_desktop_host::signal_named_event(ev);
-        transition.begin();
-    }
+
     frame_desktop_host::lower_process_priority_below_normal();
 
     run_web_event_loop(
@@ -236,31 +207,23 @@ pub fn cmd_run_web(args: &[String]) -> Result<(), String> {
         transition,
     )?;
 
-    // Strict drop order: drop WebView2 controllers BEFORE destroying parent HWNDs!
+    // Strict drop order: release the WebKit views before the parent surfaces.
     drop(views);
     drop(host);
     println!("Stopped web wallpaper cleanly. Desktop surface restored.");
     Ok(())
 }
 
-/// Live WebView2 smoke test on `Synthetic24h2Host` verifying `https://frame.localhost/`,
+/// Live WebKitGTK smoke test verifying local page loading,
 /// preload shim injection, `domReady` IPC, audio/media/property dispatch, and clean teardown.
 pub fn cmd_test_web_shim(args: &[String]) -> Result<(), String> {
     // SAFETY: a worker runs one command and has started no thread yet.
-    #[cfg(target_os = "linux")]
     unsafe {
         frame_web::isolate_audio_streams();
     }
     let seconds = parse_u64_flag(args, "--seconds", 3);
-    #[cfg(windows)]
-    let tmp = std::env::temp_dir().join("frustless_kde_web_shim_smoke");
-    #[cfg(windows)]
-    let _ = fs::remove_dir_all(&tmp);
-    #[cfg(windows)]
-    fs::create_dir_all(&tmp).map_err(|e| format!("failed to create temp dir: {e}"))?;
-    #[cfg(target_os = "linux")]
+
     let tmp_guard = PrivateTempDir::create()?;
-    #[cfg(target_os = "linux")]
     let tmp = tmp_guard.0.clone();
 
     let html = r#"<!doctype html>
@@ -316,7 +279,7 @@ body { margin: 0; background: #101828; color: #e2e8f0; font-family: sans-serif; 
         pause_policy: PausePolicy::disabled(),
         enable_raw_mouse_input: false,
         // Linux has no synthetic host; its ordinary windows stay unmapped.
-        synthetic_host: cfg!(windows),
+        synthetic_host: false,
         target_monitor: None,
         ..DesktopHostConfig::default()
     })
@@ -384,16 +347,11 @@ body { margin: 0; background: #101828; color: #e2e8f0; font-family: sans-serif; 
     drop(host);
     let _ = fs::remove_dir_all(&tmp);
 
-    let engine = if cfg!(windows) {
-        "WebView2"
-    } else {
-        "WebKitGTK"
-    };
+    let engine = "WebKitGTK";
     println!(
         "{engine} live shim smoke test completed in {:.2}s: dom_ready={saw_dom_ready}, random_file_ipc={saw_random_req}, pushed_audio_and_media={pushed_live_events}",
         start.elapsed().as_secs_f32()
     );
-    #[cfg(target_os = "linux")]
     if !(saw_dom_ready && saw_random_req) {
         return Err("the WE shim never reported back".to_string());
     }
@@ -401,10 +359,8 @@ body { margin: 0; background: #101828; color: #e2e8f0; font-family: sans-serif; 
 }
 
 /// A new directory only this user can enter, removed on drop.
-#[cfg(target_os = "linux")]
 struct PrivateTempDir(std::path::PathBuf);
 
-#[cfg(target_os = "linux")]
 impl PrivateTempDir {
     /// Creates a directory with an unpredictable name in `XDG_RUNTIME_DIR` (else the temp dir).
     fn create() -> Result<Self, String> {
@@ -432,27 +388,14 @@ impl PrivateTempDir {
     }
 }
 
-#[cfg(target_os = "linux")]
 impl Drop for PrivateTempDir {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
 }
 
-/// Creates the web view for `win`: a WebView2 child of its `HWND`.
-#[cfg(windows)]
-fn build_view(
-    _host: &DesktopHost,
-    win: &WallpaperWindow,
-    cfg: WebWallpaperConfig,
-    _interactive: bool,
-) -> frame_web::error::Result<WebWallpaperView> {
-    WebWallpaperView::build_for_window(win, cfg)
-}
-
 /// Creates the web view for the monitor of `win`: a window of its own, since a Wayland surface
 /// cannot be a parent.
-#[cfg(target_os = "linux")]
 fn build_view(
     host: &DesktopHost,
     win: &WallpaperWindow,
@@ -460,15 +403,12 @@ fn build_view(
     interactive: bool,
 ) -> frame_web::error::Result<WebWallpaperView> {
     let monitor = win.monitor();
-    let logical = |v: i32| (f64::from(v) * 96.0 / f64::from(monitor.dpi_x.max(48))).round() as i32;
     let settings =
         frame_scene::AppSettings::load_or_default(&frame_scene::AppSettings::default_path())
             .unwrap_or_default();
     let target = frame_web::LinuxMonitorTarget {
         connector: monitor.device_name.clone(),
-        logical_origin: (logical(monitor.bounds.left), logical(monitor.bounds.top)),
         private_display: host.embed_target().private_display.clone(),
-        layer_shell: host.embed_target().mode == frame_desktop_host::EmbeddingMode::WlrLayerShell,
         interactive,
         allow_web_redirects: settings.allow_web_redirects,
     };
@@ -476,7 +416,6 @@ fn build_view(
 }
 
 /// Waits, at most five seconds, until every view has loaded its page and drawn a frame.
-#[cfg(target_os = "linux")]
 fn wait_until_presented(
     host: &DesktopHost,
     views: &mut HashMap<String, WebWallpaperView>,
@@ -497,27 +436,10 @@ fn wait_until_presented(
     eprintln!("Web wallpaper not presented yet; signalling ready anyway.");
 }
 
-/// Longest one wait lasts while every monitor is paused; a pause signal ends it early.
-#[cfg(windows)]
-const PAUSED_WAIT_MS: u32 = 500;
 /// On Linux the wait cannot see pause signals, so it is short: the rate at which the host's own
 /// paused wait already wakes.
-#[cfg(target_os = "linux")]
 const PAUSED_WAIT_MS: u32 = 50;
 
-/// Waits for host events or `timeout_ms`.
-#[cfg(windows)]
-fn wait_for_events(host: &DesktopHost, timeout_ms: u32) {
-    host.wait_for_events(timeout_ms);
-}
-
-/// Waits for the next tick without the unevenness of a millisecond wait.
-#[cfg(windows)]
-fn wait_for_tick(host: &DesktopHost, timeout: Duration) {
-    host.wait_for_frame(timeout);
-}
-
-#[cfg(target_os = "linux")]
 fn wait_for_tick(host: &DesktopHost, timeout: Duration) {
     wait_for_events(
         host,
@@ -526,7 +448,6 @@ fn wait_for_tick(host: &DesktopHost, timeout: Duration) {
 }
 
 /// Runs GTK and WebKit for `timeout_ms`; the host reads its events on the next poll.
-#[cfg(target_os = "linux")]
 fn wait_for_events(_host: &DesktopHost, timeout_ms: u32) {
     frame_web::pump_events_for(Duration::from_millis(u64::from(timeout_ms)));
 }
@@ -579,7 +500,7 @@ fn run_web_event_loop(
     let start = Instant::now();
     let pause_poll_interval = Duration::from_millis(500);
     let mut last_pause_check = Instant::now();
-    // Cap JS IPC ticks (cursor/audio/media) to <= 30 Hz regardless of how frequently WebView2's
+    // Cap JS IPC ticks (cursor/audio/media) to <= 30 Hz regardless of how frequently WebKitGTK's
     // internal Chromium COM messages wake the Win32 message queue — prevents IPC feedback storms
     // while letting Chromium's own `requestAnimationFrame` run natively at display refresh.
     let ipc_hz = target_fps.clamp(1, 30);
@@ -607,7 +528,7 @@ fn run_web_event_loop(
             break;
         }
 
-        // Pump Win32 & WebView2 STA messages until `next_tick` without firing JS IPC early.
+        // Pump GLib and WebKit messages until `next_tick` without firing JS IPC early.
         let events = loop {
             if stop.load(Ordering::Acquire) {
                 break 'web_loop;
@@ -755,22 +676,17 @@ fn run_web_event_loop(
         next_tick = (next_tick + active_tick).max(now);
 
         let mut repin_behind_icons = false;
-        let (lbutton_down, lbutton_pressed) = host.poll_left_mouse_button();
-        #[cfg(windows)]
-        let wheel = host.take_raw_wheel();
-        #[cfg(windows)]
-        let mut over_desktop = false;
-        if let Some(cursor) = host.sample_cursor_now()
+        let (lbutton_down, lbutton_pressed) = if interactive {
+            host.poll_left_mouse_button()
+        } else {
+            (false, false)
+        };
+
+        if interactive
+            && let Some(cursor) = host.sample_cursor_now()
             && let Some(view) = views.get(&cursor.monitor_device)
             && !view.is_paused()
         {
-            #[cfg(windows)]
-            {
-                over_desktop = cursor.over_desktop;
-                if wheel != 0 && cursor.over_desktop && !frame_desktop_host::ctrl_is_down() {
-                    view.forward_mouse_wheel(cursor.local_px.0, cursor.local_px.1, wheel);
-                }
-            }
             let pressed_down = cursor.over_desktop
                 && ((lbutton_down && !prev_lbutton_down)
                     || (!prev_lbutton_down && lbutton_pressed));
@@ -778,7 +694,7 @@ fn run_web_event_loop(
             let released_up = !lbutton_down && prev_lbutton_down;
 
             if pressed_down {
-                // Ensure Chromium's hover target is updated at the exact click coordinate before
+                // Ensure the page's hover target is updated at the exact click coordinate before
                 // dispatching `mousePressed` (required by WebGL raycast/drag canvases like Elastic Man).
                 let _ =
                     view.forward_mouse_move_with_buttons(cursor.local_px.0, cursor.local_px.1, 0);
@@ -836,14 +752,8 @@ fn run_web_event_loop(
             prev_lbutton_down = lbutton_down;
         }
         // The wheel is listened for only while the pointer is over the wallpaper.
-        #[cfg(windows)]
-        host.capture_wheel(over_desktop);
-        #[cfg(windows)]
-        if repin_behind_icons {
-            host.ensure_behind_icons();
-        }
+
         // Linux windows are kept behind the desktop by the compositor.
-        #[cfg(not(windows))]
         let _ = repin_behind_icons;
 
         if let Some(ref audio) = audio_capture

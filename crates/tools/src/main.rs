@@ -1,20 +1,15 @@
 //! Developer CLI utilities (desktop embedding probes, GPU swapchain
 //! benchmarks, Phase 1 animated color runner, Phase 2 video runner, and future format tools).
 
-#[cfg(any(windows, target_os = "linux"))]
 mod audio_owner;
-#[cfg(windows)]
-mod clone_show;
-#[cfg(target_os = "linux")]
+
 mod linux;
 mod live2d;
-#[cfg(any(windows, target_os = "linux"))]
 mod music;
-#[cfg(any(windows, target_os = "linux"))]
 mod own_music;
-#[cfg(any(windows, all(target_os = "linux", not(feature = "split-web"))))]
+#[cfg(not(feature = "split-web"))]
 mod phase3;
-#[cfg(all(target_os = "linux", feature = "split-web"))]
+#[cfg(feature = "split-web")]
 #[path = "web_exec.rs"]
 mod phase3;
 mod worker;
@@ -22,66 +17,44 @@ use worker::*;
 mod phase4a;
 mod phase4b;
 mod phase5;
-#[cfg(any(windows, target_os = "linux"))]
 mod play_limit;
 mod present_stall;
-#[cfg(windows)]
-mod stall_watch;
-#[cfg(target_os = "linux")]
+
 mod still_picture;
-#[cfg(any(windows, target_os = "linux"))]
 mod stream;
 mod transition;
 
-#[cfg(any(windows, target_os = "linux"))]
 use std::collections::HashMap;
 use std::env;
-#[cfg(any(windows, target_os = "linux"))]
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-#[cfg(any(windows, target_os = "linux"))]
 use std::sync::Arc;
-#[cfg(any(windows, target_os = "linux"))]
 use std::sync::atomic::Ordering;
-#[cfg(any(windows, target_os = "linux"))]
 use std::thread;
-#[cfg(any(windows, target_os = "linux"))]
 use std::time::{Duration, Instant};
 
-#[cfg(any(windows, target_os = "linux"))]
 use frame_audio::OtherAudioMonitor;
-#[cfg(any(windows, target_os = "linux"))]
 use frame_desktop_host::{
     DesktopHost, DesktopHostConfig, FullscreenPauseScope, PausePolicy, SurfaceCompositionHint,
     WallpaperWindow,
 };
-#[cfg(windows)]
-use frame_desktop_host::{
-    MonitorInfo, PixelRect, Synthetic24h2Host, enable_per_monitor_dpi_awareness,
-    enumerate_monitors, inspect_desktop_hierarchy, list_top_level_shell_windows,
-    probe_and_prepare_desktop, refresh_desktop_surface,
-};
-#[cfg(any(windows, target_os = "linux"))]
+
 use frame_render::{
-    AnimatedColorPipeline, Dx12PresentationMode, GpuContext, GpuContextConfig, GpuPowerProfile,
+    AnimatedColorPipeline, GpuContext, GpuContextConfig, GpuPowerProfile,
     GraphicsBackendPreference, MonitorSurface,
 };
-#[cfg(any(windows, target_os = "linux"))]
 use frame_scene::WallpaperProject;
-#[cfg(any(windows, target_os = "linux"))]
 use frame_video::{
     MpvLibrary, MpvRenderBackend, VideoPlayer, VideoPlayerConfig, VideoScaleMode,
     VideoScalingQuality,
 };
 
 /// Bind each player to its own output, including after monitor hotplug.
-#[cfg(any(windows, target_os = "linux"))]
 fn attach_video(
     lib: &Arc<MpvLibrary>,
     win: &WallpaperWindow,
     config: VideoPlayerConfig,
 ) -> frame_video::Result<VideoPlayer> {
-    #[cfg(target_os = "linux")]
     let config = VideoPlayerConfig {
         plasma_shm: win.plasma_shm_target(),
         ..config
@@ -94,10 +67,7 @@ fn main() -> ExitCode {
     install_panic_hook();
 
     // A video library that cannot load must end in our own message, not in a Windows box (#167).
-    #[cfg(windows)]
-    frame_desktop_host::system::suppress_loader_error_dialogs();
 
-    #[cfg(target_os = "linux")]
     worker::linux::init_logging();
 
     // Lossy, so that a file name that is not Unicode is reported as missing instead of a panic.
@@ -108,32 +78,15 @@ fn main() -> ExitCode {
     let cmd = args.first().map(String::as_str).unwrap_or("help");
 
     let result = match cmd {
-        #[cfg(windows)]
-        "probe-desktop" => cmd_probe_desktop(),
-        #[cfg(target_os = "linux")]
         "probe-desktop" => linux::cmd_probe_desktop(),
-        #[cfg(windows)]
-        "test-gdi-embed" => {
-            let secs = parse_u64_flag(&args[1..], "--seconds", 2);
-            cmd_test_gdi_embed(secs)
-        }
-        #[cfg(windows)]
-        "bench-wgpu-24h2" => cmd_bench_wgpu_24h2(),
-        #[cfg(any(windows, target_os = "linux"))]
+
         "run-color" => cmd_run_color(&args[1..]),
-        #[cfg(any(windows, target_os = "linux"))]
         "run-video" => cmd_run_video(&args[1..]),
-        #[cfg(target_os = "linux")]
         "still-frame" => still_picture::cmd_still_frame(&args[1..]),
-        #[cfg(any(windows, target_os = "linux"))]
         "video-thumb" => cmd_video_thumb(&args[1..]),
-        #[cfg(any(windows, target_os = "linux"))]
         "run-stream" => stream::cmd_run_stream(&args[1..]),
-        #[cfg(any(windows, target_os = "linux"))]
         "probe-libmpv" => stream::cmd_probe_libmpv(&args[1..]),
-        #[cfg(windows)]
-        "bench-video" => cmd_bench_video(&args[1..]),
-        #[cfg(target_os = "linux")]
+
         "bench-video" => linux::cmd_bench_video(&args[1..]),
         "pkg-extract" => phase4a::cmd_pkg_extract(&args[1..]),
         "tex-to-png" => phase4a::cmd_tex_to_png(&args[1..]),
@@ -141,44 +94,26 @@ fn main() -> ExitCode {
         "shader-audit" => phase4a::cmd_shader_audit(&args[1..]),
         "render-scene" => phase4b::cmd_render_scene(&args[1..]),
         "compare" => phase4b::cmd_compare(&args[1..]),
-        #[cfg(any(windows, target_os = "linux"))]
         "run-scene" => phase4b::cmd_run_scene(&args[1..]),
         "render-live2d" => live2d::cmd_render_live2d(&args[1..]),
-        #[cfg(any(windows, target_os = "linux"))]
         "run-live2d" => live2d::cmd_run_live2d(&args[1..]),
-        #[cfg(any(windows, target_os = "linux"))]
         "run-music" => music::cmd_run_music(&args[1..]),
-        #[cfg(any(windows, target_os = "linux"))]
         "run-web" => phase3::cmd_run_web(&args[1..]),
-        #[cfg(any(windows, target_os = "linux"))]
         "test-web-shim" => phase3::cmd_test_web_shim(&args[1..]),
-        #[cfg(any(windows, target_os = "linux"))]
         "probe-audio" => cmd_probe_audio(&args[1..]),
         "list-library" => phase5::cmd_list_library(&args[1..]),
         "show-config" => phase5::cmd_show_config(&args[1..]),
-        #[cfg(windows)]
-        "run-app" => phase5::cmd_run_app(&args[1..]),
-        #[cfg(any(windows, target_os = "linux"))]
+
         "run-wallpaper" => phase5::cmd_run_wallpaper(&args[1..]),
-        #[cfg(windows)]
-        "icon-guard" => cmd_icon_guard(&args[1..]),
-        #[cfg(all(not(windows), not(target_os = "linux")))]
-        "probe-desktop" | "test-gdi-embed" | "bench-wgpu-24h2" | "run-color" | "run-video"
-        | "video-thumb" | "bench-video" | "run-scene" | "run-live2d" | "run-music" | "run-web"
-        | "test-web-shim" | "probe-audio" | "run-app" | "run-wallpaper" => Err(format!(
-            "{cmd} is unsupported on this platform; only headless commands are available"
-        )),
-        #[cfg(target_os = "linux")]
+
         "test-gdi-embed" => Err(format!(
             "{cmd} is unsupported on this platform: GDI is Windows-only (use `run-color` to test \
              wallpaper placement)"
         )),
-        #[cfg(target_os = "linux")]
         "bench-wgpu-24h2" => Err(format!(
             "{cmd} is unsupported on this platform: it compares Windows 11 24H2 swapchain styles; \
              Linux always renders with Vulkan on Wayland"
         )),
-        #[cfg(target_os = "linux")]
         "run-app" => Err(format!(
             "{cmd} is unsupported on this platform. {}",
             linux::APP_UNSUPPORTED
@@ -197,269 +132,10 @@ fn main() -> ExitCode {
     finish(result)
 }
 
-#[cfg(windows)]
-fn cmd_probe_desktop() -> Result<(), String> {
-    let dpi_set = enable_per_monitor_dpi_awareness();
-    println!("PerMonitorV2 DPI awareness enabled: {dpi_set}");
-
-    let monitors = enumerate_monitors().map_err(|e| e.to_string())?;
-    println!("Active monitors ({}):", monitors.len());
-    for m in &monitors {
-        println!(
-            "  {} [primary={}] bounds=({}, {})..({}, {}) [{}x{}] dpi={}x{} ({:.0}%)",
-            m.device_name,
-            m.is_primary,
-            m.bounds.left,
-            m.bounds.top,
-            m.bounds.right,
-            m.bounds.bottom,
-            m.bounds.width(),
-            m.bounds.height(),
-            m.dpi_x,
-            m.dpi_y,
-            m.scale_factor() * 100.0
-        );
-    }
-
-    let (total_top, shell_wins) = list_top_level_shell_windows();
-    println!("\nTop-level windows visible: {total_top}");
-    for (hwnd, cls) in &shell_wins {
-        println!("  0x{hwnd:X} {cls}");
-    }
-
-    println!("\n--- Before 0x052C ---");
-    let before = inspect_desktop_hierarchy().map_err(|e| e.to_string())?;
-    print!("{before}");
-
-    println!("\n--- After probe_and_prepare_desktop() ---");
-    let target = probe_and_prepare_desktop().map_err(|e| e.to_string())?;
-    println!("Selected embedding mode: {:?}", target.mode);
-    println!("Target parent HWND: 0x{:X}", target.parent_hwnd.0 as isize);
-    println!(
-        "Target insert_after HWND: {:?}",
-        target
-            .insert_after_hwnd
-            .map(|h| format!("0x{:X}", h.0 as isize))
-    );
-    print!("{}", target.snapshot);
-    Ok(())
-}
-
-#[cfg(windows)]
-fn cmd_test_gdi_embed(seconds: u64) -> Result<(), String> {
-    let _ = enable_per_monitor_dpi_awareness();
-    let monitors = enumerate_monitors().map_err(|e| e.to_string())?;
-    let target = probe_and_prepare_desktop().map_err(|e| e.to_string())?;
-
-    println!(
-        "Embedding {} GDI test window(s) via {:?} for {seconds}s...",
-        monitors.len(),
-        target.mode
-    );
-
-    let mut windows = Vec::with_capacity(monitors.len());
-    for (idx, mon) in monitors.into_iter().enumerate() {
-        let win =
-            WallpaperWindow::create_embedded(mon, &target, SurfaceCompositionHint::LayeredChild)
-                .map_err(|e| e.to_string())?;
-        let r = if idx % 2 == 0 { 32 } else { 20 };
-        let g = if idx % 2 == 0 { 110 } else { 150 };
-        let b = if idx % 2 == 0 { 180 } else { 110 };
-        win.fill_solid_gdi(r, g, b).map_err(|e| e.to_string())?;
-
-        let state = win.inspect_live_state();
-        println!(
-            "  Monitor {} -> HWND=0x{:X} parent={:?} prev_z={:?} screen_rect={:?} local_rect={:?}",
-            win.monitor().device_name,
-            state.hwnd,
-            state.parent.map(|h| format!("0x{h:X}")),
-            state.prev_in_z_order.map(|h| format!("0x{h:X}")),
-            state.screen_rect,
-            win.local_rect(),
-        );
-        windows.push(win);
-    }
-
-    thread::sleep(Duration::from_secs(seconds));
-    drop(windows);
-    refresh_desktop_surface(target.parent_hwnd);
-    println!("Cleaned up embedded GDI windows and refreshed desktop surface.");
-    Ok(())
-}
-
-#[cfg(windows)]
-fn cmd_bench_wgpu_24h2() -> Result<(), String> {
-    let _ = enable_per_monitor_dpi_awareness();
-    let bounds = PixelRect::new(0, 0, 1280, 720);
-    let synthetic = Synthetic24h2Host::create(bounds).map_err(|e| e.to_string())?;
-    let target = synthetic.as_embed_target();
-
-    let cases = [
-        (
-            "A: DX12 DxgiFromVisual (DirectComposition) + DirectCompositionChild (WS_EX_NOREDIRECTIONBITMAP)",
-            GraphicsBackendPreference::Dx12,
-            Dx12PresentationMode::DirectCompositionVisual,
-            SurfaceCompositionHint::DirectCompositionChild,
-        ),
-        (
-            "B: DX12 DxgiFromVisual (DirectComposition) + LayeredChild (WS_EX_LAYERED)",
-            GraphicsBackendPreference::Dx12,
-            Dx12PresentationMode::DirectCompositionVisual,
-            SurfaceCompositionHint::LayeredChild,
-        ),
-        (
-            "C: DX12 DxgiFromHwnd + LayeredChild (WS_EX_LAYERED)",
-            GraphicsBackendPreference::Dx12,
-            Dx12PresentationMode::HwndSwapchain,
-            SurfaceCompositionHint::LayeredChild,
-        ),
-        (
-            "D: DX12 DxgiFromHwnd + DirectCompositionChild (WS_EX_NOREDIRECTIONBITMAP)",
-            GraphicsBackendPreference::Dx12,
-            Dx12PresentationMode::HwndSwapchain,
-            SurfaceCompositionHint::DirectCompositionChild,
-        ),
-        (
-            "E: Vulkan + LayeredChild (WS_EX_LAYERED)",
-            GraphicsBackendPreference::Vulkan,
-            Dx12PresentationMode::HwndSwapchain,
-            SurfaceCompositionHint::LayeredChild,
-        ),
-    ];
-
-    println!("=== Windows 11 24H2 Swapchain x Child-Style Empirical Matrix ===");
-    println!(
-        "Synthetic 24H2 parent=0x{:X} (WS_EX_NOREDIRECTIONBITMAP), overlay=0x{:X} (WS_EX_LAYERED)\n",
-        synthetic.parent_hwnd_isize(),
-        synthetic.overlay_hwnd_isize()
-    );
-
-    for (label, backend, pres_mode, comp_hint) in cases {
-        println!("[{label}]");
-        let mon = MonitorInfo {
-            device_name: "SYNTHETIC_DISPLAY1".to_string(),
-            handle: 1,
-            bounds,
-            work_area: bounds,
-            dpi_x: 96,
-            dpi_y: 96,
-            is_primary: true,
-        };
-        let win = match WallpaperWindow::create_embedded(mon, &target, comp_hint) {
-            Ok(w) => w,
-            Err(err) => {
-                println!("  FAIL create_embedded: {err}\n");
-                continue;
-            }
-        };
-        let live = win.inspect_live_state();
-        let z_ok = live.parent == Some(synthetic.parent_hwnd_isize())
-            && live.prev_in_z_order == Some(synthetic.overlay_hwnd_isize());
-        println!(
-            "  Embed Z-order behind overlay: {z_ok} (parent={:?}, prev_z={:?})",
-            live.parent.map(|h| format!("0x{h:X}")),
-            live.prev_in_z_order.map(|h| format!("0x{h:X}")),
-        );
-
-        let cfg = GpuContextConfig {
-            backend,
-            dx12_presentation: pres_mode,
-            power_profile: GpuPowerProfile::LowPower,
-            allow_software_fallback: true,
-        };
-        let instance = GpuContext::create_instance(cfg);
-        // SAFETY: `mon_surface` is explicitly dropped before `win` at the end of this iteration.
-        let raw_surface = match unsafe { GpuContext::create_surface_for_window(&instance, &win) } {
-            Ok(s) => s,
-            Err(err) => {
-                println!("  FAIL create_surface: {err}\n");
-                continue;
-            }
-        };
-        let gpu = match GpuContext::new(instance, Some(&raw_surface), cfg) {
-            Ok(g) => g,
-            Err(err) => {
-                println!("  FAIL GpuContext::new: {err}\n");
-                drop(raw_surface);
-                continue;
-            }
-        };
-        let summary = gpu.summary();
-        println!(
-            "  Adapter: {} ({:?}, {:?})",
-            summary.name, summary.backend, summary.device_type
-        );
-
-        let config_preview = match gpu.build_surface_config(&raw_surface, 1280, 720) {
-            Ok(c) => c,
-            Err(err) => {
-                println!("  FAIL build_surface_config: {err}\n");
-                drop(raw_surface);
-                continue;
-            }
-        };
-        let pipeline = AnimatedColorPipeline::new(gpu.device(), config_preview.format);
-        let mut mon_surface = match MonitorSurface::new(
-            &gpu,
-            &pipeline,
-            frame_render::WallpaperTarget::Native(raw_surface),
-            1280,
-            720,
-            0,
-        ) {
-            Ok(s) => s,
-            Err(err) => {
-                println!("  FAIL MonitorSurface::new: {err}\n");
-                continue;
-            }
-        };
-
-        let frames = 30usize;
-        let t0 = Instant::now();
-        let mut render_ok = true;
-        for i in 0..frames {
-            if let Err(err) = mon_surface.render_animated_frame(
-                &gpu,
-                &pipeline,
-                i as f32 * 0.016,
-                Some((0.5, 0.5)),
-            ) {
-                println!("  FAIL render frame {i}: {err}");
-                render_ok = false;
-                break;
-            }
-        }
-        let elapsed = t0.elapsed();
-
-        mon_surface
-            .resize(&gpu, 1920, 1080)
-            .map_err(|e| e.to_string())?;
-        let resize_ok = mon_surface
-            .render_animated_frame(&gpu, &pipeline, 1.0, Some((0.25, 0.75)))
-            .is_ok();
-
-        println!(
-            "  Result: render_ok={render_ok}, resize_ok={resize_ok}, device_lost={}, avg_frame={:.2} ms (format={:?})\n",
-            gpu.is_device_lost(),
-            elapsed.as_secs_f64() * 1000.0 / frames as f64,
-            mon_surface.format()
-        );
-
-        drop(mon_surface);
-        drop(pipeline);
-        drop(gpu);
-        drop(win);
-    }
-
-    Ok(())
-}
-
-#[cfg(any(windows, target_os = "linux"))]
 unsafe fn wallpaper_target(
     instance: &frame_render::Instance,
     window: &frame_desktop_host::WallpaperWindow,
 ) -> frame_render::Result<frame_render::WallpaperTarget> {
-    #[cfg(target_os = "linux")]
     if let Some(target) = window.plasma_shm_target() {
         return Ok(frame_render::WallpaperTarget::Plasma(target));
     }
@@ -468,14 +144,12 @@ unsafe fn wallpaper_target(
         .map(frame_render::WallpaperTarget::Native)
 }
 
-#[cfg(any(windows, target_os = "linux"))]
 struct RenderBundle {
     gpu: GpuContext,
     pipeline: AnimatedColorPipeline,
     surfaces: HashMap<String, MonitorSurface>,
 }
 
-#[cfg(any(windows, target_os = "linux"))]
 impl RenderBundle {
     fn build(host: &DesktopHost, gpu_cfg: GpuContextConfig) -> Result<Self, String> {
         let windows = host.windows();
@@ -563,21 +237,11 @@ impl RenderBundle {
     }
 }
 
-#[cfg(any(windows, target_os = "linux"))]
 fn cmd_run_color(args: &[String]) -> Result<(), String> {
     let fps = parse_u64_flag(args, "--fps", 30).clamp(1, 240);
     let max_seconds = parse_opt_u64_flag(args, "--seconds");
     let synthetic = has_flag(args, "--synthetic");
 
-    let dx12_presentation = match parse_str_flag(args, "--presentation").unwrap_or("visual") {
-        "visual" => Dx12PresentationMode::DirectCompositionVisual,
-        "hwnd" => Dx12PresentationMode::HwndSwapchain,
-        other => {
-            return Err(format!(
-                "invalid --presentation `{other}` (use visual|hwnd)"
-            ));
-        }
-    };
     let composition_hint = match parse_str_flag(args, "--child-style").unwrap_or("dcomp") {
         "dcomp" => SurfaceCompositionHint::DirectCompositionChild,
         "layered" => SurfaceCompositionHint::LayeredChild,
@@ -611,7 +275,7 @@ fn cmd_run_color(args: &[String]) -> Result<(), String> {
     let host_cfg = DesktopHostConfig {
         composition_hint,
         pause_policy,
-        enable_raw_mouse_input: cfg!(windows),
+        enable_raw_mouse_input: false,
         synthetic_host: synthetic,
         target_monitor: parse_str_flag(args, "--monitor").map(str::to_string),
         ..DesktopHostConfig::default()
@@ -620,11 +284,7 @@ fn cmd_run_color(args: &[String]) -> Result<(), String> {
         DesktopHost::new(host_cfg).map_err(|e| host_error(e, parse_str_flag(args, "--monitor")))?;
 
     let gpu_cfg = GpuContextConfig {
-        #[cfg(windows)]
-        backend: GraphicsBackendPreference::Dx12,
-        #[cfg(not(windows))]
         backend: GraphicsBackendPreference::Vulkan,
-        dx12_presentation,
         power_profile: GpuPowerProfile::LowPower,
         allow_software_fallback: true,
     };
@@ -688,10 +348,7 @@ fn cmd_run_color(args: &[String]) -> Result<(), String> {
         }
 
         let elapsed_sec = start.elapsed().as_secs_f32();
-        #[cfg(target_os = "linux")]
         let cursor = host.sample_cursor_now().cloned();
-        #[cfg(windows)]
-        let cursor = host.last_cursor().cloned();
 
         for win in host.windows() {
             let name = &win.monitor().device_name;
@@ -752,7 +409,6 @@ fn cmd_run_color(args: &[String]) -> Result<(), String> {
 /// Monitors owed one frame even while paused: all of them at the start and after every monitor
 /// change, because a new or resized Wayland surface shows nothing (or a stale picture) until it
 /// is painted. Always empty on Windows, where the runners behave as before.
-#[cfg(any(windows, target_os = "linux"))]
 pub(crate) fn unpainted_monitors(host: &DesktopHost) -> std::collections::HashSet<String> {
     if !cfg!(target_os = "linux") {
         return std::collections::HashSet::new();
@@ -764,13 +420,11 @@ pub(crate) fn unpainted_monitors(host: &DesktopHost) -> std::collections::HashSe
 }
 
 /// How long a changed display is given to be drawn again before its memory is given back.
-#[cfg(any(windows, target_os = "linux"))]
 const DISPLAY_SETTLES: Duration = Duration::from_secs(4);
 
 /// Called on every turn of a wallpaper's loop with whether the displays just changed, as they do
 /// when a game takes the screen over. Drawing the wallpaper again pages back in what a pause had
 /// given back, so a little later it is given back once more (#199).
-#[cfg(any(windows, target_os = "linux"))]
 pub(crate) fn trim_after_display_change(changed: bool) {
     thread_local!(static CHANGED_AT: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) });
     let mut changed_at = CHANGED_AT.get();
@@ -782,7 +436,6 @@ pub(crate) fn trim_after_display_change(changed: bool) {
 
 /// Whether it is time for that, keeping in `changed_at` when the last change still to be
 /// answered was. A further change starts the wait again.
-#[cfg(any(windows, target_os = "linux"))]
 fn trim_is_due(changed: bool, now: Instant, changed_at: &mut Option<Instant>) -> bool {
     if changed {
         *changed_at = Some(now);
@@ -795,7 +448,6 @@ fn trim_is_due(changed: bool, now: Instant, changed_at: &mut Option<Instant>) ->
 }
 
 /// A window made while the wallpaper runs shows nothing until it is painted, paused or not.
-#[cfg(any(windows, target_os = "linux"))]
 pub(crate) fn owe_new_windows_a_frame(
     unpainted: &mut std::collections::HashSet<String>,
     diff: &frame_desktop_host::MonitorTopologyDiff,
@@ -803,7 +455,6 @@ pub(crate) fn owe_new_windows_a_frame(
     unpainted.extend(diff.added.iter().map(|m| m.device_name.clone()));
 }
 
-#[cfg(any(windows, target_os = "linux"))]
 fn resolve_video_input(raw_path: &str) -> Result<(PathBuf, Option<String>), String> {
     let path = Path::new(raw_path);
     if path.is_dir() {
@@ -861,48 +512,10 @@ fn resolve_video_input(raw_path: &str) -> Result<(PathBuf, Option<String>), Stri
 }
 
 // Linux always uses the libmpv render API on EGL; only the decoder preference varies.
-#[cfg(target_os = "linux")]
 fn linux_video_backend_label(backend: MpvRenderBackend) -> &'static str {
     match backend {
         MpvRenderBackend::SoftwareFallback => "libmpv/EGL (hwdec=no)",
         _ => "libmpv/EGL (hardware decoding)",
-    }
-}
-
-#[cfg(any(windows, target_os = "linux"))]
-/// `frame-tools icon-guard --pid <ui> --marker <file>`: shows the desktop icons again if the app
-/// that hid them exits while its marker file is still there (#113).
-#[cfg(windows)]
-fn cmd_icon_guard(args: &[String]) -> Result<(), String> {
-    let pid = parse_opt_u64_flag(args, "--pid")
-        .and_then(|pid| u32::try_from(pid).ok())
-        .ok_or_else(|| "missing --pid for `icon-guard`".to_string())?;
-    let marker = parse_str_flag(args, "--marker")
-        .map(Path::new)
-        .ok_or_else(|| "missing --marker for `icon-guard`".to_string())?;
-    frame_desktop_host::icons::wait_for_process_exit(pid);
-    if marker.exists() {
-        frame_desktop_host::icons::set_desktop_icons_visible(true);
-        let _ = std::fs::remove_file(marker);
-    }
-    Ok(())
-}
-
-/// Shrinks videos that are far larger than where they are shown (#126). `shared` is the size of
-/// the one picture a single decode Clone shows everywhere.
-#[cfg(windows)]
-fn fit_players(
-    host: &DesktopHost,
-    players: &HashMap<String, VideoPlayer>,
-    shared: Option<(u32, u32)>,
-) {
-    for win in host.windows() {
-        let monitor = win.monitor();
-        if let Some(player) = players.get(&monitor.device_name) {
-            let (width, height) =
-                shared.unwrap_or_else(|| (monitor.bounds.width(), monitor.bounds.height()));
-            player.fit_to_display(width, height);
-        }
     }
 }
 
@@ -934,7 +547,6 @@ fn cmd_run_video(args: &[String]) -> Result<(), String> {
     let scale_mode = VideoScaleMode::parse(scale_str)
         .ok_or_else(|| format!("invalid --scale `{scale_str}` (use fill|fit|stretch|center)"))?;
 
-    #[cfg(target_os = "linux")]
     if linux::is_animated_webp(&media_path) {
         let page = linux::animated_webp_page(&media_path, scale_str)?;
         let mut web_args = vec![page.to_string_lossy().into_owned()];
@@ -942,12 +554,9 @@ fn cmd_run_video(args: &[String]) -> Result<(), String> {
         return phase3::cmd_run_web(&web_args);
     }
 
-    let backend_str = parse_str_flag(flag_args, "--backend").unwrap_or("gpu-next-zero-copy");
-    let backend = MpvRenderBackend::parse(backend_str).ok_or_else(|| {
-        format!(
-            "invalid --backend `{backend_str}` (use gpu-next-zero-copy|gpu-next-copy|gpu-d3d11|software)"
-        )
-    })?;
+    let backend_str = parse_str_flag(flag_args, "--backend").unwrap_or("auto");
+    let backend = MpvRenderBackend::parse(backend_str)
+        .ok_or_else(|| format!("invalid --backend `{backend_str}` (use auto|hardware|software)"))?;
 
     let volume = parse_str_flag(flag_args, "--volume")
         .and_then(|v| v.parse::<f64>().ok())
@@ -985,16 +594,9 @@ fn cmd_run_video(args: &[String]) -> Result<(), String> {
             .unwrap_or_default();
     let display_ov = saved_settings.display_override_for_path(Path::new(input));
     // Without a pin libmpv takes the default adapter, often the discrete GPU (#114).
-    #[cfg(windows)]
-    let d3d11_adapter = d3d11_adapter.or_else(|| {
-        let high_perf = has_flag(flag_args, "--high-perf") || saved_settings.high_perf_gpu;
-        frame_render::adapter::video_adapter_name(high_perf)
-    });
-    // Only WebView2 takes a CSS filter / transform. libmpv gets the same settings as its own properties.
-    #[cfg(windows)]
-    let css_filter = display_ov.to_css_filter();
-    #[cfg(windows)]
-    let css_transform = display_ov.to_css_transform();
+
+    // Only WebKitGTK takes a CSS filter / transform. libmpv gets the same settings as its own properties.
+
     let pause_policy = if has_flag(flag_args, "--no-pause") || synthetic {
         PausePolicy::disabled()
     } else {
@@ -1002,48 +604,9 @@ fn cmd_run_video(args: &[String]) -> Result<(), String> {
     };
     let watch_other_audio = !muted && !synthetic && saved_settings.mute_on_other_audio;
 
-    #[cfg(windows)]
-    let force_builtin_media = has_flag(flag_args, "--builtin-media");
-    #[cfg(windows)]
-    let mpv_lib = if force_builtin_media || frame_web::is_image_media_path(&media_path) {
-        None
-    } else {
-        MpvLibrary::load(mpv_dll)
-            .inspect_err(|e| {
-                if frame_desktop_host::system::vulkan_is_outdated() {
-                    eprintln!(
-                        "vulkan-1.dll is missing or too old for the video library; update the graphics driver"
-                    );
-                }
-                eprintln!("video library unavailable, using the built-in player: {e}");
-            })
-            .ok()
-    };
     let ready_event = parse_str_flag(flag_args, "--ready-event").map(str::to_string);
     let span_all = has_flag(flag_args, "--span");
-    #[cfg(windows)]
-    let Some(mpv_lib) = mpv_lib else {
-        return run_media_with_builtin_webview(
-            &media_path,
-            project_title.as_deref(),
-            scale_mode,
-            muted,
-            volume,
-            speed,
-            css_filter,
-            css_transform,
-            (display_ov.position_x, display_ov.position_y),
-            composition_hint,
-            pause_policy,
-            watch_other_audio,
-            synthetic,
-            parse_str_flag(flag_args, "--monitor").map(str::to_string),
-            span_all,
-            ready_event.as_deref(),
-            max_seconds,
-            own_music::OwnMusic::start(flag_args, muted || synthetic),
-        );
-    };
+
     let stop = install_ctrlc_flag()?;
 
     // Keep `libmpv` windows visible from creation (`start_hidden: false`): `vo=gpu-next` +
@@ -1095,14 +658,7 @@ fn cmd_run_video(args: &[String]) -> Result<(), String> {
         ..VideoPlayerConfig::default()
     };
 
-    #[cfg(windows)]
-    eprintln!(
-        "match windows wallpaper={} lock screen={}",
-        saved_settings.sync_windows_wallpaper, saved_settings.sync_windows_lockscreen
-    );
-
     // A picture that never changes needs no player in memory.
-    #[cfg(target_os = "linux")]
     if mpv_dll.is_none()
         && still_picture::suits(&media_path, &player_cfg)
         && let Some(pictures) = still_picture::Pictures::draw(&host, &media_path, scale_str)
@@ -1118,56 +674,26 @@ fn cmd_run_video(args: &[String]) -> Result<(), String> {
         };
         return pictures.run(&mut host, session);
     }
-    // Linux has no WebView2 media path: libmpv plays videos, GIFs and all other pictures.
-    #[cfg(target_os = "linux")]
+    // On Plasma libmpv plays videos, GIFs and all other pictures.
     let mpv_lib = MpvLibrary::load(mpv_dll).map_err(|e| e.to_string())?;
 
     let mut players: HashMap<String, VideoPlayer> = HashMap::new();
     // Single-decoder sharing across compatible displays (#85) — active in both Clone mode and
     // `--all-displays` per-monitor workers so 4K video only uses one NVDEC decoder.
-    #[cfg(windows)]
-    let use_single_decode = !has_flag(flag_args, "--no-single-decode")
-        && (has_flag(flag_args, "--single-decode") || saved_settings.single_decode_clone);
-    #[cfg(windows)]
-    let mut clone_show = (use_single_decode
-        && !span_all
-        && clone_show::can_share(
-            &clone_show::display_sizes(&host),
-            scale_mode == VideoScaleMode::Center,
-        ))
-    .then(|| clone_show::CloneShow::new(&host));
-    #[cfg(windows)]
-    let mut single_decode = clone_show.is_some();
-    #[cfg(not(windows))]
+
     let single_decode = false;
-    #[cfg(windows)]
-    if let (Some(show), Some(win)) = (&clone_show, host.windows().first()) {
-        let player = show
-            .compose_player(&mpv_lib, &player_cfg)
-            .map_err(|e| e.to_string())?;
-        player.load_file(&media_path).map_err(|e| e.to_string())?;
-        players.insert(win.monitor().device_name.clone(), player);
-        println!(
-            "Clone mode: one decoder for {} displays.",
-            host.windows().len()
-        );
-    }
+
     // One player per display otherwise.
     for win in host.windows().iter().filter(|_| !single_decode) {
         let player =
             crate::attach_video(&mpv_lib, win, player_cfg.clone()).map_err(|e| e.to_string())?;
-        #[cfg(windows)]
-        {
-            player.fit_to_display(win.monitor().bounds.width(), win.monitor().bounds.height());
-        }
+
         player.load_file(&media_path).map_err(|e| e.to_string())?;
         players.insert(win.monitor().device_name.clone(), player);
     }
 
     let (api_maj, api_min) = mpv_lib.api_version();
-    #[cfg(windows)]
-    let backend_label = format!("{backend:?}");
-    #[cfg(target_os = "linux")]
+
     let backend_label = linux_video_backend_label(backend);
     println!(
         "FRustless-KDE Phase 2 video wallpaper running ({} monitor(s), title={:?}, media=`{}`, libmpv {}.{} from `{}`, backend={}, scale={:?}). Press Ctrl-C to stop.",
@@ -1182,62 +708,11 @@ fn cmd_run_video(args: &[String]) -> Result<(), String> {
     );
 
     // Linux windows map with their first frame (see below), so they are revealed right away.
-    #[cfg(target_os = "linux")]
     if ready_event.is_some() {
         host.reveal_windows();
     }
-    #[cfg(windows)]
-    if let Some(ev) = ready_event.as_deref() {
-        // Wait for mpv to configure its video output and decode the first frame before signaling
-        // readiness so the UI only shows "Applied" once playback is live (#91/#86).
-        let wait_start = Instant::now();
-        while !stop.load(Ordering::Acquire) && wait_start.elapsed() < Duration::from_secs(3) {
-            let _ = host.poll_events(false);
-            // Before the first frame is called ready, so the change is not seen.
-            fit_players(
-                &host,
-                &players,
-                clone_show.as_ref().map(clone_show::CloneShow::size),
-            );
-            let mut all_ready = !players.is_empty();
-            for player in players.values() {
-                let _ = player.drain_events();
-                if !player.is_video_ready() {
-                    all_ready = false;
-                }
-            }
-            let mut refused = false;
-            if let (Some(show), Some(player)) = (clone_show.as_mut(), players.values().next()) {
-                all_ready &= show.update(&host, player);
-                refused = show.is_refused();
-            }
-            if refused {
-                eprintln!("single-decode swapchain refused; falling back to per-monitor players");
-                players.clear();
-                clone_show = None;
-                single_decode = false;
-                for win in host.windows() {
-                    let player = crate::attach_video(&mpv_lib, win, player_cfg.clone())
-                        .map_err(|e| e.to_string())?;
-                    player.fit_to_display(
-                        win.monitor().bounds.width(),
-                        win.monitor().bounds.height(),
-                    );
-                    player.load_file(&media_path).map_err(|e| e.to_string())?;
-                    players.insert(win.monitor().device_name.clone(), player);
-                }
-                continue;
-            }
-            if all_ready {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(15));
-        }
-        frame_desktop_host::signal_named_event(ev);
-        transition.begin();
-    }
+
     // Linux windows map with their first frame, so the ready event waits for it.
-    #[cfg(target_os = "linux")]
     let mut first_frame = linux::FirstFrameGate::new(ready_event.clone(), &media_path);
     frame_desktop_host::lower_process_priority_below_normal();
 
@@ -1250,18 +725,10 @@ fn cmd_run_video(args: &[String]) -> Result<(), String> {
     let mut trimmed_after_load = false;
     let mut audio_owner = audio_owner::AudioOwner::default();
     let mut own_music = own_music::OwnMusic::start(flag_args, muted || synthetic);
-    #[cfg(windows)]
-    let mut stall_watches: HashMap<String, stall_watch::StallWatch> = HashMap::new();
-    #[cfg(windows)]
-    let mut trace = stall_watch::Trace::default();
+
     let mut limits: HashMap<String, play_limit::PlayLimit> = HashMap::new();
     let mut finished: std::collections::HashSet<String> = std::collections::HashSet::new();
     // The manager's replay shortcut rewinds these players; a new process would blink.
-    #[cfg(windows)]
-    let replay = display_ov.stop_after.and_then(|_| {
-        let name = frame_desktop_host::replay_event_name(std::process::id());
-        frame_desktop_host::NamedSignal::create(&name)
-    });
 
     while !stop.load(Ordering::Acquire) {
         transition.tick();
@@ -1282,19 +749,6 @@ fn cmd_run_video(args: &[String]) -> Result<(), String> {
             break;
         }
 
-        #[cfg(windows)]
-        if let Some(show) = clone_show.as_mut()
-            && !events.topology_diff.is_empty()
-        {
-            show.reset();
-            // The one player lives on even if the display it was filed under is gone.
-            if let Some(first) = host.windows().first()
-                && let Some(key) = players.keys().next().cloned()
-                && let Some(player) = players.remove(&key)
-            {
-                players.insert(first.monitor().device_name.clone(), player);
-            }
-        }
         if !events.topology_diff.is_empty() && !single_decode {
             for removed in &events.topology_diff.removed {
                 players.remove(removed);
@@ -1317,11 +771,7 @@ fn cmd_run_video(args: &[String]) -> Result<(), String> {
                 {
                     let player = crate::attach_video(&mpv_lib, win, player_cfg.clone())
                         .map_err(|e| e.to_string())?;
-                    #[cfg(windows)]
-                    player.fit_to_display(
-                        win.monitor().bounds.width(),
-                        win.monitor().bounds.height(),
-                    );
+
                     player.load_file(&media_path).map_err(|e| e.to_string())?;
                     players.insert(added.device_name.clone(), player);
                 }
@@ -1332,7 +782,6 @@ fn cmd_run_video(args: &[String]) -> Result<(), String> {
             .as_ref()
             .is_some_and(OtherAudioMonitor::is_other_app_playing);
         let eff_muted = muted || events.app_rule_mute || other_audio_active;
-        #[cfg(target_os = "linux")]
         first_frame.poll(&players)?;
         let is_paused = |name: &str| {
             if single_decode {
@@ -1346,23 +795,7 @@ fn cmd_run_video(args: &[String]) -> Result<(), String> {
             |name| players.contains_key(name),
             |name| is_paused(name),
         );
-        #[cfg(windows)]
-        if replay
-            .as_ref()
-            .is_some_and(frame_desktop_host::NamedSignal::take)
-        {
-            for (name, player) in &mut players {
-                let again = player
-                    .set_looping(display_ov.stop_after != Some(0))
-                    .and_then(|()| player.rewind());
-                if let Err(err) = again {
-                    eprintln!("Replay warning on {name}: {err}");
-                }
-            }
-            limits.clear();
-            finished.clear();
-            stall_watches.clear();
-        }
+
         for (name, player) in &mut players {
             let _ = player.drain_events();
             let mut should_pause = is_paused(name);
@@ -1399,106 +832,7 @@ fn cmd_run_video(args: &[String]) -> Result<(), String> {
             music.update(events.all_monitors_paused(), eff_muted);
         }
 
-        #[cfg(windows)]
-        {
-            let moved = host.take_moved_behind_icons();
-            if moved > 0 {
-                eprintln!(
-                    "t={:.1}s moved {moved} wallpaper window(s) back behind the icons",
-                    start.elapsed().as_secs_f32()
-                );
-            }
-        }
-        #[cfg(windows)]
-        if trace.due(start.elapsed()) {
-            for (name, player) in &players {
-                let stats = player.query_stats();
-                eprintln!(
-                    "[{name}] t={}s position={:?} pause={:?} fps={:?} dropped={:?} decoder/delayed/mistimed={:?} hwdec={:?} in_front={:?}",
-                    start.elapsed().as_secs(),
-                    player.position_secs(),
-                    events.pause_states.get(name),
-                    stats.estimated_fps,
-                    stats.dropped_frames,
-                    player.late_frames(),
-                    stats.active_hwdec,
-                    host.classes_in_front(name),
-                );
-            }
-        }
-
         // A video that stops moving is built again, which pause and play did by hand (#91).
-        #[cfg(windows)]
-        for win in host.windows() {
-            let name = &win.monitor().device_name;
-            let Some(player) = players.get(name) else {
-                continue;
-            };
-            // A video that has stopped on purpose is not a stuck one.
-            let playing = !is_paused(name)
-                && !finished.contains(name)
-                && player.duration_secs().is_some_and(|secs| secs >= 1.0);
-            let position = player.position_secs();
-            let watch = stall_watches.entry(name.clone()).or_default();
-            if !watch.needs_rebuild(Instant::now(), playing, position) {
-                continue;
-            }
-            eprintln!(
-                "[{name}] video stopped at {position:?} s, building the player again: {:?}",
-                player.query_stats()
-            );
-            players.remove(name);
-            let rebuilt = if let Some(show) = clone_show.as_mut() {
-                show.reset();
-                show.compose_player(&mpv_lib, &player_cfg)
-                    .and_then(|player| player.load_file(&media_path).map(|()| player))
-            } else {
-                crate::attach_video(&mpv_lib, win, player_cfg.clone()).and_then(|player| {
-                    player.fit_to_display(
-                        win.monitor().bounds.width(),
-                        win.monitor().bounds.height(),
-                    );
-                    player.load_file(&media_path).map(|()| player)
-                })
-            };
-            match rebuilt {
-                Ok(player) => {
-                    players.insert(name.clone(), player);
-                }
-                Err(err) => eprintln!("[{name}] could not build the player again: {err}"),
-            }
-        }
-
-        #[cfg(windows)]
-        fit_players(
-            &host,
-            &players,
-            clone_show.as_ref().map(clone_show::CloneShow::size),
-        );
-        #[cfg(windows)]
-        {
-            let mut refused = false;
-            if let (Some(show), Some(player)) = (clone_show.as_mut(), players.values().next()) {
-                let _ = show.update(&host, player);
-                refused = show.is_refused();
-            }
-            if refused {
-                eprintln!("single-decode swapchain refused; falling back to per-monitor players");
-                players.clear();
-                clone_show = None;
-                single_decode = false;
-                for win in host.windows() {
-                    let player = crate::attach_video(&mpv_lib, win, player_cfg.clone())
-                        .map_err(|e| e.to_string())?;
-                    player.fit_to_display(
-                        win.monitor().bounds.width(),
-                        win.monitor().bounds.height(),
-                    );
-                    player.load_file(&media_path).map_err(|e| e.to_string())?;
-                    players.insert(win.monitor().device_name.clone(), player);
-                }
-            }
-        }
 
         if !logged_stats && start.elapsed() >= Duration::from_millis(1200) {
             logged_stats = true;
@@ -1533,9 +867,7 @@ fn cmd_run_video(args: &[String]) -> Result<(), String> {
 
         // Video decoding/presentation runs on mpv's own GPU thread; host thread sleeps
         // cleanly in the OS kernel with ~0.0% CPU usage!
-        #[cfg(windows)]
-        host.wait_for_events(500);
-        #[cfg(target_os = "linux")]
+
         host.wait_for_events(if first_frame.pending() { 20 } else { 500 });
     }
 
@@ -1552,310 +884,13 @@ fn cmd_run_video(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
-#[cfg(windows)]
-fn run_media_with_builtin_webview(
-    media_path: &Path,
-    project_title: Option<&str>,
-    scale_mode: VideoScaleMode,
-    muted: bool,
-    volume: f64,
-    speed: f64,
-    css_filter: Option<String>,
-    css_transform: Option<String>,
-    position: (f32, f32),
-    composition_hint: SurfaceCompositionHint,
-    pause_policy: PausePolicy,
-    watch_other_audio: bool,
-    synthetic: bool,
-    target_monitor: Option<String>,
-    span_all_monitors: bool,
-    ready_event: Option<&str>,
-    max_seconds: Option<u64>,
-    mut own_music: Option<own_music::OwnMusic>,
-) -> Result<(), String> {
-    let _ = enable_per_monitor_dpi_awareness();
-    let stop = install_ctrlc_flag()?;
-    let mut host = DesktopHost::new(DesktopHostConfig {
-        composition_hint,
-        pause_policy,
-        enable_raw_mouse_input: false,
-        synthetic_host: synthetic,
-        target_monitor,
-        start_hidden: ready_event.is_some(),
-        span_all_monitors,
-    })
-    .map_err(|e| e.to_string())?;
-
-    let object_fit = match scale_mode {
-        VideoScaleMode::Fill => "cover",
-        VideoScaleMode::Fit => "contain",
-        VideoScaleMode::Stretch => "fill",
-        VideoScaleMode::Center => "none",
-    };
-    let vol_norm = (volume / 100.0).clamp(0.0, 1.0);
-    let mut views: HashMap<String, frame_web::MediaWallpaperView> = HashMap::new();
-    let mut audio_owner = audio_owner::AudioOwner::default();
-    let audible = audio_owner
-        .update(host.windows(), |_| true, |_| false)
-        .map(str::to_string);
-    for win in host.windows() {
-        let cfg = frame_web::MediaWallpaperConfig {
-            media_path: media_path.to_path_buf(),
-            width: win.monitor().bounds.width(),
-            height: win.monitor().bounds.height(),
-            object_fit: object_fit.to_string(),
-            position,
-            muted: muted || synthetic || audible.as_deref() != Some(&win.monitor().device_name),
-            volume: vol_norm,
-            speed,
-            css_filter: css_filter.clone(),
-            css_transform: css_transform.clone(),
-        };
-        let view =
-            frame_web::MediaWallpaperView::build_for_window(win, cfg).map_err(|e| e.to_string())?;
-        views.insert(win.monitor().device_name.clone(), view);
-    }
-
-    println!(
-        "FRustless-KDE built-in zero-DLL media wallpaper running ({} monitor(s), title={:?}, media=`{}`, fit={}, mode={:?}). Press Ctrl-C to stop.",
-        views.len(),
-        project_title.unwrap_or("<direct file>"),
-        media_path.display(),
-        object_fit,
-        host.embed_target().mode,
-    );
-
-    if let Some(ev) = ready_event {
-        // Wait for WebView2 to load and paint the first image/GIF/video frame before revealing
-        // the hidden HWND so switching/flipping never flashes an unpainted white surface.
-        let wait_start = Instant::now();
-        while !stop.load(Ordering::Acquire) && wait_start.elapsed() < Duration::from_millis(2000) {
-            let _ = host.poll_events(false);
-            if !views.is_empty() && views.values().all(frame_web::MediaWallpaperView::is_ready) {
-                break;
-            }
-            host.wait_for_events(15);
-        }
-        host.reveal_windows();
-        frame_desktop_host::signal_named_event(ev);
-    }
-    frame_desktop_host::lower_process_priority_below_normal();
-
-    let mut other_audio_mon = (watch_other_audio
-        && (!frame_web::is_image_media_path(media_path) || own_music.is_some()))
-    .then(start_other_audio_monitor);
-    let start = Instant::now();
-    let pause_poll_interval = Duration::from_millis(500);
-    let mut last_pause_check = Instant::now();
-    let mut was_all_paused = false;
-    let mut did_post_load_trim = false;
-
-    while !stop.load(Ordering::Acquire) {
-        if let Some(secs) = max_seconds
-            && start.elapsed() >= Duration::from_secs(secs)
-        {
-            break;
-        }
-        let check_pause = last_pause_check.elapsed() >= pause_poll_interval;
-        if check_pause {
-            last_pause_check = Instant::now();
-        }
-        let events = host.poll_events(check_pause).map_err(|e| e.to_string())?;
-        crate::trim_after_display_change(!events.topology_diff.is_empty());
-        if events.quit_requested {
-            break;
-        }
-        if !events.topology_diff.is_empty() {
-            for removed in &events.topology_diff.removed {
-                views.remove(removed);
-            }
-            for win in host.windows() {
-                let dev = &win.monitor().device_name;
-                if let Some(view) = views.get(dev) {
-                    view.resize(win.monitor().bounds.width(), win.monitor().bounds.height());
-                } else {
-                    let cfg = frame_web::MediaWallpaperConfig {
-                        media_path: media_path.to_path_buf(),
-                        width: win.monitor().bounds.width(),
-                        height: win.monitor().bounds.height(),
-                        object_fit: object_fit.to_string(),
-                        position,
-                        muted: true,
-                        volume: vol_norm,
-                        speed,
-                        css_filter: css_filter.clone(),
-                        css_transform: css_transform.clone(),
-                    };
-                    if let Ok(view) = frame_web::MediaWallpaperView::build_for_window(win, cfg) {
-                        views.insert(dev.clone(), view);
-                    }
-                }
-            }
-        }
-        let other_audio_active = other_audio_mon
-            .as_ref()
-            .is_some_and(OtherAudioMonitor::is_other_app_playing);
-        let eff_muted = muted || synthetic || events.app_rule_mute || other_audio_active;
-        let audible = audio_owner.update(
-            host.windows(),
-            |name| views.contains_key(name),
-            |name| events.pause_states.get(name).is_some_and(|r| r.is_paused()),
-        );
-        for (name, view) in &mut views {
-            let should_pause = events.pause_states.get(name).is_some_and(|r| r.is_paused());
-            view.set_paused(should_pause);
-            view.set_muted(own_music.is_some() || eff_muted || audible != Some(name.as_str()));
-        }
-        if let Some(music) = own_music.as_mut() {
-            music.update(events.all_monitors_paused(), eff_muted);
-        }
-        if !did_post_load_trim && start.elapsed() >= Duration::from_secs(4) {
-            did_post_load_trim = true;
-            frame_desktop_host::lower_process_tree_priority_below_normal();
-            frame_desktop_host::trim_process_tree_working_sets();
-        }
-        if events.all_monitors_paused() {
-            if !was_all_paused {
-                was_all_paused = true;
-                frame_desktop_host::trim_process_tree_working_sets();
-            }
-            host.wait_for_events(500);
-        } else {
-            was_all_paused = false;
-            host.wait_for_events(500);
-        }
-    }
-
-    if let Some(ref mut mon) = other_audio_mon {
-        mon.stop();
-    }
-    drop(views);
-    drop(host);
-    println!("Stopped built-in media wallpaper cleanly.");
-    Ok(())
-}
-
-#[cfg(windows)]
-fn cmd_bench_video(args: &[String]) -> Result<(), String> {
-    let input = args
-        .first()
-        .filter(|a| !a.starts_with("--"))
-        .ok_or_else(|| "missing <video-or-project-dir> argument for `bench-video`".to_string())?;
-    let flag_args = &args[1..];
-    let (media_path, _) = resolve_video_input(input)?;
-    if !media_path.is_file() {
-        return Err(format!(
-            "video media file not found: `{}`",
-            media_path.display()
-        ));
-    }
-
-    let seconds = parse_u64_flag(flag_args, "--seconds", 3);
-    let mpv_dll = parse_str_flag(flag_args, "--mpv-dll").map(Path::new);
-    let mpv_lib = MpvLibrary::load(mpv_dll).map_err(|e| e.to_string())?;
-
-    let _ = enable_per_monitor_dpi_awareness();
-    let bounds = PixelRect::new(0, 0, 1280, 720);
-    let synthetic = Synthetic24h2Host::create(bounds).map_err(|e| e.to_string())?;
-    let target = synthetic.as_embed_target();
-
-    let cases = [
-        (
-            "A: gpu-next + d3d11 + d3d11va zero-copy + WS_EX_NOREDIRECTIONBITMAP",
-            MpvRenderBackend::GpuNextD3d11ZeroCopy,
-            SurfaceCompositionHint::DirectCompositionChild,
-        ),
-        (
-            "B: gpu-next + d3d11 + d3d11va zero-copy + WS_EX_LAYERED",
-            MpvRenderBackend::GpuNextD3d11ZeroCopy,
-            SurfaceCompositionHint::LayeredChild,
-        ),
-        (
-            "C: gpu-next + d3d11 + d3d11va copy + WS_EX_NOREDIRECTIONBITMAP",
-            MpvRenderBackend::GpuNextD3d11Copy,
-            SurfaceCompositionHint::DirectCompositionChild,
-        ),
-        (
-            "D: gpu + d3d11 + d3d11va + WS_EX_NOREDIRECTIONBITMAP",
-            MpvRenderBackend::GpuD3d11,
-            SurfaceCompositionHint::DirectCompositionChild,
-        ),
-    ];
-
-    println!("=== Phase 2 libmpv Windows 11 24H2 D3D11 Benchmark ({seconds}s/case) ===");
-    println!(
-        "DLL: `{}` (API {}.{}), media: `{}`\n",
-        mpv_lib.loaded_path().display(),
-        mpv_lib.api_version().0,
-        mpv_lib.api_version().1,
-        media_path.display()
-    );
-
-    for (label, backend, comp_hint) in cases {
-        println!("[{label}]");
-        let mon = MonitorInfo {
-            device_name: "SYNTHETIC_DISPLAY1".to_string(),
-            handle: 1,
-            bounds,
-            work_area: bounds,
-            dpi_x: 96,
-            dpi_y: 96,
-            is_primary: true,
-        };
-        let win =
-            WallpaperWindow::create_embedded(mon, &target, comp_hint).map_err(|e| e.to_string())?;
-        let cfg = VideoPlayerConfig {
-            backend,
-            ..VideoPlayerConfig::default()
-        };
-        let player = match VideoPlayer::attach_to_hwnd(&mpv_lib, win.hwnd_isize(), cfg) {
-            Ok(p) => p,
-            Err(err) => {
-                println!("  FAIL attach_to_hwnd: {err}\n");
-                continue;
-            }
-        };
-        if let Err(err) = player.load_file(&media_path) {
-            println!("  FAIL load_file: {err}\n");
-            drop(player);
-            continue;
-        }
-
-        let t0 = Instant::now();
-        while t0.elapsed() < Duration::from_secs(seconds) {
-            let _ = player.drain_events();
-            thread::sleep(Duration::from_millis(100));
-        }
-
-        let st = player.query_stats();
-        println!(
-            "  vo={:?} hwdec={:?} size={:?}x{:?} fps={:?} dropped={:?}\n",
-            st.active_vo,
-            st.active_hwdec,
-            st.video_width,
-            st.video_height,
-            st.estimated_fps,
-            st.dropped_frames
-        );
-
-        drop(player);
-        drop(win);
-    }
-
-    Ok(())
-}
-
-#[cfg(any(windows, target_os = "linux"))]
 fn cmd_probe_audio(args: &[String]) -> Result<(), String> {
     let seconds = parse_u64_flag(args, "--seconds", 2).clamp(1, 30);
     let mut cap = frame_audio::WasapiLoopbackCapture::start();
     let start = Instant::now();
     let mut max_peak = 0.0f32;
     let mut ticks = 0u32;
-    #[cfg(windows)]
-    println!("Probing Windows WASAPI loopback audio for {seconds}s...");
-    #[cfg(target_os = "linux")]
+
     println!("Probing PulseAudio/PipeWire loopback audio for {seconds}s...");
     while start.elapsed() < Duration::from_secs(seconds) {
         thread::sleep(Duration::from_millis(200));
@@ -1875,100 +910,11 @@ fn cmd_probe_audio(args: &[String]) -> Result<(), String> {
         );
     }
     cap.stop();
-    #[cfg(target_os = "linux")]
     println!("Loopback probe complete: ticks={ticks}, max_peak={max_peak:.4}");
-    #[cfg(windows)]
-    println!("WASAPI probe complete: ticks={ticks}, max_peak={max_peak:.4}");
+
     Ok(())
 }
 
-#[cfg(windows)]
-fn print_help() {
-    eprintln!(
-        "Usage: frame-tools <command> [options]\n\n\
-         Commands:\n  \
-           probe-desktop               Inspect monitors & Progman/WorkerW hierarchy\n  \
-           test-gdi-embed [--seconds N] Embed solid GDI window(s) behind icons for N seconds\n  \
-           bench-wgpu-24h2             Benchmark DX12/DirectComposition/Vulkan swapchains on 24H2 harness\n  \
-           run-color [options]         Run Phase 1 multi-monitor animated color wallpaper\n    \
-             --fps N                   Target frame rate (default: 30)\n    \
-             --seconds N               Auto-exit after N seconds (default: run until Ctrl-C)\n    \
-             --presentation visual|hwnd DX12 swapchain mode (default: visual)\n    \
-             --child-style dcomp|layered 24H2 child style (default: dcomp)\n    \
-             --pause-mode per-monitor|all Fullscreen pause scope (default: per-monitor)\n    \
-             --no-pause                Disable automatic pause detection\n    \
-             --synthetic               Use synthetic 24H2 host window (for sandboxed testing)\n  \
-           run-video <path> [options]  Run Phase 2 hardware-accelerated video wallpaper (file or WE folder)\n    \
-             --scale fill|fit|stretch|center Video scaling mode (default: fill)\n    \
-             --unmute                  Enable audio output (default: muted)\n    \
-             --volume 0..100           Audio volume (default: 50)\n    \
-             --speed 0.1..4.0          Playback rate (default: 1.0)\n    \
-             --backend <mode>          gpu-next-zero-copy|gpu-next-copy|gpu-d3d11|software\n    \
-             --adapter <name>          Pin mpv D3D11 adapter name (e.g. iGPU)\n    \
-             --mpv-dll <path>          Explicit path to LGPL libmpv-2.dll / mpv-2.dll\n    \
-             --child-style dcomp|layered 24H2 child style (default: dcomp)\n    \
-             --pause-mode per-monitor|all Fullscreen pause scope (default: per-monitor)\n    \
-             --seconds N               Auto-exit after N seconds\n    \
-             --synthetic               Use synthetic 24H2 host window\n  \
-           bench-video <path> [options] Benchmark libmpv D3D11 backends on 24H2 harness\n  \
-           pkg-extract <pkg> <out-dir> Extract all files from a .pkg archive safely\n  \
-           tex-to-png <in> <out-dir>   Convert .tex (file, folder, or .pkg) to PNG & audit formats\n  \
-           scene-dump <in>             Dump scene.json / materials / effects & unknown-field audit\n  \
-           shader-audit [we-assets]    Translate all local WE stock .vert/.frag shaders via naga\n  \
-           render-scene <in> --out <p> Render a scene wallpaper off-screen to PNG (Stage S2)\n    \
-             --size WxH                Output dimensions (default: 1920x1080)\n    \
-             --time SEC                Scene timestamp in seconds (default: 0.0)\n    \
-             --we-assets <path>        Override Steam WE assets directory\n  \
-           compare <ref> <cand> [opts] Compare two PNGs (PSNR, SSIM, p99 error, --diff-out)\n  \
-           run-scene <in> [options]    Run live multi-monitor scene wallpaper (Stage S2)\n    \
-             --fps N                   Target FPS (default: 30)\n    \
-             --seconds N               Auto-exit after N seconds\n    \
-             --we-assets <path>        Override Steam WE assets directory\n    \
-             --synthetic               Use synthetic 24H2 host window\n  \
-           run-web <path> [options]    Run Phase 3 WebView2 web wallpaper (WE folder or .html)\n    \
-             --fps N                   Target FPS reported via applyGeneralProperties (default: 60)\n    \
-             --devtools                Enable WebView2 DevTools\n    \
-             --child-style dcomp|layered 24H2 child style (default: layered)\n    \
-             --pause-mode per-monitor|all Fullscreen pause scope (default: per-monitor)\n    \
-             --seconds N               Auto-exit after N seconds\n    \
-             --synthetic               Use synthetic 24H2 host window\n  \
-           test-web-shim [--seconds N] Live WebView2 + WE JS API round-trip smoke test\n  \
-           list-library [options]      Discover Steam Workshop, WE default presets & custom wallpapers\n    \
-             --extra-dir <path>        Scan an additional local wallpaper folder\n    \
-             --type <kind>             Filter by scene|video|web|application\n  \
-           show-config [--config <p>]  Print persistent %APPDATA%\\frustless-kde\\settings.json\n  \
-           run-app <path> [options]    Embed an Application wallpaper (.exe or WE folder) behind icons\n    \
-             --seconds N               Auto-exit after N seconds\n    \
-             --no-tray                 Disable system tray icon\n    \
-             --synthetic               Use synthetic 24H2 host window\n  \
-           run-wallpaper [query] [opt] Unified launcher by Workshop ID, title, path, or saved config\n    \
-             --save                    Save wallpaper, FPS, volume, and mute to settings.json\n    \
-             --fps N / --volume 0..100 / --mute / --no-tray"
-    );
-}
-
-#[cfg(all(not(windows), not(target_os = "linux")))]
-fn print_help() {
-    eprintln!(
-        "Usage: frame-tools <command> [options] (experimental Linux support)
-        Headless commands:
-          render-scene <in> --out <png> [--aa off|fxaa|msaa2x|msaa4x|msaa8x] [--size WxH] [--time SEC] [--we-assets <path>]
-          render-live2d <model3-or-dir> --out <png> [--width N] [--height N] [--time SEC]
-          pkg-extract <pkg> <out-dir>
-          tex-to-png <in> <out-dir>
-          scene-dump <in>
-          shader-audit [we-assets]
-          compare <ref> <cand> [--diff-out <png>]
-          list-library [--extra-dir <path>] [--type <kind>] [--we-assets <path>]
-          show-config [--config <path>]
-        Unsupported commands:
-          probe-desktop, test-gdi-embed, bench-wgpu-24h2, run-color, run-video,
-          bench-video, run-scene, run-live2d, run-web, test-web-shim, probe-audio,
-          run-app, run-wallpaper"
-    );
-}
-
-#[cfg(any(windows, target_os = "linux"))]
 fn cmd_video_thumb(args: &[String]) -> Result<(), String> {
     let input = args
         .first()
@@ -2101,7 +1047,6 @@ fn cmd_video_thumb(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(target_os = "linux")]
 fn print_help() {
     eprintln!(
         "Usage: frame-tools <command> [options] (experimental Linux support)
@@ -2141,7 +1086,6 @@ mod tests {
     use super::*;
 
     #[test]
-    #[cfg(any(windows, target_os = "linux"))]
     fn memory_is_given_back_once_a_changed_display_has_settled() {
         let start = Instant::now();
         let mut changed_at = None;
@@ -2166,19 +1110,12 @@ mod tests {
         ));
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
     fn linux_video_diagnostics_describe_egl_and_decoder_preference() {
-        for backend in [
-            MpvRenderBackend::GpuNextD3d11ZeroCopy,
-            MpvRenderBackend::GpuNextD3d11Copy,
-            MpvRenderBackend::GpuD3d11,
-        ] {
-            assert_eq!(
-                linux_video_backend_label(backend),
-                "libmpv/EGL (hardware decoding)"
-            );
-        }
+        assert_eq!(
+            linux_video_backend_label(MpvRenderBackend::default()),
+            "libmpv/EGL (hardware decoding)"
+        );
         assert_eq!(
             linux_video_backend_label(MpvRenderBackend::SoftwareFallback),
             "libmpv/EGL (hwdec=no)"

@@ -57,6 +57,7 @@ struct Slot {
     va_active: bool,
     latest_frame: Option<SoftwareFrame>,
     recycle_frame: Option<SoftwareFrame>,
+    upload: Option<(wgpu::Buffer, Arc<std::sync::atomic::AtomicBool>)>,
     /// mpv signalled a render update.
     dirty: bool,
     /// Wake free-running mpv without asking VA-API to decode another frame.
@@ -239,6 +240,7 @@ impl VideoTexturePlayer {
     /// the last texture and idle-close grace period intact for fast alt-tab.
     pub(crate) fn stop_clock(&self) {
         let mut slot = self.shared.lock();
+        slot.upload = None;
         if slot.advanced_at.take().is_some() {
             slot.clock_stopped = true;
             drop(slot);
@@ -274,7 +276,7 @@ impl VideoTexturePlayer {
     pub fn upload_ready(
         &self,
         gpu: &GpuContext,
-        _encoder: &mut wgpu::CommandEncoder,
+        encoder: &mut wgpu::CommandEncoder,
         target: &GpuTexture,
     ) {
         let frame = {
@@ -292,8 +294,86 @@ impl VideoTexturePlayer {
             slot.latest_frame.take()
         };
         if let Some(frame) = frame {
-            self.upload_frame(gpu, target, frame);
+            if self.try_upload(gpu, encoder, target, &frame) {
+                self.shared.lock().recycle_frame = Some(frame)
+            } else {
+                self.upload_frame(gpu, target, frame);
+            }
         }
+    }
+
+    // queue.write_texture dedicates a fresh staging allocation for each large
+    // frame. On Vulkan reuse one upload when its previous transfer completed;
+    // a busy GPU still gets the frame through the normal path, never a wait.
+    fn try_upload(
+        &self,
+        gpu: &GpuContext,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &GpuTexture,
+        frame: &SoftwareFrame,
+    ) -> bool {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let Geometry {
+            output: (width, height),
+            stride,
+            ..
+        } = self.geometry;
+        let size = u64::from(stride) * u64::from(height);
+        if size < 4 * 1024 * 1024
+            || size > gpu.device().limits().max_buffer_size
+            || !stride.is_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
+            || frame.pixels().len() as u64 != size
+            || gpu.summary().backend != wgpu::Backend::Vulkan
+        {
+            return false;
+        }
+        let upload = self.shared.lock().upload.take();
+        let (buffer, ready) = upload.unwrap_or_else(|| {
+            (
+                gpu.device().create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("video-upload"),
+                    size,
+                    mapped_at_creation: true,
+                    usage: wgpu::BufferUsages::MAP_WRITE | wgpu::BufferUsages::COPY_SRC,
+                }),
+                Arc::new(AtomicBool::new(true)),
+            )
+        });
+        if !ready.load(Ordering::Acquire) {
+            let _ = gpu.device().poll(wgpu::PollType::Poll);
+        }
+        if !ready.swap(false, Ordering::AcqRel) {
+            self.shared.lock().upload = Some((buffer, ready));
+            return false;
+        }
+        let Ok(mut view) = buffer.get_mapped_range_mut(..) else {
+            return false;
+        };
+        view.copy_from_slice(frame.pixels());
+        drop(view);
+        buffer.unmap();
+        encoder.copy_buffer_to_texture(
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(stride),
+                    rows_per_image: Some(height),
+                },
+            },
+            target.texture.as_image_copy(),
+            wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+        );
+        let done = Arc::clone(&ready);
+        encoder.map_buffer_on_submit(&buffer, wgpu::MapMode::Write, .., move |result| {
+            done.store(result.is_ok(), Ordering::Release)
+        });
+        self.shared.lock().upload = Some((buffer, ready));
+        true
     }
 
     fn upload_frame(&self, gpu: &GpuContext, target: &GpuTexture, frame: SoftwareFrame) {
@@ -469,6 +549,7 @@ fn run_worker(
         } else if used_at.elapsed() > IDLE_DECODER && decoder.is_some() {
             decoder = None;
             shared.lock().recycle_frame = None;
+            shared.lock().upload = None;
             playing = false;
             // glibc keeps what mpv and its decoder freed unless asked to return it.
             // SAFETY: `malloc_trim` may be called at any time from any thread.

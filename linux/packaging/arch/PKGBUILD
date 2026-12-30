@@ -9,7 +9,7 @@ arch=('x86_64')
 url='https://github.com/Bilazzzz/FRustless-KDE'
 license=('GPL-3.0-only')
 depends=('alsa-lib' 'bubblewrap' 'ca-certificates' 'cairo' 'gdk-pixbuf2' 'glib2'
-         'glibc' 'gtk3' 'gtk-layer-shell' 'hicolor-icon-theme' 'libgcc' 'libglvnd'
+         'glibc' 'gtk3' 'hicolor-icon-theme' 'libgcc' 'libglvnd'
          'libpulse' 'libsoup3' 'mpv' 'pango' 'qt6-wayland' 'qt6-declarative' 'ttf-dejavu'
          'vulkan-icd-loader' 'wayland' 'webkit2gtk-4.1' 'xdg-dbus-proxy' 'xdg-utils')
 makedepends=('ffmpeg' 'git' 'imagemagick' 'rust')

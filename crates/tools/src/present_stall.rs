@@ -5,14 +5,11 @@
 use frame_desktop_host::DesktopHost;
 
 /// Consecutive acquire timeouts before a window is first replaced (each one blocks about 1 s).
-#[cfg(target_os = "linux")]
 const FIRST_LIMIT: u32 = 3;
 /// Upper bound of the limit, which doubles after every replacement that did not help.
-#[cfg(target_os = "linux")]
 const MAX_LIMIT: u32 = 96;
 
 /// Per-monitor count of consecutive acquire timeouts.
-#[cfg(target_os = "linux")]
 #[derive(Default)]
 pub(crate) struct PresentStalls {
     /// Timeouts since the last frame or replacement, and the count that triggers the next one.
@@ -21,7 +18,6 @@ pub(crate) struct PresentStalls {
     due: Vec<String>,
 }
 
-#[cfg(target_os = "linux")]
 impl PresentStalls {
     /// Records the outcome of one present on the monitor `name`.
     pub(crate) fn observe(&mut self, name: &str, outcome: &frame_render::Result<()>) {
@@ -68,29 +64,7 @@ impl PresentStalls {
     }
 }
 
-/// Windows stand-in: DXGI swapchains do not stall this way.
-#[cfg(not(target_os = "linux"))]
-#[derive(Default)]
-pub(crate) struct PresentStalls {}
-
-#[cfg(not(target_os = "linux"))]
-impl PresentStalls {
-    /// Ignores the outcome.
-    #[expect(clippy::unused_self, reason = "same signature as the Linux type")]
-    pub(crate) fn observe(&mut self, _name: &str, _outcome: &frame_render::Result<()>) {}
-
-    /// Returns `Ok(false)`.
-    #[expect(clippy::unused_self, reason = "same signature as the Linux type")]
-    pub(crate) fn recover(
-        &mut self,
-        _host: &mut DesktopHost,
-        _drop_surface: impl FnMut(&str),
-    ) -> Result<bool, String> {
-        Ok(false)
-    }
-}
-
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use frame_render::{RenderError, SurfaceAcquireFailure};

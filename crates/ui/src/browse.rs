@@ -923,7 +923,7 @@ mod tests {
         assert!(in_library(&keys, &cat));
         assert!(!in_library(&keys, &t.0.join("dog.png")));
         let lower = t.0.join("cat.png");
-        assert_eq!(in_library(&keys, &lower), cfg!(windows));
+        assert!(!in_library(&keys, &lower));
     }
 
     #[cfg(unix)]

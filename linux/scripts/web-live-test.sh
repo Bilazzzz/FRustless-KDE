@@ -1,21 +1,19 @@
 #!/usr/bin/env bash
-# Runs the ignored WebKitGTK live test of frame-web inside the isolated headless GNOME Shell.
+# Runs the ignored WebKitGTK live test of frame-web on the active Plasma session (creates a temporary GTK window).
 #
-#   linux/scripts/web-live-test.sh VIDEO.mp4 [NAME]
+#   linux/scripts/web-live-test.sh VIDEO.mp4
 #
 # Starts a throw-away HTTPS page on loopback (self-signed; only the test accepts it) for the
 # redirect checks. Needs openssl, python3 and a video of at least two seconds.
 set -euo pipefail
 
-VIDEO="$(realpath "${1:?usage: web-live-test.sh VIDEO.mp4 [NAME]}")"
-NAME="${2:-weblive}"
+VIDEO="$(realpath "${1:?usage: web-live-test.sh VIDEO.mp4}")"
 SCRIPTS="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$SCRIPTS/../.." && pwd)"
 WORK="$(mktemp -d)"
 SERVER=""
 cleanup() {
     [[ -n "$SERVER" ]] && kill "$SERVER" 2>/dev/null
-    "$SCRIPTS/headless-gnome.sh" stop "$NAME" >/dev/null 2>&1 || true
     rm -rf -- "$WORK"
 }
 trap cleanup EXIT
@@ -80,8 +78,8 @@ for _ in $(seq 50); do [[ -s "$WORK/port" ]] && break; sleep 0.1; done
 
 cd "$REPO"
 BIN="$(cargo test --locked -p frame-web --lib --no-run 2>&1 | sed -n 's/.*Executable.*(\(.*\))$/\1/p')"
-"$SCRIPTS/headless-gnome.sh" start "$NAME" >/dev/null
-"$SCRIPTS/headless-gnome.sh" run "$NAME" -- env \
+[[ -n ${WAYLAND_DISPLAY:-} ]] || { echo "Requires Plasma Wayland"; exit 1; }
+env \
     PULSE_PROP=state.restore-props=false \
     FRAME_WEB_TEST_VIDEO="$VIDEO" FRAME_WEB_TEST_DIR="$WORK/wallpapers" \
     FRAME_WEB_TEST_HTTPS="https://127.0.0.1:$(cat "$WORK/port")/remote.html" \

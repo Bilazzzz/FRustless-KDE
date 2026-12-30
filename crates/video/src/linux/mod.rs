@@ -238,7 +238,6 @@ where
 
     // Decoding is chosen on the render thread, between creating the GL context (which tells the
     // GPU) and the mpv render context (which loads the decoder interops).
-    // The Windows-only D3D11 variants of `MpvRenderBackend` are ignored here.
     let software = config.backend == MpvRenderBackend::SoftwareFallback;
     // The flip filter needs the frames back in memory.
     let flipped = crate::player::mpv_flip_vf(config.flip_x, config.flip_y).is_some();

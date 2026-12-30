@@ -12,7 +12,6 @@
 PACKAGING_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_DIR="$(cd "$PACKAGING_DIR/../.." && pwd)"
 TARGET_DIR="${CARGO_TARGET_DIR:-$REPO_DIR/target}"
-EXT_UUID="frustless-kde@bilazzzz.github.io"
 APP_ID="io.github.Bilazzzz.frustless_kde.Manager"
 PROFILE=release
 umask 022
@@ -80,11 +79,10 @@ install_icons() {
 # Lays out the program files under $1 (a `usr` directory). Programs live in the same
 # directory so the manager finds its worker next to its own (symlink-resolved) executable.
 install_tree() {
-    local usr="$1" version date lib ext
+    local usr="$1" version date lib
     version="$(workspace_version)"
     date="$(date -u -d "@${SOURCE_DATE_EPOCH:-$(date +%s)}" +%Y-%m-%d)"
     lib="$usr/lib/frustless-kde"
-    ext="$usr/share/gnome-shell/extensions/$EXT_UUID"
 
     install -Dm755 "$UI_BIN" "$lib/frustless-kde"
     install -Dm755 "$TOOLS_BIN" "$lib/frustless-kde-tools"
@@ -112,9 +110,6 @@ install_tree() {
         install -Dm644 "$REPO_DIR/linux/plasma/$plugin/$file" "$usr/share/plasma/wallpapers/$plugin/$file"
     done
     "$REPO_DIR/linux/plasma/build-input.sh" "$usr/share/plasma/wallpapers/$plugin/contents/ui"
-    for file in "$REPO_DIR/linux/gnome-shell-extension/$EXT_UUID"/*; do
-        install -Dm644 "$file" "$ext/$(basename "$file")"
-    done
     install -Dm644 "$PACKAGING_DIR/$APP_ID.desktop" "$usr/share/applications/$APP_ID.desktop"
     install -Dm644 "$REPO_DIR/linux/io.github.Bilazzzz.frustless_kde.Wallpaper.desktop" \
         "$usr/share/applications/io.github.Bilazzzz.frustless_kde.Wallpaper.desktop"

@@ -9,7 +9,6 @@ set -euo pipefail
 deb="${1:?usage: test-deb.sh PACKAGE.deb}"
 [[ -f /.dockerenv || -f /run/.containerenv ]] || { echo "refusing: not in a container" >&2; exit 2; }
 export DEBIAN_FRONTEND=noninteractive
-UUID="frustless-kde@bilazzzz.github.io"
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
 dpkg --compare-versions "$(dpkg-deb -f "$deb" Version)" gt 3.4.0 || fail "must upgrade pre-fork-numbering builds"
@@ -34,19 +33,14 @@ done
 bash "$(dirname "$0")/check-plasma.sh"
 bash "$(dirname "$0")/check-workers.sh"
 
-echo "-- desktop files, metainfo and GNOME extension"
+echo "-- desktop files, metainfo"
 # Installed only now, so that they cannot hide a missing dependency above.
 apt-get install -y -qq --no-install-recommends desktop-file-utils appstream python3 >/dev/null
 for file in /usr/share/applications/io.github.Bilazzzz.frustless_kde.{Manager,Wallpaper}.desktop; do
     desktop-file-validate "$file" || fail "$file"
 done
 appstreamcli validate --no-net /usr/share/metainfo/io.github.Bilazzzz.frustless_kde.Manager.metainfo.xml
-ext="/usr/share/gnome-shell/extensions/$UUID"
-[[ -s "$ext/extension.js" ]] || fail "extension.js is missing"
-python3 -I -c 'import json, sys
-meta = json.load(open(sys.argv[1]))
-assert meta["uuid"] == sys.argv[2] and meta["shell-version"]' "$ext/metadata.json" "$UUID" ||
-    fail "metadata.json"
+[[ -s /usr/share/plasma/wallpapers/io.github.Bilazzzz.frustless_kde.wallpaper/metadata.json ]] || fail "missing Plasma plugin"
 
 echo "-- removal"
 apt-get remove -y -qq frustless-kde >/dev/null

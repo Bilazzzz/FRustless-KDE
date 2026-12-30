@@ -7,11 +7,9 @@ use std::path::PathBuf;
 #[derive(Debug)]
 pub enum VideoError {
     /// Native video playback is unavailable on this platform.
-    #[cfg(not(windows))]
     UnsupportedPlatform,
     /// No system CA certificate bundle was found, so a stream's TLS certificates cannot be
     /// verified.
-    #[cfg(not(windows))]
     NoCaBundle,
     /// No `libmpv-2.dll` / `mpv-2.dll` binary could be loaded from any candidate path.
     LibraryNotFound {
@@ -58,35 +56,14 @@ pub enum VideoError {
 impl fmt::Display for VideoError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            #[cfg(not(windows))]
             Self::UnsupportedPlatform => {
                 f.write_str("native video playback is unsupported on this platform")
             }
-            #[cfg(not(windows))]
             Self::NoCaBundle => f.write_str(
                 "no CA certificate bundle was found, so stream certificates cannot be verified; \
                  install your distribution's `ca-certificates` package",
             ),
-            #[cfg(windows)]
-            Self::LibraryNotFound {
-                searched,
-                last_error,
-            } => {
-                writeln!(
-                    f,
-                    "Could not load LGPL libmpv DLL (`libmpv-2.dll` / `mpv-2.dll`)."
-                )?;
-                writeln!(
-                    f,
-                    "Place an LGPL-2.1 build (`-Dgpl=false`) in `third_party/mpv/libmpv-2.dll`, next to the executable, on PATH, or pass `--mpv-dll <path>` / `FRAME_MPV_DLL`."
-                )?;
-                writeln!(f, "Searched locations:")?;
-                for p in searched {
-                    writeln!(f, "  - {}", p.display())?;
-                }
-                write!(f, "Last loader error: {last_error}")
-            }
-            #[cfg(not(windows))]
+
             Self::LibraryNotFound {
                 searched,
                 last_error,
@@ -150,7 +127,6 @@ mod tests {
         );
     }
 
-    #[cfg(not(windows))]
     #[test]
     fn missing_library_message_uses_linux_wording() {
         let text = VideoError::LibraryNotFound {

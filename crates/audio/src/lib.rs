@@ -3,27 +3,18 @@
 
 mod cover;
 pub mod fft;
-#[cfg(target_os = "linux")]
 mod linux;
-#[cfg_attr(not(windows), path = "media_unsupported.rs")]
-pub mod media;
 mod media_types;
 pub mod sound;
-#[cfg_attr(not(windows), path = "wasapi_unsupported.rs")]
-pub mod wasapi;
 
 pub use cover::{CoverColors, MediaCover, without_player_frame};
 pub use fft::{AudioSpectrumSnapshot, BANDS_PER_CHANNEL, FFT_SIZE, SpectrumAnalyzer};
-#[cfg(target_os = "linux")]
 pub use linux::{OtherAudioMonitor, SmtcMediaMonitor, WasapiLoopbackCapture};
-#[cfg(not(target_os = "linux"))]
-pub use media::SmtcMediaMonitor;
-pub use media::{
+
+pub use media_types::{
     MediaMetadataSnapshot, MediaPlaybackState, MediaSourceFilter, MediaTransportCommand,
 };
 pub use sound::{SceneSoundPlayer, SoundLayerSpec, SoundPlaybackMode};
-#[cfg(not(target_os = "linux"))]
-pub use wasapi::{OtherAudioMonitor, WasapiLoopbackCapture};
 
 /// Returns the crate identifier for smoke testing the workspace layout.
 #[must_use]

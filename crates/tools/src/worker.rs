@@ -1,8 +1,6 @@
 //! Common entry points for the native and WebKit wallpaper executables.
-#[cfg(any(windows, target_os = "linux"))]
 use frame_desktop_host::{AppPauseRule, AppRuleBehavior, FullscreenPauseScope, PausePolicy};
 use std::process::ExitCode;
-#[cfg(any(windows, target_os = "linux"))]
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -27,7 +25,6 @@ pub(crate) fn install_panic_hook() {
 pub(crate) fn finish(result: Result<(), String>) -> ExitCode {
     // The host turns a dead compositor into a quit request, and renderers fail in various ways;
     // report either as the one real cause.
-    #[cfg(target_os = "linux")]
     let result = if frame_desktop_host::compositor_connection_lost() {
         Err("lost connection to the compositor".to_owned())
     } else {
@@ -37,7 +34,6 @@ pub(crate) fn finish(result: Result<(), String>) -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
-            #[cfg(target_os = "linux")]
             linux::mute_log();
             eprintln!("Error: {err}");
             ExitCode::FAILURE
@@ -58,7 +54,6 @@ pub(crate) fn parse_u64_flag(args: &[String], flag: &str, default_val: u64) -> u
     default_val
 }
 
-#[cfg(any(windows, target_os = "linux", test))]
 pub(crate) fn parse_opt_u64_flag(args: &[String], flag: &str) -> Option<u64> {
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
@@ -88,7 +83,6 @@ pub(crate) fn has_flag(args: &[String], flag: &str) -> bool {
     args.iter().any(|a| a == flag)
 }
 
-#[cfg(any(windows, target_os = "linux"))]
 pub(crate) fn install_ctrlc_flag() -> Result<Arc<AtomicBool>, String> {
     let stop = Arc::new(AtomicBool::new(false));
     let stop_handler = Arc::clone(&stop);
@@ -100,25 +94,15 @@ pub(crate) fn install_ctrlc_flag() -> Result<Arc<AtomicBool>, String> {
 }
 
 /// Formats a desktop host error for the terminal; `target` is the `--monitor` argument.
-#[cfg(any(windows, target_os = "linux"))]
 pub(crate) fn host_error(
     err: frame_desktop_host::DesktopHostError,
     target: Option<&str>,
 ) -> String {
-    #[cfg(target_os = "linux")]
-    {
-        linux::host_error(&err, target)
-    }
-    #[cfg(windows)]
-    {
-        let _ = target;
-        err.to_string()
-    }
+    linux::host_error(&err, target)
 }
 
 /// Starts the "mute when another app plays audio" monitor, exempting apps the user gave a
 /// `Keep Running` rule.
-#[cfg(any(windows, target_os = "linux"))]
 pub(crate) fn start_other_audio_monitor() -> frame_audio::OtherAudioMonitor {
     let settings =
         frame_scene::AppSettings::load_or_default(&frame_scene::AppSettings::default_path())
@@ -132,7 +116,6 @@ pub(crate) fn start_other_audio_monitor() -> frame_audio::OtherAudioMonitor {
     frame_audio::OtherAudioMonitor::start_ignoring(exempt)
 }
 
-#[cfg(any(windows, target_os = "linux"))]
 pub(crate) fn build_pause_policy(
     settings: &frame_scene::AppSettings,
     fullscreen_scope: FullscreenPauseScope,
@@ -161,5 +144,4 @@ pub(crate) fn build_pause_policy(
     }
 }
 
-#[cfg(target_os = "linux")]
 pub(crate) mod linux;

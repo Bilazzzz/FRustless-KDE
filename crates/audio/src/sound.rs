@@ -9,12 +9,9 @@ use std::io::Cursor;
 use std::sync::Arc;
 use std::time::Instant;
 
-#[cfg(target_os = "linux")]
 use crate::linux::output::{DeviceSinkBuilder, MixerDeviceSink};
 use rodio::mixer::Mixer;
 use rodio::{Decoder, Player};
-#[cfg(not(target_os = "linux"))]
-use rodio::{DeviceSinkBuilder, MixerDeviceSink};
 
 /// Wallpaper Engine `playbackmode` for a `kind=Sound` scene object.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

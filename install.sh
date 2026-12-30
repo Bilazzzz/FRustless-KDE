@@ -92,20 +92,20 @@ install_deps() {
     case " $id $like " in
         *' arch '*|*' cachyos '*|*' manjaro '*)
             installer=(pacman -S --needed)
-            packages=(base-devel git python imagemagick qt6-declarative qt6-wayland gtk3 gtk-layer-shell
+            packages=(base-devel git python imagemagick qt6-declarative qt6-wayland gtk3
                 webkit2gtk-4.1 ffmpeg mpv alsa-lib libpulse wayland vulkan-icd-loader libglvnd ttf-dejavu) ;;
         *' ubuntu '*|*' linuxmint '*|*' debian '*)
             installer=(apt-get install --no-install-recommends)
             packages=(build-essential git python3 pkg-config imagemagick qt6-wayland-dev qt6-declarative-dev
                 qml6-module-qtwayland-compositor qml6-module-qtquick qt6-wayland libasound2-dev libwayland-dev
-                libwebkit2gtk-4.1-dev libgtk-3-dev libgtk-layer-shell0 libavformat-dev libavcodec-dev libavutil-dev libmpv2 libvulkan1 libegl1 libpulse0 fonts-dejavu-core)
+                libwebkit2gtk-4.1-dev libgtk-3-dev libavformat-dev libavcodec-dev libavutil-dev libmpv2 libvulkan1 libegl1 libpulse0 fonts-dejavu-core)
             run sudo apt-get update ;;
         *' fedora '*)
             installer=(dnf install)
             packages=(gcc gcc-c++ make git python3 pkgconf-pkg-config ImageMagick binutils findutils gzip
                 qt6-qtwayland-devel qt6-qtdeclarative-devel alsa-lib-devel wayland-devel webkit2gtk4.1-devel
                 'pkgconfig(libavformat)' 'pkgconfig(libavcodec)' 'pkgconfig(libavutil)'
-                gtk3-devel gtk-layer-shell mpv-libs vulkan-loader libglvnd-egl pulseaudio-libs dejavu-sans-fonts) ;;
+                gtk3-devel mpv-libs vulkan-loader libglvnd-egl pulseaudio-libs dejavu-sans-fonts) ;;
         *) fail "No tested package mapping for $id. Install dependencies manually and use --no-deps." ;;
     esac
     run sudo "${installer[@]}" "${packages[@]}" ca-certificates xdg-utils xdg-dbus-proxy bubblewrap "${rust[@]}"

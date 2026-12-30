@@ -357,7 +357,12 @@ fn isolated_live_services() {
         "update: latest={:?} error={:?}",
         update.latest_version, update.error
     );
-    assert!(update.error.is_none() && update.msi_url.is_none());
+    assert!(
+        update.error.is_none()
+            && update.release_url.is_some_and(
+                |url| url.starts_with("https://github.com/Bilazzzz/FRustless-KDE/releases")
+            )
+    );
 
     for source in ["wallhaven", "nasa", "wikimedia"] {
         let result = fetch_external_source_page(

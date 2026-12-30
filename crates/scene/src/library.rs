@@ -8,8 +8,6 @@ use std::fs;
 use std::path::{Component, Path, PathBuf};
 
 use crate::project::{WallpaperProject, WallpaperType};
-#[cfg(not(target_os = "linux"))]
-use crate::steam::{WallpaperEnginePaths, auto_detect_wallpaper_engine_paths};
 
 /// Origin category for a discovered wallpaper item.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -229,7 +227,6 @@ impl LibraryScanResult {
         if q.is_empty() {
             return None;
         }
-        #[cfg(target_os = "linux")]
         if let Some(exact) = self.entries.iter().find(|e| e.id == q) {
             return Some(exact);
         }
@@ -258,30 +255,6 @@ pub fn scan_wallpaper_library(
     let mut result = LibraryScanResult::default();
     let mut seen_dirs = HashSet::new();
 
-    #[cfg(not(target_os = "linux"))]
-    let detected_we = we_assets_override
-        .and_then(|assets| assets.parent())
-        .and_then(|install| install.parent())
-        .and_then(|common| common.parent())
-        .and_then(|steamapps| steamapps.parent())
-        .map(WallpaperEnginePaths::from_library_root)
-        .filter(|p| p.install_dir.is_dir() || p.workshop_dir.is_dir())
-        .or_else(auto_detect_wallpaper_engine_paths);
-
-    #[cfg(not(target_os = "linux"))]
-    if let Some(we_paths) = detected_we {
-        if we_paths.workshop_dir.is_dir() {
-            scan_root_dir(
-                &we_paths.workshop_dir,
-                WallpaperSource::SteamWorkshop,
-                &mut seen_dirs,
-                &mut result,
-            );
-        }
-        scan_we_install_projects(&we_paths.install_dir, &mut seen_dirs, &mut result);
-    }
-
-    #[cfg(target_os = "linux")]
     {
         let (workshop_dir, install_dir) = crate::steam::library_scan_paths(we_assets_override);
         if let Some(workshop_dir) = workshop_dir
@@ -306,9 +279,7 @@ pub fn scan_wallpaper_library(
     }
 
     // Automatically scan frustless-kde's built-in Free Catalog (`catalog`) and external downloads (`downloads`) roots.
-    #[cfg(not(target_os = "linux"))]
-    let app_root = std::env::var_os("LOCALAPPDATA").map(|p| PathBuf::from(p).join("frustless-kde"));
-    #[cfg(target_os = "linux")]
+
     let app_root = crate::linux_paths::data_home().map(|p| p.join("frustless-kde"));
     if let Some(app_root) = app_root {
         for sub in ["catalog", "downloads"] {
@@ -348,10 +319,7 @@ pub fn scan_wallpaper_library(
     result
 }
 
-#[cfg(target_os = "linux")]
 type PathKey = PathBuf;
-#[cfg(not(target_os = "linux"))]
-type PathKey = String;
 
 fn scan_we_install_projects(
     install_dir: &Path,
@@ -465,8 +433,7 @@ fn try_add_media_file(
     out: &mut LibraryScanResult,
 ) {
     let key = file.canonicalize().unwrap_or_else(|_| file.to_path_buf());
-    #[cfg(not(target_os = "linux"))]
-    let key = key.to_string_lossy().to_ascii_lowercase();
+
     if !seen_dirs.insert(key) {
         return;
     }
@@ -488,10 +455,7 @@ fn try_add_wallpaper_dir(
 
 /// What tells two ways of naming one folder apart from two folders.
 fn folder_key(dir: &Path) -> PathKey {
-    let key = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
-    #[cfg(not(target_os = "linux"))]
-    let key = key.to_string_lossy().to_ascii_lowercase();
-    key
+    dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf())
 }
 
 fn add_read_folder<E: std::fmt::Display>(
@@ -581,7 +545,6 @@ mod tests {
         assert!(parallel_map(&[] as &[usize], |item| *item).is_empty());
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
     fn keeps_case_distinct_wallpaper_directories() {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);

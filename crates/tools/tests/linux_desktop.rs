@@ -1,8 +1,4 @@
-//! Live tests of `run-wallpaper` against a Wayland compositor with the GNOME Shell extension.
-//!
-//! Ignored by default because they map wallpaper windows. Run them only inside the isolated
-//! shell: `linux/scripts/headless-gnome.sh run NAME -- cargo test -p frame-tools --test
-//! linux_desktop -- --ignored`. They need the gitignored fixtures in `tests/fixtures/linux`.
+//! Live run-wallpaper checks on a Plasma test desktop with fixtures in tests/fixtures/linux.
 
 #![cfg(target_os = "linux")]
 
@@ -60,7 +56,7 @@ fn terminate(worker: &mut Child) -> ExitStatus {
 }
 
 #[test]
-#[ignore = "needs the isolated headless GNOME shell and local fixtures"]
+#[ignore = "needs a Plasma test desktop and local fixtures"]
 fn overlapping_workers_hand_off_and_stop_on_sigterm() {
     let media = fixtures().join("media");
     let wallpapers = [
@@ -87,7 +83,7 @@ fn overlapping_workers_hand_off_and_stop_on_sigterm() {
 }
 
 #[test]
-#[ignore = "needs the isolated headless GNOME shell and local fixtures"]
+#[ignore = "needs a Plasma test desktop and local fixtures"]
 fn unknown_monitor_is_named_in_the_error() {
     let output = Command::new(env!("CARGO_BIN_EXE_frame-tools"))
         .arg("run-wallpaper")
@@ -121,7 +117,7 @@ fn ffmpeg(args: &str, out: &Path) {
 }
 
 #[test]
-#[ignore = "needs the isolated headless GNOME shell and ffmpeg"]
+#[ignore = "needs a Plasma test desktop and ffmpeg"]
 fn media_without_a_picture_fails_and_is_never_ready() {
     let dir = scratch("bad");
     std::fs::write(dir.join("empty.png"), b"").unwrap();
@@ -150,7 +146,7 @@ fn media_without_a_picture_fails_and_is_never_ready() {
 }
 
 #[test]
-#[ignore = "needs the isolated headless GNOME shell and ffmpeg"]
+#[ignore = "needs a Plasma test desktop and ffmpeg"]
 fn animated_webp_becomes_ready() {
     let dir = scratch("webp");
     let image = dir.join("anim.webp");
@@ -171,7 +167,7 @@ fn animated_webp_becomes_ready() {
 }
 
 #[test]
-#[ignore = "needs the isolated headless GNOME shell and ffmpeg"]
+#[ignore = "needs a Plasma test desktop and ffmpeg"]
 fn a_saved_monitor_that_is_not_connected_does_not_stop_the_wallpaper() {
     let dir = scratch("undocked");
     let image = dir.join("still.png");

@@ -1,7 +1,7 @@
 //! Wallpaper Engine Web Wallpaper JavaScript API compatibility shim
 //! (`docs.wallpaperengine.io/en/web/api/`).
 //!
-//! Injected synchronously before page scripts execute via WebView2's initialization script hook.
+//! Injected synchronously before page scripts execute by WebKitGTK.
 
 use std::collections::BTreeMap;
 
@@ -132,7 +132,6 @@ pub fn build_preload_shim_js_with_options(
   }}
 
   // Track Web Audio contexts so pausing or muting suspends them completely at runtime
-  // (avoiding per-wallpaper `--mute-audio` browser args that trigger WebView2 0x8007139F).
   const __frameAudioContexts = [];
   function __syncAudioContexts() {{
     const shouldSuspend = state.paused || state.muted;
@@ -355,6 +354,27 @@ pub fn build_preload_shim_js_with_options(
   // Captured before the page can wrap it, for listeners of our own that must not count.
   const __rawAddListener = EventTarget.prototype.addEventListener;
 
+  // A stationary pointer never generates a native motion on a new Plasma
+  // surface. Some canvas wallpapers won't paint even their first frame until
+  // their element sees a position. Supply one neutral position, never a click
+  // or a real desktop coordinate. Don't override an earlier hover or drag.
+  const moveElements = new WeakSet();
+  let pointerSeen = false;
+  for (const type of ["mousemove", "pointermove", "mousedown", "pointerdown"]) {{
+    __rawAddListener.call(window, type, () => {{ pointerSeen = true; }}, {{ capture: true, once: true }});
+  }}
+  function seedCanvasPosition() {{
+    if (pointerSeen || state.paused || state.pressTarget || !state.hasElementMoveListener) return;
+    const x = window.innerWidth / 2, y = window.innerHeight / 2;
+    if (!(x > 0 && y > 0)) return;
+    for (let el = __elementAt(x, y); el; el = el.parentElement) {{
+      if (moveElements.has(el) && (el.localName === "canvas" || el.querySelector("canvas"))) {{
+        window.__frameBridge.dispatchMouseMove(x * __nativeDpr, y * __nativeDpr, 0);
+        return;
+      }}
+    }}
+  }}
+
   // Track mouse/pointer listeners so we never wake heavy SPA frameworks when a wallpaper
   // ignores input.
   try {{
@@ -364,6 +384,7 @@ pub fn build_preload_shim_js_with_options(
         state.hasMouseMoveListener = true;
         if (this && this.nodeType === 1) {{
           state.hasElementMoveListener = true;
+          moveElements.add(this);
         }}
       }} else if (type === "mousedown" || type === "mouseup" || type === "click" || type === "pointerdown" || type === "pointerup") {{
         state.hasMouseButtonListener = true;
@@ -485,6 +506,8 @@ pub fn build_preload_shim_js_with_options(
       }}
       if (typeof listener.applyUserProperties === "function") {{
         listener.applyUserProperties(state.initialUserProps);
+        // Let the framework attach the component after processing the properties.
+        window.requestAnimationFrame(seedCanvasPosition);
       }}
     }} catch (err) {{
       console.error("[frame-web] initial wallpaperPropertyListener error:", err);

@@ -1,8 +1,7 @@
 //! Pure mapping from what Linux reports (shell window state, logind, UPower) onto the shared
 //! [`PauseSignals`] consumed by [`crate::evaluate_pause_states`].
 //!
-//! Window state comes from the GNOME Shell extension or from
-//! `zwlr_foreign_toplevel_manager_v1`; session lock and power come from `system.rs`.
+//! Window state comes from KWin; session lock and power come from `system.rs`.
 //! App rules name a program; rules written on Windows carry `.exe`, so a Linux process matches
 //! a rule by its basename with or without that suffix.
 
@@ -35,7 +34,7 @@ pub(crate) struct MonitorWindows {
 /// How the application owning the focused window can be identified.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum AppIdentity {
-    /// Process id (GNOME extension).
+    /// Process id when provided by the compositor.
     Pid(u32),
     /// Wayland `app_id` (foreign-toplevel protocol, which has no process id).
     AppId(String),

@@ -88,7 +88,7 @@ detached=false
 while read -r name pid; do
     plugin="frustless-kde-$pid-$name"
     if [[ $(qdbus6 org.kde.KWin /Scripting org.kde.kwin.Scripting.isScriptLoaded "$plugin") == true ]]; then
-        qdbus6 org.kde.KWin /Scripting org.kde.kwin.Scripting.unloadScript "$plugin" | grep -qx true
+        [[ $(qdbus6 org.kde.KWin /Scripting org.kde.kwin.Scripting.unloadScript "$plugin") == true ]]
         detached=true
         break
     fi

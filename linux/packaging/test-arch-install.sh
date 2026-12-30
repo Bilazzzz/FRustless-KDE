@@ -13,7 +13,6 @@ previous="${2:-}"
 
 pkg=frustless-kde-git
 app_id=io.github.Bilazzzz.frustless_kde.Manager
-uuid=frustless-kde@bilazzzz.github.io
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
 package_version() {
@@ -64,7 +63,7 @@ verify_programs() {
     done
     # Dynamically loaded libraries are not reported by ldd.
     cache=$(ldconfig -p)
-    for lib in libmpv.so.2 libgtk-layer-shell.so.0 libvulkan.so.1 libEGL.so.1 libwayland-client.so.0; do
+    for lib in libmpv.so.2 libvulkan.so.1 libEGL.so.1 libwayland-client.so.0; do
         grep -qF "$lib " <<<"$cache" || fail "missing runtime library: $lib"
     done
 }
@@ -124,8 +123,6 @@ for desktop in "/usr/share/applications/$app_id.desktop" \
 done
 appstreamcli validate --no-net "/usr/share/metainfo/$app_id.metainfo.xml"
 [[ -s "/usr/share/icons/hicolor/256x256/apps/$app_id.png" ]] || fail "missing icon"
-[[ -s "/usr/share/gnome-shell/extensions/$uuid/extension.js" ]] || fail "missing GNOME extension"
-[[ -s "/usr/share/gnome-shell/extensions/$uuid/metadata.json" ]] || fail "missing extension metadata"
 [[ -s "/usr/share/licenses/$pkg/LICENSE" ]] || fail "missing license"
 
 echo "-- remove $pkg"

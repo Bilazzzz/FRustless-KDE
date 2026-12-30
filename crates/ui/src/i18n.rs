@@ -43,7 +43,6 @@ fn ru_catalog() -> &'static HashMap<String, String> {
 /// Looks up `key` in the catalog for `language`; returns `None` for English or missing keys.
 #[must_use]
 pub fn tr(language: &str, key: &str) -> Option<&'static str> {
-    #[cfg(target_os = "linux")]
     if let Some(text) = linux_text(language, key) {
         return Some(text);
     }
@@ -59,7 +58,6 @@ pub fn tr(language: &str, key: &str) -> Option<&'static str> {
 }
 
 /// Linux wording: the `linux.<key>` catalog entry, or the English override below.
-#[cfg(target_os = "linux")]
 fn linux_text(language: &str, key: &str) -> Option<&'static str> {
     let catalog = match language {
         "zh-CN" => zh_cn_catalog(),

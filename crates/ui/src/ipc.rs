@@ -1,5 +1,5 @@
 //! Typed JSON IPC protocol and ViewModel serializers bridging the Rust backend
-//! (`frame-scene`, `frame-desktop-host`, `WallpaperSupervisor`) and the WebView2 UI.
+//! (`frame-scene`, `frame-desktop-host`, `WallpaperSupervisor`) and the WebKitGTK UI.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -37,11 +37,7 @@ pub enum UiRequest {
     RefreshLibrary,
     /// Open the system's display settings, where monitors are arranged.
     OpenDisplaySettings,
-    /// The setup notice's **Enable** button (GNOME Shell extension).
-    #[cfg(target_os = "linux")]
-    EnableGnomeExtension,
     /// Settings' **Quit** button; a panel without tray icons offers no other way to quit.
-    #[cfg(target_os = "linux")]
     QuitApp,
     /// Apply and optionally persist a wallpaper selection.
     ApplyWallpaper {
@@ -318,12 +314,6 @@ pub enum UiRequest {
         allow_web_redirects: Option<bool>,
         #[serde(default)]
         allow_web_pointer_input: Option<bool>,
-        /// Match static Windows desktop wallpaper to a still of the active live wallpaper (#57).
-        #[serde(default)]
-        sync_windows_wallpaper: Option<bool>,
-        /// Match Windows lock screen image to a still of the active live wallpaper (#57).
-        #[serde(default)]
-        sync_windows_lockscreen: Option<bool>,
         /// Automatically check GitHub Releases for updates on startup.
         #[serde(default)]
         check_for_updates: Option<bool>,
@@ -388,12 +378,6 @@ pub enum UiRequest {
         /// Start `frame-ui --minimized` automatically when signing into Windows.
         #[serde(default)]
         start_with_windows: Option<bool>,
-        /// Match static Windows desktop wallpaper to a still of the active live wallpaper.
-        #[serde(default)]
-        sync_windows_wallpaper: Option<bool>,
-        /// Match Windows lock screen image to a still of the active live wallpaper.
-        #[serde(default)]
-        sync_windows_lockscreen: Option<bool>,
     },
     /// Immediately toggle Windows startup (`HKCU\...\Run`) and persist `start_with_windows`.
     SetAutostart {
@@ -488,18 +472,6 @@ pub enum UiRequest {
     },
     /// Manually trigger a GitHub Releases update check.
     CheckForUpdates,
-    /// Download and launch a newer `.msi` installer (or open the release page).
-    InstallUpdate {
-        /// Direct GitHub `.msi` download URL, if available.
-        #[serde(default)]
-        msi_url: Option<String>,
-        /// Suggested `.msi` filename.
-        #[serde(default)]
-        msi_name: Option<String>,
-        /// Fallback GitHub release HTML URL.
-        #[serde(default)]
-        release_url: Option<String>,
-    },
     /// Open a validated `https://` or `steam://` URL in the OS handler.
     OpenExternalUrl {
         /// Target URL.
@@ -628,8 +600,6 @@ pub struct UiStateSnapshot {
     pub app_version: String,
     /// Whether a local Steam Wallpaper Engine installation/workshop folder was detected.
     pub we_installed: bool,
-    /// Whether this binary is running from a portable ZIP extraction rather than an MSI install.
-    pub is_portable_install: bool,
     /// Built-in 100% free MIT live wallpaper catalog entries.
     pub catalog: Vec<CatalogItem>,
     /// Latest auto-update check snapshot, if completed.
@@ -642,7 +612,7 @@ pub struct UiStateSnapshot {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UiToast {
-    /// `"ok"`, `"info"`, or `"error"`; on Linux also `"setup"`, an error about the GNOME extension.
+    /// `"ok"`, `"info"`, or `"error"`.
     pub kind: String,
     /// Concise message text.
     pub message: String,
@@ -971,10 +941,6 @@ pub struct UiSettingsDto {
     pub sound_reaction_off: bool,
     /// Launch minimized in tray when signing into Windows.
     pub start_with_windows: bool,
-    /// Match static Windows desktop wallpaper to a still of the active live wallpaper (#57).
-    pub sync_windows_wallpaper: bool,
-    /// Match Windows lock screen image to a still of the active live wallpaper (#57).
-    pub sync_windows_lockscreen: bool,
     /// Automatically check GitHub Releases for newer versions on startup.
     pub check_for_updates: bool,
     /// Whether the user has completed or skipped the first-run setup wizard.
@@ -1045,8 +1011,6 @@ impl From<&AppSettings> for UiSettingsDto {
             parallax_off: s.parallax_off,
             sound_reaction_off: s.sound_reaction_off,
             start_with_windows: s.start_with_windows,
-            sync_windows_wallpaper: s.sync_windows_wallpaper,
-            sync_windows_lockscreen: s.sync_windows_lockscreen,
             check_for_updates: s.check_for_updates,
             onboarding_completed: s.onboarding_completed,
             workshop_notice_dismissed: s.workshop_notice_dismissed,
@@ -1139,7 +1103,7 @@ pub fn build_library_items(
 }
 
 /// Formats cache-busted `(full_url, thumb_url, is_animated)` preview URLs using file length +
-/// modified timestamp so unchanged thumbnails hit WebView2's immutable cache cleanly.
+/// modified timestamp so unchanged thumbnails hit WebKitGTK's immutable cache cleanly.
 fn format_preview_urls(key: &str, path: &Path) -> (String, String, bool) {
     let stamp = std::fs::metadata(path).ok().map(|m| {
         let mtime = m
@@ -1168,7 +1132,7 @@ fn format_preview_urls(key: &str, path: &Path) -> (String, String, bool) {
 }
 
 /// Deterministic 64-bit FNV-1a key derived from the normalized wallpaper path so adding or
-/// reordering wallpapers never shifts keys or causes WebView2 to mix up cached thumbnails.
+/// reordering wallpapers never shifts keys or causes WebKitGTK to mix up cached thumbnails.
 fn stable_wallpaper_key(norm_path: &str) -> String {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for b in norm_path.as_bytes() {
@@ -1705,22 +1669,8 @@ fn property_to_ui(key: &str, prop: &ProjectProperty) -> Option<UiPropertyItem> {
     })
 }
 
-/// Left, top, width and height of a monitor in the one coordinate space that all monitors
-/// share: virtual screen pixels on Windows.
-#[cfg(not(target_os = "linux"))]
-fn desktop_rect(m: &MonitorInfo) -> (i32, i32, u32, u32) {
-    (
-        m.bounds.left,
-        m.bounds.top,
-        m.bounds.width(),
-        m.bounds.height(),
-    )
-}
-
-/// Left, top, width and height of a monitor in the desktop's logical coordinates, as GNOME
-/// reports them. On Linux [`MonitorInfo::bounds`] is the logical rectangle times the monitor's
+/// Left, top, width and height of a monitor in the desktop's logical coordinates, as reported by the compositor. On Linux [`MonitorInfo::bounds`] is the logical rectangle times the monitor's
 /// own scale, so bounds of differently scaled monitors do not share a coordinate space.
-#[cfg(target_os = "linux")]
 fn desktop_rect(m: &MonitorInfo) -> (i32, i32, u32, u32) {
     let to_logical = 96.0 / f64::from(m.dpi_x.max(48));
     let scaled = |v: f64| (v * to_logical).round();
@@ -2126,7 +2076,6 @@ mod tests {
         std::fs::remove_dir_all(&root).unwrap();
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
     fn links_are_never_deletable_nor_followed() {
         use std::os::unix::fs::symlink;
@@ -2295,15 +2244,12 @@ mod tests {
     #[test]
     fn preview_urls_use_the_platform_origin() {
         let (full, thumb, animated) = format_preview_urls("wp_1", Path::new("missing.gif"));
-        #[cfg(windows)]
-        assert_eq!(full, "https://frameui.localhost/preview/wp_1");
-        #[cfg(target_os = "linux")]
+
         assert_eq!(full, "frameui://localhost/preview/wp_1");
         assert_eq!(thumb, format!("{full}?mode=thumb"));
         assert!(animated);
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
     fn managed_deletable_path_blocks_linux_system_paths() {
         for path in ["/", "/etc", "/usr/bin", "/tmp/.."] {
@@ -2336,7 +2282,6 @@ mod tests {
 
     /// A monitor as `frame-desktop-host` reports it on Linux: each logical edge times its own
     /// scale.
-    #[cfg(target_os = "linux")]
     fn scaled_monitor(name: &str, bounds: (i32, i32, i32, i32), dpi: u32) -> MonitorInfo {
         let bounds = frame_desktop_host::PixelRect::new(bounds.0, bounds.1, bounds.2, bounds.3);
         MonitorInfo {
@@ -2350,7 +2295,6 @@ mod tests {
         }
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
     fn mixed_scales_are_mapped_where_the_desktop_puts_them() {
         // eDP-1 1920x1200 at 125%, HDMI-1 at 100%, DP-1 rotated at 100%.

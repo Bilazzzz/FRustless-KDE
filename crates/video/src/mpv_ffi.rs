@@ -93,16 +93,9 @@ pub enum MpvEventKind {
         /// Negative `mpv_error` code when `reason == MPV_END_FILE_REASON_ERROR`.
         error: i32,
     },
-    /// `MPV_EVENT_HOOK`: playback waits until [`MpvHandle::continue_hook`] is called with `id`.
-    #[cfg(windows)]
-    Hook {
-        /// Identifies the hook to continue.
-        id: u64,
-    },
 }
 
 /// `struct mpv_event_log_message` layout from `include/mpv/client.h`.
-#[cfg(target_os = "linux")]
 #[repr(C)]
 struct MpvEventLogMessage {
     prefix: *const c_char,
@@ -112,7 +105,6 @@ struct MpvEventLogMessage {
 }
 
 /// Recognize FFmpeg and libmpv's curl backend without recording URLs or error text.
-#[cfg(target_os = "linux")]
 fn is_certificate_failure(prefix: &str, text: &str) -> bool {
     if prefix == "curl" {
         return text
@@ -123,7 +115,7 @@ fn is_certificate_failure(prefix: &str, text: &str) -> bool {
     prefix.starts_with("ffmpeg") && text.starts_with("tls:") && text.contains("certificate")
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(test)]
 #[test]
 fn recognizes_tls_backends_without_matching_urls() {
     assert!(is_certificate_failure(
@@ -172,35 +164,16 @@ type FnGetProperty =
 type FnCommand = unsafe extern "C" fn(*mut RawMpvHandle, *const *const c_char) -> c_int;
 type FnWaitEvent = unsafe extern "C" fn(*mut RawMpvHandle, c_double) -> *const MpvEvent;
 type FnErrorString = unsafe extern "C" fn(c_int) -> *const c_char;
-#[cfg(target_os = "linux")]
 type FnRequestLogMessages = unsafe extern "C" fn(*mut RawMpvHandle, *const c_char) -> c_int;
 type FnFree = unsafe extern "C" fn(*mut c_void);
-#[cfg(windows)]
-type FnHookAdd = unsafe extern "C" fn(*mut RawMpvHandle, u64, *const c_char, c_int) -> c_int;
-#[cfg(windows)]
-type FnHookContinue = unsafe extern "C" fn(*mut RawMpvHandle, u64) -> c_int;
-
-/// A hook mpv is waiting in (`mpv_event_id::MPV_EVENT_HOOK`).
-#[cfg(windows)]
-pub const MPV_EVENT_HOOK: c_int = 25;
-
-/// `struct mpv_event_hook` layout from `include/mpv/client.h`.
-#[cfg(windows)]
-#[repr(C)]
-struct MpvEventHook {
-    name: *const c_char,
-    id: u64,
-}
 
 /// Opaque `mpv_render_context` C struct (`include/mpv/render.h`).
-#[cfg(target_os = "linux")]
 #[repr(C)]
 pub struct RawRenderContext {
     _private: [u8; 0],
 }
 
 /// `enum mpv_render_param_type` values from `render.h` (only those used here).
-#[cfg(target_os = "linux")]
 pub mod render_param {
     use std::ffi::c_int;
 
@@ -231,19 +204,15 @@ pub mod render_param {
 }
 
 /// `MPV_RENDER_API_TYPE_OPENGL` (`"opengl"`), NUL-terminated for C.
-#[cfg(target_os = "linux")]
 pub const RENDER_API_TYPE_OPENGL: &[u8] = b"opengl\0";
 
 /// `MPV_RENDER_API_TYPE_SW` (`"sw"`), NUL-terminated for C.
-#[cfg(target_os = "linux")]
 pub const RENDER_API_TYPE_SW: &[u8] = b"sw\0";
 
 /// `MPV_RENDER_UPDATE_FRAME`: a new video frame must be rendered.
-#[cfg(target_os = "linux")]
 pub const MPV_RENDER_UPDATE_FRAME: u64 = 1;
 
 /// `struct mpv_render_param`: one `(type, data)` entry of a parameter array.
-#[cfg(target_os = "linux")]
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct MpvRenderParam {
@@ -254,11 +223,9 @@ pub struct MpvRenderParam {
 }
 
 /// Callback type of `mpv_opengl_init_params::get_proc_address`.
-#[cfg(target_os = "linux")]
 pub type GetProcAddressFn = unsafe extern "C" fn(*mut c_void, *const c_char) -> *mut c_void;
 
 /// `struct mpv_opengl_init_params`.
-#[cfg(target_os = "linux")]
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct MpvOpenglInitParams {
@@ -269,7 +236,6 @@ pub struct MpvOpenglInitParams {
 }
 
 /// `struct mpv_opengl_fbo`.
-#[cfg(target_os = "linux")]
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct MpvOpenglFbo {
@@ -285,11 +251,9 @@ pub struct MpvOpenglFbo {
 
 /// Update callback of `mpv_render_context_set_update_callback`. It may be called from any mpv
 /// thread and must only signal; calling back into mpv from it is forbidden.
-#[cfg(target_os = "linux")]
 pub type RenderUpdateFn = unsafe extern "C" fn(*mut c_void);
 
 /// Names of the render-API symbols resolved (optionally) from `libmpv`, in resolution order.
-#[cfg(target_os = "linux")]
 pub const RENDER_API_SYMBOLS: [&str; 5] = [
     "mpv_render_context_create",
     "mpv_render_context_set_update_callback",
@@ -299,7 +263,6 @@ pub const RENDER_API_SYMBOLS: [&str; 5] = [
 ];
 
 /// Resolved `mpv_render_context_*` entry points (`include/mpv/render.h`).
-#[cfg(target_os = "linux")]
 #[derive(Clone, Copy)]
 pub struct RenderApi {
     /// `mpv_render_context_create`.
@@ -341,13 +304,9 @@ pub struct MpvLibrary {
     fn_wait_event: FnWaitEvent,
     fn_error_string: FnErrorString,
     fn_free: FnFree,
-    /// `None` for a `libmpv` without hooks.
-    #[cfg(windows)]
-    hooks: Option<(FnHookAdd, FnHookContinue)>,
-    #[cfg(target_os = "linux")]
+
     fn_request_log_messages: FnRequestLogMessages,
     /// Render API entry points; `None` when this `libmpv` build does not export all of them.
-    #[cfg(target_os = "linux")]
     render_api: Option<RenderApi>,
 }
 
@@ -385,22 +344,12 @@ pub fn candidate_mpv_dll_paths(explicit_override: Option<&Path>) -> Vec<PathBuf>
         paths.push(dir.join("bin").join("libmpv-2.dll"));
         paths.push(dir.join("bin").join("mpv-2.dll"));
         // Also find `third_party/mpv/` when running dev/test binaries from any working directory.
-        #[cfg(windows)]
-        if let Some(workspace_root) = dir.parent().and_then(Path::parent) {
-            paths.push(workspace_root.join("third_party/mpv/libmpv-2.dll"));
-            paths.push(workspace_root.join("third_party/mpv/mpv-2.dll"));
-        }
     }
     // CWD-relative candidates stay Windows-only: on Linux `dlopen` resolves a path with a `/`
     // against the working directory, which would let a planted file be loaded.
-    #[cfg(windows)]
-    {
-        paths.push(PathBuf::from("third_party/mpv/libmpv-2.dll"));
-        paths.push(PathBuf::from("third_party/mpv/mpv-2.dll"));
-    }
+
     paths.push(PathBuf::from("libmpv-2.dll"));
     paths.push(PathBuf::from("mpv-2.dll"));
-    #[cfg(target_os = "linux")]
     {
         paths.push(PathBuf::from("libmpv.so.2"));
         paths.push(PathBuf::from("libmpv.so"));
@@ -467,19 +416,9 @@ impl MpvLibrary {
             let fn_wait_event: FnWaitEvent = load_sym(&lib, b"mpv_wait_event\0")?;
             let fn_error_string: FnErrorString = load_sym(&lib, b"mpv_error_string\0")?;
             let fn_free: FnFree = load_sym(&lib, b"mpv_free\0")?;
-            #[cfg(windows)]
-            let hooks = match (
-                load_sym::<FnHookAdd>(&lib, b"mpv_hook_add\0"),
-                load_sym::<FnHookContinue>(&lib, b"mpv_hook_continue\0"),
-            ) {
-                (Ok(add), Ok(proceed)) => Some((add, proceed)),
-                _ => None,
-            };
 
-            #[cfg(target_os = "linux")]
             let fn_request_log_messages: FnRequestLogMessages =
                 load_sym(&lib, b"mpv_request_log_messages\0")?;
-            #[cfg(target_os = "linux")]
             let render_api = load_render_api(&lib);
 
             tracing::info!(
@@ -506,11 +445,8 @@ impl MpvLibrary {
                 fn_wait_event,
                 fn_error_string,
                 fn_free,
-                #[cfg(windows)]
-                hooks,
-                #[cfg(target_os = "linux")]
+
                 fn_request_log_messages,
-                #[cfg(target_os = "linux")]
                 render_api,
             })
         }
@@ -538,13 +474,11 @@ impl MpvLibrary {
         Ok(MpvHandle {
             raw,
             lib: Arc::clone(self),
-            #[cfg(target_os = "linux")]
             certificate_failed: std::sync::atomic::AtomicBool::new(false),
         })
     }
 
     /// Returns the render-API entry points, or `None` if this `libmpv` lacks them.
-    #[cfg(target_os = "linux")]
     #[must_use]
     pub const fn render_api(&self) -> Option<&RenderApi> {
         self.render_api.as_ref()
@@ -563,18 +497,7 @@ impl MpvLibrary {
     }
 }
 
-/// Opens `path` with the default flags of `LoadLibraryExW`.
-///
-/// # Safety
-/// As [`Library::new`]: the library's initialization routines run.
-#[cfg(windows)]
-unsafe fn open_library(path: &Path) -> std::result::Result<Library, libloading::Error> {
-    // SAFETY: forwarded to the caller.
-    unsafe { Library::new(path) }
-}
-
 /// `RTLD_NODELETE` from `<dlfcn.h>` (glibc and musl): `dlclose` never unmaps the library.
-#[cfg(target_os = "linux")]
 const RTLD_NODELETE: c_int = 0x1000;
 
 /// Opens `path` so that it stays mapped until the process exits.
@@ -585,7 +508,6 @@ const RTLD_NODELETE: c_int = 0x1000;
 ///
 /// # Safety
 /// As [`Library::new`]: the library's initialization routines run.
-#[cfg(target_os = "linux")]
 unsafe fn open_library(path: &Path) -> std::result::Result<Library, libloading::Error> {
     use libloading::os::unix::{Library as UnixLibrary, RTLD_LAZY, RTLD_LOCAL};
 
@@ -595,7 +517,6 @@ unsafe fn open_library(path: &Path) -> std::result::Result<Library, libloading::
 }
 
 /// Resolves the five render-API symbols; all must be present or the API counts as absent.
-#[cfg(target_os = "linux")]
 fn load_render_api(lib: &Library) -> Option<RenderApi> {
     // SAFETY: Each signature matches the corresponding declaration in `include/mpv/render.h`;
     // the pointers stay valid because `lib` is retained inside `MpvLibrary`.
@@ -628,15 +549,12 @@ unsafe fn load_sym<T: Copy>(lib: &Library, symbol_nul: &'static [u8]) -> Result<
 }
 
 /// A non-owning [`MpvHandle`] made by [`MpvHandle::borrow`].
-#[cfg(target_os = "linux")]
 pub(crate) struct BorrowedHandle(std::mem::ManuallyDrop<MpvHandle>);
 
 // SAFETY: every `libmpv` client function may be called from any thread, and `borrow` requires
 // the view to be dropped before the owner destroys the core.
-#[cfg(target_os = "linux")]
 unsafe impl Send for BorrowedHandle {}
 
-#[cfg(target_os = "linux")]
 impl std::ops::Deref for BorrowedHandle {
     type Target = MpvHandle;
 
@@ -645,7 +563,6 @@ impl std::ops::Deref for BorrowedHandle {
     }
 }
 
-#[cfg(target_os = "linux")]
 impl Drop for BorrowedHandle {
     fn drop(&mut self) {
         // SAFETY: releases only the library reference; the core stays with its owner and `self.0`
@@ -660,7 +577,6 @@ pub struct MpvHandle {
     raw: *mut RawMpvHandle,
     lib: Arc<MpvLibrary>,
     /// Set while draining events once a TLS certificate was refused.
-    #[cfg(target_os = "linux")]
     certificate_failed: std::sync::atomic::AtomicBool,
 }
 
@@ -670,7 +586,6 @@ impl MpvHandle {
     /// # Safety
     ///
     /// The view must be dropped before `self`, which alone destroys the core.
-    #[cfg(target_os = "linux")]
     pub(crate) unsafe fn borrow(&self) -> BorrowedHandle {
         BorrowedHandle(std::mem::ManuallyDrop::new(Self {
             raw: self.raw,
@@ -680,13 +595,11 @@ impl MpvHandle {
     }
 
     /// Returns the raw `mpv_handle*` (valid while `self` lives) for the render API.
-    #[cfg(target_os = "linux")]
     pub(crate) const fn as_raw(&self) -> *mut RawMpvHandle {
         self.raw
     }
 
     /// Asks mpv to queue log messages of at least `level` as events.
-    #[cfg(target_os = "linux")]
     pub(crate) fn request_log_messages(&self, level: &str) -> Result<()> {
         let c_level = to_cstring(level)?;
         // SAFETY: `self.raw` is a live handle and `c_level` outlives the synchronous call.
@@ -695,7 +608,6 @@ impl MpvHandle {
     }
 
     /// Returns `true` once a drained log message reported a refused TLS certificate.
-    #[cfg(target_os = "linux")]
     pub(crate) fn certificate_failed(&self) -> bool {
         self.certificate_failed
             .load(std::sync::atomic::Ordering::Relaxed)
@@ -868,27 +780,6 @@ impl MpvHandle {
         self.check(&format!("mpv_command({args:?})"), code)
     }
 
-    /// Asks to be called when a file has been opened and before its decoders are created.
-    /// Returns `false` if this `libmpv` has no hooks. Every [`MpvEventKind::Hook`] that follows
-    /// must be continued, or playback never starts.
-    #[cfg(windows)]
-    pub fn add_preload_hook(&self) -> bool {
-        let Some((add, _)) = self.lib.hooks else {
-            return false;
-        };
-        // SAFETY: `self.raw` is a live handle and the name is NUL-terminated and static.
-        unsafe { add(self.raw, 0, c"on_preloaded".as_ptr(), 0) >= 0 }
-    }
-
-    /// Lets the player go on after a hook.
-    #[cfg(windows)]
-    pub fn continue_hook(&self, id: u64) {
-        if let Some((_, proceed)) = self.lib.hooks {
-            // SAFETY: `self.raw` is a live handle; libmpv rejects an unknown `id` with an error.
-            unsafe { proceed(self.raw, id) };
-        }
-    }
-
     /// Drains all currently queued mpv events without blocking, returning structured lifecycle
     /// events including `FILE_LOADED` and `END_FILE`.
     pub fn drain_events_detailed(&self) -> Vec<MpvEventKind> {
@@ -918,14 +809,7 @@ impl MpvHandle {
                         error: end.error,
                     });
                 }
-                #[cfg(windows)]
-                MPV_EVENT_HOOK if !data.is_null() => {
-                    // SAFETY: For this event `data` points to an `mpv_event_hook` owned by
-                    // `self.raw` until the next `mpv_wait_event` call.
-                    let id = unsafe { (*data.cast::<MpvEventHook>()).id };
-                    events.push(MpvEventKind::Hook { id });
-                }
-                #[cfg(target_os = "linux")]
+
                 MPV_EVENT_LOG_MESSAGE if !data.is_null() => {
                     // SAFETY: For this event `data` points to an `mpv_event_log_message` whose
                     // strings are NUL-terminated and live until the next `mpv_wait_event` call.
@@ -992,7 +876,6 @@ mod tests {
     use super::*;
 
     /// Runs in a child process: any other test holding libmpv would keep it mapped anyway.
-    #[cfg(target_os = "linux")]
     #[test]
     fn libmpv_stays_mapped_after_the_last_drop() {
         let child = std::process::Command::new(std::env::current_exe().unwrap())
@@ -1006,7 +889,6 @@ mod tests {
         );
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
     #[ignore = "run by libmpv_stays_mapped_after_the_last_drop"]
     fn unload_child() {
@@ -1030,17 +912,11 @@ mod tests {
         let custom = Path::new("C:/custom/libmpv-2.dll");
         let list = candidate_mpv_dll_paths(Some(custom));
         assert_eq!(list[0], custom);
-        #[cfg(windows)]
-        assert!(
-            list.iter()
-                .any(|p| p == Path::new("third_party/mpv/libmpv-2.dll"))
-        );
-        #[cfg(not(windows))]
+
         assert!(!list.iter().any(|p| p.starts_with("third_party")));
         assert!(list.iter().any(|p| p == Path::new("mpv-2.dll")));
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
     fn candidate_paths_end_with_linux_sonames() {
         let list = candidate_mpv_dll_paths(None);
@@ -1049,7 +925,6 @@ mod tests {
         assert_eq!(list[n - 1], Path::new("libmpv.so"));
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
     fn render_api_symbol_names_match_the_documented_functions() {
         assert_eq!(
@@ -1064,7 +939,6 @@ mod tests {
         );
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
     fn render_param_layouts_match_the_c_structs() {
         use std::mem::size_of;

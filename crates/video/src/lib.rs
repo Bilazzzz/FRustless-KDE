@@ -1,31 +1,24 @@
 //! Hardware-accelerated video wallpaper playback backed by dynamically loaded
-//! LGPL-2.1 `libmpv` (`libmpv-2.dll` / `mpv-2.dll`) over native D3D11VA zero-copy.
+//! LGPL-2.1 `libmpv` on Linux Wayland with EGL and hardware decoding.
 
 pub mod error;
-#[cfg(target_os = "linux")]
 mod linux;
-#[cfg_attr(not(any(windows, target_os = "linux")), path = "mpv_unsupported.rs")]
 pub mod mpv_ffi;
-#[cfg(any(windows, target_os = "linux"))]
 pub mod player;
 pub mod scaling;
-#[cfg(target_os = "linux")]
 mod stream_options;
 
 pub use error::{Result, VideoError};
-#[cfg(target_os = "linux")]
 pub use linux::{
     ShmBuffers, ShmTarget, SoftwareFrame, SoftwareVideo, StillPicture, render_still_picture,
     texture_vaapi_node,
 };
 pub use mpv_ffi::MpvLibrary;
-#[cfg(any(windows, target_os = "linux"))]
 pub use mpv_ffi::{
     MPV_END_FILE_REASON_EOF, MPV_END_FILE_REASON_ERROR, MPV_END_FILE_REASON_QUIT,
     MPV_END_FILE_REASON_REDIRECT, MPV_END_FILE_REASON_STOP, MpvEventEndFile, MpvEventKind,
     MpvHandle, candidate_mpv_dll_paths,
 };
-#[cfg(any(windows, target_os = "linux"))]
 pub use player::{
     MpvRenderBackend, StreamLoadOptions, VideoPlaybackStats, VideoPlayer, VideoPlayerConfig,
     VideoScalingQuality,
@@ -38,10 +31,7 @@ pub use scaling::{MpvScalingOptions, VideoScaleMode};
 /// NVIDIA GPU stays unused; with `true` NVDEC is preferred. No-op elsewhere (the Windows player
 /// takes its adapter from [`VideoPlayerConfig::d3d11_adapter`]).
 pub fn set_high_performance(enabled: bool) {
-    #[cfg(target_os = "linux")]
     linux::set_high_performance(enabled);
-    #[cfg(not(target_os = "linux"))]
-    let _ = enabled;
 }
 
 /// Returns the crate identifier for smoke testing the workspace layout.

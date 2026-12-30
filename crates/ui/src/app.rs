@@ -1,12 +1,11 @@
-//! Desktop UI application controller uniting the on-demand WebView2 window,
+//! Desktop UI application controller uniting the on-demand WebKitGTK window,
 //! native Windows system tray icon, library scanner, persistent settings, and
 //! [`WallpaperSupervisor`].
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
-#[cfg(windows)]
-use std::process::Command;
+
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -14,22 +13,16 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use frame_desktop_host::{
-    SystemTrayIcon, TrayCommand, TrayLabels, enable_per_monitor_dpi_awareness, enumerate_monitors,
-    trim_process_working_set,
+    SystemTrayIcon, TrayCommand, TrayLabels, enumerate_monitors, trim_process_working_set,
 };
 use frame_scene::{
     AppSettings, MONITOR_PLAYLIST_ALL, MONITOR_PLAYLIST_OFF, MonitorPlaylistConfig, YouTubeQuality,
     ensure_music_wallpaper_dir, is_single_wallpaper_project_dir, normalize_wallpaper_key,
     scan_wallpaper_library,
 };
-#[cfg(windows)]
-use windows::Win32::Globalization::GetUserDefaultUILanguage;
-#[cfg(windows)]
-use windows::Win32::System::Ole::{OleInitialize, OleUninitialize};
+
 use wry::dpi::{PhysicalPosition, PhysicalSize};
-use wry::{DragDropEvent, Rect, Theme, WebContext, WebView, WebViewBuilder};
-#[cfg(windows)]
-use wry::{MemoryUsageLevel, WebViewBuilderExtWindows, WebViewExtWindows};
+use wry::{DragDropEvent, Rect, WebContext, WebView, WebViewBuilder};
 
 use crate::catalog::{install_catalog_wallpaper, list_free_catalog};
 use crate::hotkeys::{GlobalHotkeys, HotkeyAction};
@@ -39,10 +32,8 @@ use crate::ipc::{
     UiRequest, UiSettingsDto, UiStateSnapshot, UiToast, UiTrial, UiWallpaperItem,
     build_library_items, build_monitor_items, is_managed_deletable_path, resolve_existing_dir,
 };
-#[cfg(target_os = "linux")]
 use crate::protocol::is_trusted_ui_url;
-#[cfg(windows)]
-use crate::protocol::serve_ui_request;
+
 use crate::protocol::{PreviewRegistry, TRAY_LOGO_PNG, UI_ENTRY_URL, UI_PROTOCOL_SCHEME};
 use crate::sources::{
     ExternalDownloadProgress, ExternalSourcePageResult, download_external_wallpaper_with_progress,
@@ -50,15 +41,8 @@ use crate::sources::{
 };
 use crate::supervisor::WallpaperSupervisor;
 use crate::supervisor::connected_monitors;
-use crate::updater::{
-    CURRENT_VERSION, UpdateCheckResult, UpdateDownloadProgress, check_for_updates,
-    download_msi_with_progress, is_portable_install, launch_detached_msi_upgrade, newest_installer,
-};
+use crate::updater::{CURRENT_VERSION, UpdateCheckResult, check_for_updates};
 use crate::we_import::{Known, merge, read_lists};
-#[cfg(target_os = "linux")]
-use crate::window::{
-    ComApartmentGuard, MemoryUsageLevel, WebViewBuilderCompat as _, WebViewCompat as _,
-};
 use crate::window::{
     UiWindow, WindowSyncEvent, WindowsAccentPalette, pick_folder_dialog, pick_music_file_dialog,
     pick_wallpaper_file_dialog, pump_thread_messages, read_windows_accent_palette,
@@ -87,9 +71,9 @@ const ROTATION_CHECK_INTERVAL: Duration = Duration::from_secs(10);
 /// Startup configuration for [`UiApp`].
 #[derive(Debug, Clone)]
 pub struct UiAppConfig {
-    /// Start hidden in the system tray without creating the WebView2 UI window yet.
+    /// Start hidden in the system tray without creating the WebKitGTK UI window yet.
     pub start_minimized: bool,
-    /// Enable WebView2 DevTools (`F12`) for UI debugging.
+    /// Enable WebKitGTK DevTools (`F12`) for UI debugging.
     pub devtools: bool,
     /// Auto-resume the saved default wallpaper from `settings.json` on startup.
     pub auto_resume: bool,
@@ -111,55 +95,22 @@ impl Default for UiAppConfig {
     }
 }
 
-/// RAII OLE STA apartment guard required by WebView2 and native Win32 OLE Drag & Drop
-/// (`RegisterDragDrop` inside `wry`'s `with_drag_drop_handler` requires `OleInitialize`,
-/// not plain `CoInitializeEx`, or drag-and-drop silently fails with `E_OUTOFMEMORY`).
-#[cfg(windows)]
-struct ComApartmentGuard {
-    uninit: bool,
-}
-
-#[cfg(windows)]
-impl ComApartmentGuard {
-    fn init_sta() -> Self {
-        // SAFETY: Initializing single-threaded OLE/COM apartment on the UI thread.
-        let hr = unsafe { OleInitialize(None) };
-        Self { uninit: hr.is_ok() }
-    }
-}
-
-#[cfg(windows)]
-impl Drop for ComApartmentGuard {
-    fn drop(&mut self) {
-        if self.uninit {
-            // SAFETY: Matches successful `OleInitialize` on this same thread.
-            unsafe {
-                OleUninitialize();
-            }
-        }
-    }
-}
-
-/// Active WebView2 UI window session.
+/// Active WebKitGTK UI window session.
 ///
 /// Field drop order is critical: `webview` MUST drop before `_web_context` and `window` so
-/// WebView2 detaches cleanly before the parent Win32 HWND is destroyed. Dropping `UiSession`
-/// frees 100% of UI browser memory while the tray icon and live wallpaper worker remain running.
+/// WebKitGTK detaches cleanly before the parent GTK window is destroyed. Dropping `UiSession`
+/// releases the UI web view while the tray icon and live wallpaper worker remain running.
 struct UiSession {
     webview: Rc<WebView>,
     _web_context: WebContext,
     window: UiWindow,
     webview_visible: bool,
-    #[cfg(target_os = "linux")]
     resources: crate::linux::resources::Sampler,
     last_bounds: (u32, u32),
-    opened_at: Instant,
-    did_initial_trim: bool,
     drag_active: Arc<AtomicBool>,
     drag_dirty: Arc<AtomicBool>,
 }
 
-#[cfg(target_os = "linux")]
 fn ui_webview_data_dir() -> PathBuf {
     let base = frame_scene::linux_paths::cache_home().unwrap_or_else(|| {
         tracing::warn!("HOME is not set; keeping web view data under the temporary directory");
@@ -168,33 +119,12 @@ fn ui_webview_data_dir() -> PathBuf {
     base.join("frustless-kde").join("ui-webview")
 }
 
-#[cfg(windows)]
-fn ui_webview_data_dir() -> PathBuf {
-    let base = std::env::var_os("LOCALAPPDATA")
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir);
-    base.join("frustless-kde").join("webview-ui")
-}
-
 impl Drop for UiSession {
     fn drop(&mut self) {
         // Release the `Rc<WebView>` clone held by `window` before `self.webview` drops.
         self.window.clear_live_resize_handler();
     }
 }
-
-/// Compact, memory-hardened WebView2 browser arguments kept strictly under 520 characters to stay
-/// well below WebView2 Runtime 159+'s ~600-character `AdditionalBrowserArguments` limit (`0x80070490`).
-const UI_BROWSER_ARGS: &str = "\
---disable-features=msWebOOUI,msPdfOOUI,BackForwardCache,Prerender2,PaintHolding,SpareRendererForSitePerProcess,msEdgeSidebarV2,msEdgeMiniMenu \
---disable-component-update \
---disable-sync \
---disable-extensions \
---renderer-process-limit=1 \
---num-raster-threads=2 \
---js-flags=--max-old-space-size=128,--optimize-for-size \
---force-gpu-mem-available-mb=128 \
---disk-cache-size=8388608";
 
 impl UiSession {
     fn open(
@@ -218,8 +148,6 @@ impl UiSession {
         let _ = std::fs::create_dir_all(&data_dir);
         let mut web_context = WebContext::new(Some(data_dir));
 
-        let ui_browser_args = UI_BROWSER_ARGS;
-
         let drag_active = Arc::new(AtomicBool::new(false));
         let drag_dirty = Arc::new(AtomicBool::new(false));
         let drag_active_cb = Arc::clone(&drag_active);
@@ -230,11 +158,6 @@ impl UiSession {
             .with_bounds(bounds)
             .with_background_color((28, 31, 36, 255))
             .with_devtools(devtools)
-            .with_default_context_menus(devtools)
-            .with_browser_accelerator_keys(devtools)
-            .with_theme(Theme::Dark)
-            .with_https_scheme(true)
-            .with_additional_browser_args(ui_browser_args)
             .with_drag_drop_handler(move |ev| {
                 match ev {
                     DragDropEvent::Enter { .. } => {
@@ -264,7 +187,6 @@ impl UiSession {
             })
             .with_ipc_handler(
                 move |req| match serde_json::from_str::<UiRequest>(req.body()) {
-                    #[cfg(target_os = "linux")]
                     _ if !is_trusted_ui_url(&req.uri().to_string()) => {
                         tracing::warn!("ignoring UI IPC from an untrusted page");
                     }
@@ -280,28 +202,7 @@ impl UiSession {
             )
             .with_url(UI_ENTRY_URL);
 
-        #[cfg(windows)]
-        let webview = webview.with_asynchronous_custom_protocol(
-            UI_PROTOCOL_SCHEME.to_string(),
-            move |_id, req, responder| {
-                let code = language
-                    .read()
-                    .ok()
-                    .map_or_else(|| "en".to_string(), |guard| guard.clone());
-                // A folder preview can read hundreds of megabytes or build a video thumbnail;
-                // the window must not wait for that.
-                if req.uri().path().starts_with("/browse/") {
-                    let previews = previews.clone();
-                    std::thread::spawn(move || {
-                        responder.respond(serve_ui_request(&previews, &code, &req));
-                    });
-                } else {
-                    responder.respond(serve_ui_request(&previews, &code, &req));
-                }
-            },
-        );
         // Served off the GTK thread: an uncached thumbnail can take seconds.
-        #[cfg(target_os = "linux")]
         let webview = webview
             .with_asynchronous_custom_protocol(
                 UI_PROTOCOL_SCHEME.to_string(),
@@ -316,11 +217,8 @@ impl UiSession {
             .with_navigation_handler(|url| is_trusted_ui_url(&url))
             .with_clipboard(true);
 
-        #[cfg(windows)]
-        let webview = webview.build_as_child(&window);
-        #[cfg(target_os = "linux")]
         let webview = window.build_webview(webview);
-        let webview = webview.map_err(|e| format!("failed to initialize WebView2 UI: {e}"))?;
+        let webview = webview.map_err(|e| format!("failed to initialize WebKitGTK UI: {e}"))?;
 
         let webview = Rc::new(webview);
         let wv_resize = Rc::clone(&webview);
@@ -337,27 +235,18 @@ impl UiSession {
             _web_context: web_context,
             window,
             webview_visible: true,
-            #[cfg(target_os = "linux")]
             resources: Default::default(),
             last_bounds: (w, h),
-            opened_at: Instant::now(),
-            did_initial_trim: false,
             drag_active,
             drag_dirty,
         })
     }
 
     fn reconcile_window_state(&mut self) {
-        if !self.did_initial_trim && self.opened_at.elapsed() >= Duration::from_secs(3) {
-            self.did_initial_trim = true;
-            frame_desktop_host::trim_webview_children_working_sets();
-        }
         match self.window.current_sync_state() {
             WindowSyncEvent::Minimized => {
                 if self.webview_visible {
                     let _ = self.webview.set_visible(false);
-                    let _ = self.webview.set_memory_usage_level(MemoryUsageLevel::Low);
-                    frame_desktop_host::trim_webview_children_working_sets();
                     self.webview_visible = false;
                 }
             }
@@ -365,9 +254,6 @@ impl UiSession {
                 let became_visible = !self.webview_visible;
                 let size_changed = self.last_bounds != (width, height);
                 if became_visible {
-                    let _ = self
-                        .webview
-                        .set_memory_usage_level(MemoryUsageLevel::Normal);
                     let _ = self.webview.set_visible(true);
                     self.webview_visible = true;
                 }
@@ -389,25 +275,6 @@ impl UiSession {
         };
         let script = format!("window.__frameReceiveState && window.__frameReceiveState({json});");
         let _ = self.webview.evaluate_script(&script);
-    }
-
-    #[cfg(target_os = "linux")]
-    fn push_setup(&self, notice: crate::linux::setup::SetupNotice) {
-        let Ok(json) = serde_json::to_string(&notice) else {
-            return;
-        };
-        let script = format!("window.__frameReceiveSetup && window.__frameReceiveSetup({json});");
-        let _ = self.webview.evaluate_script(&script);
-    }
-
-    /// Says in the window that the video engine cannot load with this graphics driver (#167).
-    #[cfg(windows)]
-    fn push_vulkan_notice(&self) {
-        if frame_desktop_host::system::vulkan_is_outdated() {
-            let _ = self.webview.evaluate_script(
-                "window.__frameReceiveSetup && window.__frameReceiveSetup({state:'vulkanOutdated'});",
-            );
-        }
     }
 
     fn push_trial(&self, trial: Option<&UiTrial>) {
@@ -470,15 +337,6 @@ impl UiSession {
             let script = format!("window.__frameDragState && window.__frameDragState({active});");
             let _ = self.webview.evaluate_script(&script);
         }
-    }
-
-    fn push_update_progress(&self, progress: &UpdateDownloadProgress) {
-        let Ok(json) = serde_json::to_string(progress) else {
-            return;
-        };
-        let script =
-            format!("window.__frameUpdateProgress && window.__frameUpdateProgress({json});");
-        let _ = self.webview.evaluate_script(&script);
     }
 
     fn push_youtube_status(&self, status: &YouTubeToolStatus) {
@@ -565,8 +423,7 @@ pub struct UiApp {
     previews: PreviewRegistry,
     supervisor: WallpaperSupervisor,
     tray: Option<SystemTrayIcon>,
-    #[cfg(windows)]
-    icons: crate::icons::IconAutoHider,
+
     hotkeys: Option<GlobalHotkeys>,
     playlist_cursors: BTreeMap<String, usize>,
     /// Start of each rotating display's running interval: its last wallpaper choice, rotation or
@@ -600,59 +457,28 @@ pub struct UiApp {
     yt_task_active: bool,
     update_tx: Sender<UpdateCheckResult>,
     update_rx: Receiver<UpdateCheckResult>,
-    update_progress_tx: Sender<UpdateDownloadProgress>,
-    update_progress_rx: Receiver<UpdateDownloadProgress>,
-    install_update_tx: Sender<Result<PathBuf, String>>,
-    install_update_rx: Receiver<Result<PathBuf, String>>,
-    update_download_in_flight: bool,
-    pending_update_msi: Option<PathBuf>,
     latest_update: Option<UpdateCheckResult>,
     upkeep: upkeep::Upkeep,
     we_installed: bool,
     watcher: WorkshopFolderWatcher,
     accent: WindowsAccentPalette,
     single_instance: Option<SingleInstanceGuard>,
-    #[cfg(target_os = "linux")]
-    setup: Option<crate::linux::setup::SetupWatcher>,
-    #[cfg(target_os = "linux")]
     assignments: crate::linux::setup::AssignmentHistory,
-    /// The reported failure that the extension's state explains, to reword or clear with it.
-    #[cfg(target_os = "linux")]
-    setup_failure: Option<String>,
     /// When to match the workers to the monitors again after they changed.
-    #[cfg(target_os = "linux")]
     monitors_due: Option<Instant>,
     /// Whether the display map already shows that change while the wallpapers are paused.
-    #[cfg(target_os = "linux")]
     monitors_shown: bool,
     pending_auto_resume: Option<(u8, Instant)>,
     auto_resume_retries_used: u8,
     running: bool,
-    // Dropped last so STA COM remains initialized until WebView2 and Win32 windows are torn down.
-    _com: ComApartmentGuard,
 }
 
-#[cfg(windows)]
-fn language_from_windows_lang_id(lang_id: u16) -> &'static str {
-    match lang_id & 0x03ff {
-        0x0004 => "zh-CN",
-        0x001f => "tr",
-        0x000a => "es",
-        0x0001 => "ar",
-        0x0029 => "fa",
-        0x0019 => "ru",
-        _ => "en",
-    }
-}
-
-#[cfg(target_os = "linux")]
 fn detect_system_language() -> &'static str {
     language_from_locale(|name| std::env::var(name).ok())
 }
 
 /// UI language from the gettext variables: `LANGUAGE` (a priority list) unless the locale is
 /// `C`, then `LC_ALL`, `LC_MESSAGES`, `LANG`.
-#[cfg(target_os = "linux")]
 fn language_from_locale(var: impl Fn(&str) -> Option<String>) -> &'static str {
     let locale = ["LC_ALL", "LC_MESSAGES", "LANG"]
         .iter()
@@ -672,13 +498,6 @@ fn language_from_locale(var: impl Fn(&str) -> Option<String>) -> &'static str {
         }
     }
     "en"
-}
-
-#[cfg(windows)]
-fn detect_system_language() -> &'static str {
-    // SAFETY: `GetUserDefaultUILanguage` reads the current user's configured UI language.
-    let lang_id = unsafe { GetUserDefaultUILanguage() };
-    language_from_windows_lang_id(lang_id)
 }
 
 fn preset_label(language: &str, preset: &str) -> &'static str {
@@ -713,8 +532,7 @@ impl UiApp {
     /// Initializes persistent settings, scans the wallpaper library, registers the system tray,
     /// and optionally opens the UI window and resumes the saved wallpaper.
     pub fn start(config: UiAppConfig) -> Result<Self, String> {
-        let _ = enable_per_monitor_dpi_awareness();
-        let com = ComApartmentGuard::init_sta();
+        frame_desktop_host::set_tray_wake_handler(crate::window::wake_main_loop);
         let config_path = config
             .config_path
             .clone()
@@ -731,11 +549,7 @@ impl UiApp {
         let previews = PreviewRegistry::default();
         let language = Arc::new(RwLock::new(settings.language.clone()));
         let supervisor = WallpaperSupervisor::new();
-        #[cfg(windows)]
-        let icons = crate::icons::IconAutoHider::new(
-            config_path.with_file_name("desktop_icons_hidden"),
-            supervisor.worker_executable(),
-        );
+
         let tray = SystemTrayIcon::new_with_ui_and_icon_and_labels(
             "FRustless-KDE",
             Some(TRAY_LOGO_PNG),
@@ -754,8 +568,6 @@ impl UiApp {
         let yt_probe_cancel = Arc::new(AtomicBool::new(false));
         let yt_dl_cancel = Arc::new(AtomicBool::new(false));
         let (update_tx, update_rx) = mpsc::channel();
-        let (update_progress_tx, update_progress_rx) = mpsc::channel();
-        let (install_update_tx, install_update_rx) = mpsc::channel();
         let ws_dir = detect_workshop_dir(settings.we_assets_override.as_deref());
         let we_installed = ws_dir.is_some()
             || frame_scene::resolve_we_assets_dir(settings.we_assets_override.as_deref()).is_some();
@@ -777,8 +589,7 @@ impl UiApp {
             previews,
             supervisor,
             tray,
-            #[cfg(windows)]
-            icons,
+
             hotkeys: None,
             playlist_cursors: BTreeMap::new(),
             playlist_last_cycles: BTreeMap::new(),
@@ -809,32 +620,18 @@ impl UiApp {
             yt_task_active: false,
             update_tx,
             update_rx,
-            update_progress_tx,
-            update_progress_rx,
-            install_update_tx,
-            install_update_rx,
-            update_download_in_flight: false,
-            pending_update_msi: None,
             latest_update: None,
             upkeep: upkeep::Upkeep::new(check_updates_online),
             we_installed,
             watcher,
             accent,
             single_instance: None,
-            #[cfg(target_os = "linux")]
-            setup: crate::linux::setup::SetupWatcher::start(),
-            #[cfg(target_os = "linux")]
             assignments: Default::default(),
-            #[cfg(target_os = "linux")]
-            setup_failure: None,
-            #[cfg(target_os = "linux")]
             monitors_due: None,
-            #[cfg(target_os = "linux")]
             monitors_shown: false,
             pending_auto_resume: None,
             auto_resume_retries_used: 0,
             running: true,
-            _com: com,
         };
         app.sync_global_hotkeys();
         app.sync_tray_playlists();
@@ -866,14 +663,12 @@ impl UiApp {
         {
             app.choose_next_wallpapers(&app.current_rotation_targets(), false);
         }
-        #[cfg(target_os = "linux")]
         {
             app.assignments =
                 crate::linux::setup::AssignmentHistory::new(app.settings.monitors.clone());
         }
 
-        #[cfg(target_os = "linux")]
-        crate::linux::monitors::watch();
+        crate::linux::process::release_large_buffers();
 
         if app.config.auto_resume {
             let had_assignments = !app.settings.monitors.is_empty();
@@ -913,12 +708,11 @@ impl UiApp {
         }
     }
 
-    /// Runs the main Win32 + tray + IPC event loop until the user chooses Exit from the tray
+    /// Runs the main GTK + tray + IPC event loop until the user chooses Exit from the tray
     /// (or `max_seconds` expires in smoke-test mode).
     pub fn run(mut self) -> Result<(), String> {
         // The instance guard is attached after start(). If neither relaunch nor
         // a panel can restore a minimized launch, don't leave the UI unreachable.
-        #[cfg(target_os = "linux")]
         if self.config.start_minimized
             && self.config.max_seconds.is_none()
             && self.single_instance.is_none()
@@ -943,23 +737,17 @@ impl UiApp {
             if let Some(ref mut session) = self.session {
                 session.window.pump_messages();
                 session.reconcile_window_state();
-                #[cfg(target_os = "linux")]
                 if !session.window.active_for_metrics() {
                     session.resources.reset();
                 }
                 session.flush_drag_indicator();
                 if session.window.take_close_requested() {
-                    #[cfg(windows)]
-                    let tray_reachable = self.tray.is_some();
                     // Query the panel at most once. A second launch can restore the
                     // window even if registering the tray icon itself failed.
-                    #[cfg(target_os = "linux")]
                     let has_host = self.settings.close_to_tray
                         && self.tray.as_ref().is_some_and(SystemTrayIcon::has_host);
-                    #[cfg(target_os = "linux")]
                     let tray_reachable = has_host || self.single_instance.is_some();
                     if self.settings.close_to_tray && tray_reachable {
-                        #[cfg(target_os = "linux")]
                         if !has_host {
                             tracing::info!("no tray host; launch FRustless-KDE again to reopen");
                             crate::linux::notify::show_close_hint_once(
@@ -979,12 +767,12 @@ impl UiApp {
                     }
                 }
             } else {
-                // Keep draining thread messages while closed to tray so stale Win32 messages
+                // Keep draining thread messages while closed to tray so stale GTK messages
                 // never mask or starve `SingleInstanceGuard`'s duplicate-launch wake event.
                 pump_thread_messages();
             }
 
-            // 2. Drain IPC messages from WebView2.
+            // 2. Drain IPC messages from WebKitGTK.
             let pending_ipc: Vec<UiRequest> = self
                 .ipc_inbox
                 .lock()
@@ -1015,13 +803,10 @@ impl UiApp {
                     HotkeyAction::ToggleMute => self.handle_tray(TrayCommand::ToggleMute),
                     HotkeyAction::NextWallpaper => self.handle_tray(TrayCommand::NextWallpaper),
                     // The worker rewinds its own player, so nothing on screen blinks (#94).
-                    #[cfg(windows)]
-                    HotkeyAction::Replay => self.supervisor.replay(),
                     HotkeyAction::Custom(at) => self.run_shortcut(at),
                 }
             }
             // A no to the desktop's shortcut question turns the setting off, which keeps the answer.
-            #[cfg(target_os = "linux")]
             if self
                 .hotkeys
                 .as_mut()
@@ -1244,35 +1029,6 @@ impl UiApp {
                 self.receive_update_check(upd);
             }
             self.tick_upkeep();
-            let mut latest_prog: Option<UpdateDownloadProgress> = None;
-            while let Ok(p) = self.update_progress_rx.try_recv() {
-                latest_prog = Some(p);
-            }
-            if let Some(prog) = latest_prog
-                && let Some(ref session) = self.session
-            {
-                session.push_update_progress(&prog);
-            }
-            while let Ok(dl_res) = self.install_update_rx.try_recv() {
-                self.update_download_in_flight = false;
-                match dl_res {
-                    Ok(msi_path) => {
-                        tracing::info!(
-                            msi = %msi_path.display(),
-                            "update installer verified; shutting down FRustless-KDE for clean upgrade"
-                        );
-                        self.pending_update_msi = Some(msi_path);
-                        self.running = false;
-                        break;
-                    }
-                    Err(err) => {
-                        self.push_state_to_ui(Some(UiToast {
-                            kind: "error".into(),
-                            message: err,
-                        }));
-                    }
-                }
-            }
             if !self.running {
                 break;
             }
@@ -1346,9 +1102,7 @@ impl UiApp {
                 self.rotate_due_displays();
             }
 
-            #[cfg(target_os = "linux")]
             self.follow_setup();
-            #[cfg(target_os = "linux")]
             self.follow_monitors();
 
             // 7. Poll background wallpaper worker liveness + periodic RAM telemetry while visible.
@@ -1359,12 +1113,10 @@ impl UiApp {
                 let ready_titles = self.supervisor.take_ready_titles();
                 let status = self.supervisor.status(&self.settings);
                 // A failed change or a missing extension is reported at once, not retried.
-                #[cfg(target_os = "linux")]
                 let retry = !self.handle_failed_worker(status.last_error.is_some());
-                #[cfg(windows)]
-                let retry = true;
+
                 // If an auto-resumed worker fails right after Windows logon (e.g. Explorer
-                // `Progman` not ready yet or transient WebView2 lock), schedule a quiet retry.
+                // `Progman` not ready yet or transient WebKitGTK lock), schedule a quiet retry.
                 if retry
                     && !self.trying()
                     && status.last_error.is_some()
@@ -1399,8 +1151,6 @@ impl UiApp {
                             &[("error", msg.as_str())],
                         ),
                     });
-                    #[cfg(target_os = "linux")]
-                    let err_toast = self.explain_setup_failure().or(err_toast);
                     self.push_state_to_ui(err_toast);
                 } else if !ready_titles.is_empty() {
                     let joined = ready_titles.join(", ");
@@ -1454,7 +1204,6 @@ impl UiApp {
                     && !session.window.is_minimized()
                 {
                     let status = self.supervisor.status(&self.settings);
-                    #[cfg(target_os = "linux")]
                     let status = {
                         let mut status = status;
                         if session.window.active_for_metrics() {
@@ -1468,7 +1217,7 @@ impl UiApp {
                 }
             }
 
-            // Event-driven Win32 wait: 0 ms latency for input/resize/minimize and duplicate-launch
+            // Event-driven GTK wait: 0 ms latency for input/resize/minimize and duplicate-launch
             // single-instance activation, with near-0% idle CPU. Poll faster briefly during overlap
             // wallpaper hotswaps so the retiring worker exits within ~25 ms of frame 1.
             let timeout_ms =
@@ -1486,17 +1235,7 @@ impl UiApp {
                     250
                 };
             // Look again soon while the icons are hidden, so they come back at once.
-            #[cfg(windows)]
-            let timeout_ms = {
-                let minutes = self.settings.hide_desktop_icons_minutes;
-                let after =
-                    (minutes > 0).then(|| Duration::from_secs(u64::from(minutes.min(1440)) * 60));
-                if self.icons.tick(after) {
-                    timeout_ms.min(100)
-                } else {
-                    timeout_ms
-                }
-            };
+
             let wake_handle = self
                 .single_instance
                 .as_ref()
@@ -1514,139 +1253,34 @@ impl UiApp {
         // Without this line a log cannot tell a normal exit from the process being killed.
         tracing::info!("event loop ended; shutting down");
 
-        // Strict teardown order: cancel external subprocesses -> destroy WebView2 UI ->
+        // Strict teardown order: cancel external subprocesses -> destroy WebKitGTK UI ->
         // unregister hotkeys -> remove tray -> stop workers -> release single-instance mutex.
         self.yt_probe_cancel.store(true, Ordering::Release);
         self.yt_dl_cancel.store(true, Ordering::Release);
         self.session = None;
         self.hotkeys = None;
         self.tray = None;
-        #[cfg(windows)]
-        self.icons.show();
+
         self.drop_trial();
         self.supervisor.stop();
         self.delete_doomed();
         self.single_instance = None;
 
-        // If shutting down for an auto-update, spawn the detached MSI upgrade helper AFTER all
-        // workers, UI handles, and mutexes are released so `msiexec` overwrites cleanly and
-        // automatically relaunches the upgraded `FRustless-KDE.exe`.
-        if let Some(msi_path) = self.pending_update_msi.take() {
-            let current_exe = std::env::current_exe().ok();
-            if let Err(err) =
-                launch_detached_msi_upgrade(&msi_path, std::process::id(), current_exe.as_deref())
-            {
-                tracing::error!(error = %err, "failed to launch detached MSI updater");
-                return Err(err);
-            }
-        }
         Ok(())
     }
 
-    /// Applies the wallpaper that was waiting for the extension and updates the notice.
-    #[cfg(target_os = "linux")]
+    /// Refresh the Plasma accent and track recent assignments for rollback.
     fn follow_setup(&mut self) {
         if crate::window::take_accent_update() {
             self.accent = read_windows_accent_palette();
             self.push_state_to_ui(None);
         }
         self.assignments.observe(&self.settings.monitors);
-        let Some(notice) = self.setup.as_ref().and_then(|s| s.take_change()) else {
-            return;
-        };
-        use crate::linux::setup::SetupState;
-        let reworded = self.reword_setup_failure(notice.state);
-        // Without the extension a running wallpaper is an ordinary fullscreen window covering
-        // the desktop, so stop it until the extension is back.
-        let unloaded = matches!(
-            notice.state,
-            SetupState::Disabled
-                | SetupState::AllDisabled
-                | SetupState::Unsupported
-                | SetupState::Error
-        );
-        if unloaded {
-            // Going back first, so that the assignment to resume later is the saved one.
-            self.end_trial();
-        }
-        if unloaded && self.supervisor.status(&self.settings).worker_count > 0 {
-            self.supervisor.stop();
-            self.assignments.waiting = true;
-            self.sync_tray_tooltip();
-            self.push_state_to_ui(None);
-        } else if notice.state.shows_wallpapers() && std::mem::take(&mut self.assignments.waiting) {
-            self.try_auto_resume();
-            self.sync_tray_tooltip();
-            self.push_state_to_ui(None);
-        } else if reworded {
-            self.push_state_to_ui(None);
-        } else if let Some(session) = &self.session {
-            session.push_setup(notice);
-        }
     }
 
-    /// What to tell the user about the extension in `state`, if it is the reason for a failure.
-    #[cfg(target_os = "linux")]
-    fn setup_failure_message(&self, state: crate::linux::setup::SetupState) -> Option<String> {
-        crate::linux::setup::failure_text(state).map(|(key, text)| self.tr_ui(key, text))
-    }
-
-    /// Replaces a worker's extension error with the actual state and the next step, in the
-    /// status and in the returned toast.
-    #[cfg(target_os = "linux")]
-    fn explain_setup_failure(&mut self) -> Option<UiToast> {
-        let error = self.supervisor.last_error()?;
-        let from_extension = error
-            .contains(&frame_desktop_host::DesktopHostError::GnomeExtensionMissing.to_string())
-            || self.setup_failure.as_deref() == Some(error);
-        if !from_extension {
-            return None;
-        }
-        let message = self.setup_failure_message(self.setup.as_ref()?.notice().state)?;
-        self.supervisor.set_last_error(Some(message.clone()));
-        self.setup_failure = Some(message.clone());
-        // The page removes a "setup" toast as soon as the extension's state moves on.
-        Some(UiToast {
-            kind: "setup".into(),
-            message: self.tr_ui_fmt(
-                "toast.wallpaperFailed",
-                "Wallpaper failed: {error}",
-                &[("error", message.as_str())],
-            ),
-        })
-    }
-
-    /// Keeps an explained failure true for the new `state`, and removes it once the extension
-    /// is ready. Returns `true` if the status changed.
-    #[cfg(target_os = "linux")]
-    fn reword_setup_failure(&mut self, state: crate::linux::setup::SetupState) -> bool {
-        let Some(shown) = self.setup_failure.take() else {
-            return false;
-        };
-        if self.supervisor.last_error() != Some(shown.as_str()) {
-            return false;
-        }
-        self.setup_failure = self.setup_failure_message(state);
-        self.supervisor.set_last_error(self.setup_failure.clone());
-        true
-    }
-
-    /// Keeps the assignment when the extension is the problem, and otherwise restores the one
-    /// from before a change that failed. Returns `true` if the failure was handled.
-    #[cfg(target_os = "linux")]
+    /// Restore a recent assignment on failure, not when an old worker exits.
     fn handle_failed_worker(&mut self, failed: bool) -> bool {
-        if !failed {
-            return false;
-        }
-        if self
-            .setup
-            .as_ref()
-            .is_some_and(|s| !s.notice().state.shows_wallpapers())
-        {
-            self.assignments.waiting = true;
-            return true;
-        }
-        if !self.assignments.recently_changed() {
+        if !failed || !self.assignments.recently_changed() {
             return false;
         }
         self.settings.monitors = self.assignments.roll_back();
@@ -1659,7 +1293,6 @@ impl UiApp {
 
     /// Starts the wallpapers of monitors that were plugged in and stops those of monitors that
     /// are gone, without changing the saved assignments.
-    #[cfg(target_os = "linux")]
     fn follow_monitors(&mut self) {
         use crate::linux::monitors::SharedWorker;
 
@@ -1679,10 +1312,7 @@ impl UiApp {
             return;
         }
         self.monitors_due = None;
-        if self.supervisor.worker_keys().is_some()
-            && !self.assignments.waiting
-            && !self.settings.wallpapers_stopped
-        {
+        if self.supervisor.worker_keys().is_some() && !self.settings.wallpapers_stopped {
             let connected = connected_monitors();
             let mut desired = crate::linux::monitors::desired_workers(
                 &self.settings.worker_assignments(&connected),
@@ -1972,30 +1602,22 @@ impl UiApp {
             settings: UiSettingsDto::from(&self.settings),
             status: {
                 let status = self.supervisor.status(&self.settings);
-                #[cfg(target_os = "linux")]
-                let status = crate::supervisor::SupervisorStatus {
+
+                crate::supervisor::SupervisorStatus {
                     resources: session.resources.cached(self.supervisor.worker_ids()),
                     ..status
-                };
-                status
+                }
             },
             accent: self.accent.clone(),
             config_path: self.config_path.to_string_lossy().into_owned(),
             app_version: CURRENT_VERSION.to_string(),
             we_installed: self.we_installed,
-            is_portable_install: is_portable_install(),
             catalog: list_free_catalog(&installed_ids),
             update_info: self.latest_update.clone(),
             toast,
         };
         session.push_state(&snapshot);
         self.push_trial();
-        #[cfg(windows)]
-        session.push_vulkan_notice();
-        #[cfg(target_os = "linux")]
-        if let Some(setup) = &self.setup {
-            session.push_setup(setup.notice());
-        }
     }
 
     fn handle_tray(&mut self, cmd: TrayCommand) {
@@ -2167,14 +1789,7 @@ impl UiApp {
                 };
                 self.push_state_to_ui(toast);
             }
-            #[cfg(target_os = "linux")]
             UiRequest::QuitApp => self.running = false,
-            #[cfg(target_os = "linux")]
-            UiRequest::EnableGnomeExtension => {
-                if let Some(setup) = &self.setup {
-                    setup.request_enable();
-                }
-            }
             UiRequest::StopWallpaper => {
                 self.drop_trial();
                 self.supervisor.stop();
@@ -2381,18 +1996,11 @@ impl UiApp {
                 let was_active = self
                     .supervisor
                     .has_active_path(&normalize_wallpaper_key(&wp_path));
-                if apply_now.unwrap_or(true) && was_active {
-                    if let Err(e) = self.supervisor.reload(&self.settings) {
-                        reload_err = Some(e);
-                    } else if self.settings.sync_windows_wallpaper
-                        || self.settings.sync_windows_lockscreen
-                    {
-                        self.supervisor.sync_active_static_wallpapers(
-                            &self.settings,
-                            self.settings.sync_windows_wallpaper,
-                            self.settings.sync_windows_lockscreen,
-                        );
-                    }
+                if apply_now.unwrap_or(true)
+                    && was_active
+                    && let Err(e) = self.supervisor.reload(&self.settings)
+                {
+                    reload_err = Some(e);
                 }
 
                 let toast = match (save_res, reload_err) {
@@ -2423,9 +2031,6 @@ impl UiApp {
                     }
                 } else if let Err(e) = self.supervisor.reload(&self.settings) {
                     reload_err = Some(e);
-                } else if self.settings.sync_windows_wallpaper {
-                    self.supervisor
-                        .sync_active_static_wallpapers(&self.settings, true, false);
                 }
                 let save_res = self.settings.save(&self.config_path);
                 self.sync_tray_tooltip();
@@ -2584,11 +2189,8 @@ impl UiApp {
                 self.settings.shortcuts = shortcuts;
                 self.settings.sanitize();
                 let save_res = self.settings.save(&self.config_path);
-                #[cfg(windows)]
-                let taken = self.sync_shortcuts();
-                #[cfg(target_os = "linux")]
+
                 self.sync_global_hotkeys();
-                #[cfg(not(windows))]
                 let taken: Vec<String> = Vec::new();
                 let toast = match save_res {
                     Err(message) => Some(UiToast {
@@ -2919,8 +2521,6 @@ impl UiApp {
                 start_with_windows,
                 allow_web_redirects,
                 allow_web_pointer_input,
-                sync_windows_wallpaper,
-                sync_windows_lockscreen,
                 check_for_updates,
                 playlist_interval_minutes,
                 playlist_favorites_only,
@@ -2942,8 +2542,6 @@ impl UiApp {
                 {
                     self.end_trial();
                 }
-                let old_sync_desktop = self.settings.sync_windows_wallpaper;
-                let old_sync_lockscreen = self.settings.sync_windows_lockscreen;
 
                 if let Some(preset) = quality_preset {
                     self.settings.quality_preset = preset;
@@ -3056,12 +2654,6 @@ impl UiApp {
                         Err(err) => autostart_err = Some(err),
                     }
                 }
-                if let Some(sd) = sync_windows_wallpaper {
-                    self.settings.sync_windows_wallpaper = sd;
-                }
-                if let Some(sl) = sync_windows_lockscreen {
-                    self.settings.sync_windows_lockscreen = sl;
-                }
                 if let Some(upd_chk) = check_for_updates {
                     self.settings.check_for_updates = upd_chk;
                 }
@@ -3124,23 +2716,6 @@ impl UiApp {
                 } else {
                     self.supervisor.reload(&self.settings)
                 };
-                if old_sync_desktop && !self.settings.sync_windows_wallpaper {
-                    self.supervisor.restore_static_desktop();
-                }
-                if old_sync_lockscreen && !self.settings.sync_windows_lockscreen {
-                    self.supervisor.restore_static_lockscreen();
-                }
-                let newly_enabled_desktop =
-                    !old_sync_desktop && self.settings.sync_windows_wallpaper;
-                let newly_enabled_lockscreen =
-                    !old_sync_lockscreen && self.settings.sync_windows_lockscreen;
-                if newly_enabled_desktop || newly_enabled_lockscreen {
-                    self.supervisor.sync_active_static_wallpapers(
-                        &self.settings,
-                        newly_enabled_desktop,
-                        newly_enabled_lockscreen,
-                    );
-                }
                 self.sync_tray_tooltip();
 
                 let toast = match (autostart_err, save_res, reload_res) {
@@ -3170,11 +2745,7 @@ impl UiApp {
                 high_perf_gpu,
                 close_to_tray,
                 start_with_windows,
-                sync_windows_wallpaper,
-                sync_windows_lockscreen,
             } => {
-                let old_sync_desktop = self.settings.sync_windows_wallpaper;
-                let old_sync_lockscreen = self.settings.sync_windows_lockscreen;
                 if let Some(preset) = quality_preset {
                     self.settings.quality_preset = preset;
                 }
@@ -3223,33 +2794,10 @@ impl UiApp {
                         Err(err) => autostart_err = Some(err),
                     }
                 }
-                if let Some(v) = sync_windows_wallpaper {
-                    self.settings.sync_windows_wallpaper = v;
-                }
-                if let Some(v) = sync_windows_lockscreen {
-                    self.settings.sync_windows_lockscreen = v;
-                }
                 self.settings.onboarding_completed = true;
                 self.settings.sanitize();
                 let save_res = self.settings.save(&self.config_path);
                 let _ = self.supervisor.reload(&self.settings);
-                if old_sync_desktop && !self.settings.sync_windows_wallpaper {
-                    self.supervisor.restore_static_desktop();
-                }
-                if old_sync_lockscreen && !self.settings.sync_windows_lockscreen {
-                    self.supervisor.restore_static_lockscreen();
-                }
-                let newly_enabled_desktop =
-                    !old_sync_desktop && self.settings.sync_windows_wallpaper;
-                let newly_enabled_lockscreen =
-                    !old_sync_lockscreen && self.settings.sync_windows_lockscreen;
-                if newly_enabled_desktop || newly_enabled_lockscreen {
-                    self.supervisor.sync_active_static_wallpapers(
-                        &self.settings,
-                        newly_enabled_desktop,
-                        newly_enabled_lockscreen,
-                    );
-                }
                 self.sync_tray_tooltip();
 
                 let toast = match (autostart_err, save_res) {
@@ -3325,7 +2873,6 @@ impl UiApp {
                     let result = fetch_external_source_page(&query, &installed_ids);
                     let _ = tx.send(result);
                     // Show the page now, not at the loop's next timed wake-up.
-                    #[cfg(target_os = "linux")]
                     crate::window::wake_main_loop();
                 });
             }
@@ -3611,7 +3158,6 @@ impl UiApp {
                 let language = self.settings.language.clone();
                 if let Some(chosen) = pick_wallpaper_file_dialog(owner, &language) {
                     // GTK hands back whatever was typed, even if there is no such file.
-                    #[cfg(target_os = "linux")]
                     if !chosen.is_file() {
                         let path = chosen.display().to_string();
                         let message = self.tr_ui_fmt(
@@ -3790,7 +3336,6 @@ impl UiApp {
                     let result = fetch_workshop_page(&query, &installed_ids);
                     let _ = tx.send(result);
                     // Show the page now, not at the loop's next timed wake-up.
-                    #[cfg(target_os = "linux")]
                     crate::window::wake_main_loop();
                 });
             }
@@ -3893,56 +3438,6 @@ impl UiApp {
                     let _ = tx.send(res);
                 });
             }
-            UiRequest::InstallUpdate {
-                msi_url,
-                msi_name,
-                release_url,
-            } => {
-                if is_portable_install() {
-                    if let Some(url) = release_url {
-                        let _ = open_external_uri(&url);
-                    }
-                    self.push_state_to_ui(Some(UiToast {
-                        kind: "info".into(),
-                        message: self.tr_ui(
-                            "toast.portableUpdateOpened",
-                            "Opened GitHub Releases (portable build)",
-                        ),
-                    }));
-                    return;
-                }
-                if let Some(url) = msi_url {
-                    if self.update_download_in_flight {
-                        return;
-                    }
-                    self.update_download_in_flight = true;
-                    let tx = self.install_update_tx.clone();
-                    let ptx = self.update_progress_tx.clone();
-                    let found = self.latest_update.clone();
-                    std::thread::spawn(move || {
-                        // A newer release may have come out since the one on screen was found.
-                        let target = newest_installer(found, check_for_updates());
-                        let target = target.as_ref();
-                        let (url, msi_name) = match target.and_then(|u| u.msi_url.clone()) {
-                            Some(newest) => (newest, target.and_then(|u| u.msi_name.clone())),
-                            None => (url, msi_name),
-                        };
-                        let res = download_msi_with_progress(
-                            &url,
-                            msi_name.as_deref(),
-                            target.and_then(|u| u.msi_size_bytes),
-                            target.and_then(|u| u.msi_sha256.as_deref()),
-                            target.and_then(|u| u.sha256sums_url.as_deref()),
-                            |prog| {
-                                let _ = ptx.send(prog);
-                            },
-                        );
-                        let _ = tx.send(res);
-                    });
-                } else if let Some(url) = release_url {
-                    let _ = open_external_uri(&url);
-                }
-            }
             UiRequest::OpenExternalUrl { url } => {
                 if let Err(err) = open_external_uri(&url) {
                     self.push_state_to_ui(Some(UiToast {
@@ -3952,13 +3447,6 @@ impl UiApp {
                 }
             }
             UiRequest::OpenDisplaySettings => {
-                #[cfg(windows)]
-                let res = Command::new("explorer.exe")
-                    .arg("ms-settings:display")
-                    .spawn()
-                    .map(drop)
-                    .map_err(|e| e.to_string());
-                #[cfg(target_os = "linux")]
                 let res = crate::linux::open::open_display_settings();
                 if let Err(err) = res {
                     tracing::warn!("could not open the display settings: {err}");
@@ -3975,18 +3463,13 @@ impl UiApp {
             UiRequest::OpenLogsFolder => {
                 let dir = crate::logs_dir();
                 let _ = std::fs::create_dir_all(&dir);
-                #[cfg(windows)]
-                let _ = Command::new("explorer.exe").arg(&dir).spawn();
-                #[cfg(target_os = "linux")]
+
                 if let Err(err) = crate::linux::open::show_in_folder(&dir) {
                     tracing::warn!("could not open the folder: {err}");
                 }
             }
             UiRequest::OpenFolder { path } => {
                 if let Some(dir) = resolve_existing_dir(&path) {
-                    #[cfg(windows)]
-                    let _ = Command::new("explorer.exe").arg(dir).spawn();
-                    #[cfg(target_os = "linux")]
                     if let Err(err) = crate::linux::open::show_in_folder(&dir) {
                         tracing::warn!("could not open the folder: {err}");
                     }
@@ -4006,11 +3489,6 @@ impl UiApp {
 
     fn sync_global_hotkeys(&mut self) {
         if self.settings.global_hotkeys_enabled {
-            #[cfg(windows)]
-            if self.hotkeys.is_none() {
-                self.hotkeys = GlobalHotkeys::register_default().ok();
-            }
-            #[cfg(target_os = "linux")]
             {
                 let keys: Vec<_> = self
                     .settings
@@ -4027,28 +3505,6 @@ impl UiApp {
         } else {
             self.hotkeys = None;
         }
-        #[cfg(windows)]
-        if let Some(hotkeys) = self.hotkeys.as_mut() {
-            hotkeys.set_replay(self.settings.has_play_limits());
-        }
-        #[cfg(windows)]
-        for keys in self.sync_shortcuts() {
-            tracing::debug!("global hotkey {keys} already in use by another app; skipping");
-        }
-    }
-
-    /// Takes the user's own shortcuts anew and returns those another program has.
-    #[cfg(windows)]
-    fn sync_shortcuts(&mut self) -> Vec<String> {
-        let keys: Vec<String> = self
-            .settings
-            .shortcuts
-            .iter()
-            .map(|s| s.keys.clone())
-            .collect();
-        self.hotkeys
-            .as_mut()
-            .map_or_else(Vec::new, |hotkeys| hotkeys.set_custom(&keys))
     }
 
     /// Does what the user's shortcut at `at` is for.
@@ -4697,7 +4153,6 @@ mod tests {
         );
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
     fn locale_variables_pick_a_supported_language() {
         let of = |pairs: &'static [(&str, &str)]| {
@@ -4712,30 +4167,6 @@ mod tests {
         );
         assert_eq!(of(&[("LC_ALL", "C"), ("LANGUAGE", "tr")]), "en");
         assert_eq!(of(&[("LANG", "fr_FR.UTF-8")]), "en");
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn windows_ui_language_detection_uses_supported_languages_and_falls_back_to_english() {
-        assert_eq!(language_from_windows_lang_id(0x0804), "zh-CN"); // Chinese (PRC)
-        assert_eq!(language_from_windows_lang_id(0x0404), "zh-CN"); // Chinese (Taiwan)
-        assert_eq!(language_from_windows_lang_id(0x041f), "tr"); // Turkish (Turkey)
-        assert_eq!(language_from_windows_lang_id(0x0c0a), "es"); // Spanish (Spain)
-        assert_eq!(language_from_windows_lang_id(0x240a), "es"); // Spanish (Colombia)
-        assert_eq!(language_from_windows_lang_id(0x080a), "es"); // Spanish (Mexico)
-        assert_eq!(language_from_windows_lang_id(0x0429), "fa"); // Persian (Iran)
-        assert_eq!(language_from_windows_lang_id(0x0419), "ru"); // Russian (Russia)
-        assert_eq!(language_from_windows_lang_id(0x0409), "en"); // English (US)
-        assert_eq!(language_from_windows_lang_id(0x0411), "en"); // Japanese
-    }
-
-    #[test]
-    fn ui_browser_args_stay_under_webview2_length_limit() {
-        assert!(
-            UI_BROWSER_ARGS.len() < 520,
-            "UI_BROWSER_ARGS length {} risks WebView2 0x80070490",
-            UI_BROWSER_ARGS.len()
-        );
     }
 
     const D1: &str = r"\\.\DISPLAY1";

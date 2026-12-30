@@ -18,13 +18,10 @@ sha256sum -c SHA256SUMS-arch.txt && sudo pacman -U ./frustless-kde-git-*-x86_64.
 
 The checksum must match before pacman installs the file. Pacman resolves the
 runtime dependencies. Select the Vulkan driver that matches your GPU when
-prompted. Launch `frustless-kde` from your app menu or terminal. Hyprland needs no
-extension. On GNOME, log out and back in and enable the included extension as
-described in the [GNOME guide](../../../docs/linux/GNOME.md).
+prompted. Launch `frustless-kde` from your app menu or terminal. Select the **FRustless-KDE** wallpaper type in Plasma.
 
 To upgrade, quit frustless-kde, download the newer package and its checksum, and
-repeat the install command. On GNOME, log out and back in to load the new
-extension. If a release has no Arch package, build it locally using the
+repeat the install command. If a release has no Arch package, build it locally using the
 instructions below.
 
 ## Build and install from source
@@ -50,9 +47,7 @@ the committed lockfile. `-s` installs missing dependencies when authorized.
 
 To install the resulting package, run `sudo pacman -U` with the path to the
 `.pkg.tar.zst` file. Launch `frustless-kde` from your app menu or terminal, and use
-`frustless-kde-tools --help` for the worker commands. On GNOME, log out and back in and
-enable the included extension as described in [the GNOME guide](../../../docs/linux/GNOME.md).
-Hyprland uses layer-shell and needs no extension. The Vulkan driver is chosen
+`frustless-kde-tools --help` for the worker commands. See the [Plasma guide](../../../docs/linux/USER_GUIDE.md). The Vulkan driver is chosen
 through Arch's `vulkan-driver` dependency; select a driver that matches your GPU.
 
 To upgrade, get the latest recipe, rebuild in the package build directory using
@@ -121,8 +116,7 @@ linux/packaging/test-arch-desktop.sh
 
 It temporarily displays synthetic scene, video, picture, GIF and web wallpapers,
 then opens the installed manager and checks that it restores a saved scene. Its
-temporary XDG directories protect your settings and library. On GNOME, enable
-the shell extension before running it. Web wallpapers require the WebKit
+temporary XDG directories protect your settings and library. Select the Plasma wallpaper plugin before running it. Web wallpapers require the WebKit
 sandbox to be able to create unprivileged user namespaces.
 
 To verify packaged binaries without installing them on the host, extract the

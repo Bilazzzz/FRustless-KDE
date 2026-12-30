@@ -21,7 +21,7 @@ use wry::{WebView, WebViewBuilder, WebViewBuilderExtUnix, WebViewExtUnix};
 use super::context::seed_view;
 use super::server::{AssetServer, random_token};
 use super::store::{self, Store};
-use super::{init_gtk, layer, pump_events_for, require_isolated_audio};
+use super::{init_gtk, pump_events_for, require_isolated_audio};
 use crate::error::{Result, WebError};
 use crate::host::{WebIpcMessage, WebWallpaperConfig};
 use crate::shim::{
@@ -65,9 +65,6 @@ const PRESENTED_PROBE_JS: &str =
 
 /// Largest IPC message accepted: a whole `localStorage`, JSON-escaped.
 const MAX_MESSAGE_BYTES: usize = 32 * 1024 * 1024;
-
-/// Largest distance, in logical pixels, between a monitor origin and its GDK counterpart.
-const MONITOR_MATCH_TOLERANCE: i32 = 8;
 
 /// What the page reports about itself.
 #[derive(Debug, Default)]
@@ -229,15 +226,11 @@ fn run_unguarded(view: &webkit2gtk::WebView, js: &str) {
 /// The monitor a Linux web wallpaper window is placed on.
 #[derive(Debug, Clone)]
 pub struct LinuxMonitorTarget {
-    /// Connector name (for example `DP-1`); the GNOME extension reads it from the window title.
+    /// Connector name (for example `DP-1`); Plasma identifies the output by window title.
     pub connector: String,
-    /// Logical (compositor) position of the monitor's top-left corner.
-    pub logical_origin: (i32, i32),
-    /// `true` places the window with `wlr-layer-shell` instead of as an `xdg_toplevel`.
-    pub layer_shell: bool,
     /// Private Wayland socket for a nested wallpaper compositor.
     pub private_display: Option<String>,
-    /// Allow pointer input on the exposed layer-shell wallpaper.
+    /// Allow pointer input on the exposed Plasma wallpaper.
     pub interactive: bool,
     /// Lets the wallpaper navigate itself to an `https://` website
     /// (`AppSettings::allow_web_redirects`). The remote page gets no IPC, host data or assets.
@@ -364,35 +357,6 @@ fn navigation_allowed(uri: &str, origin: &str, allow_redirects: bool) -> bool {
         || (allow_redirects && uri.starts_with("https://"))
 }
 
-/// Returns the index of the origin closest to `wanted`, within [`MONITOR_MATCH_TOLERANCE`].
-fn closest_origin(wanted: (i32, i32), origins: &[(i32, i32)]) -> Option<usize> {
-    let distance = |o: &(i32, i32)| (o.0 - wanted.0).abs().max((o.1 - wanted.1).abs());
-    (0..origins.len())
-        .min_by_key(|&i| distance(&origins[i]))
-        .filter(|&i| distance(&origins[i]) <= MONITOR_MATCH_TOLERANCE)
-}
-
-/// Finds the GDK monitor at logical `origin` (GDK3 does not expose connector names).
-fn gdk_monitor_at(origin: (i32, i32)) -> Option<gtk::gdk::Monitor> {
-    let display = gtk::gdk::Display::default()?;
-    let monitors: Vec<_> = (0..display.n_monitors())
-        .filter_map(|i| display.monitor(i))
-        .collect();
-    let origins: Vec<_> = monitors
-        .iter()
-        .map(|m| (m.geometry().x(), m.geometry().y()))
-        .collect();
-    let found = closest_origin(origin, &origins).map(|i| monitors[i].clone());
-    if found.is_none() {
-        tracing::warn!(
-            ?origin,
-            ?origins,
-            "no GDK monitor matches; the compositor picks one"
-        );
-    }
-    found
-}
-
 /// Hosted WebKitGTK view rendering a Wallpaper Engine HTML/JS wallpaper on one monitor.
 pub struct WebWallpaperView {
     // Field declaration order matters: drop `webview` before `window`.
@@ -499,9 +463,6 @@ impl WebWallpaperView {
         );
         // The window goes away only with the view.
         window.connect_delete_event(|_, _| gtk::glib::Propagation::Stop);
-        if target.layer_shell {
-            layer::make_background(&window, gdk_monitor_at(target.logical_origin).as_ref())?;
-        }
 
         let origin = assets.origin();
         let secret = random_token()
@@ -559,8 +520,7 @@ impl WebWallpaperView {
             .load_url(&assets.entry_url(&config.entry_file))
             .map_err(|e| WebError::WebView(e.to_string()))?;
 
-        let native_pointer_input =
-            (target.layer_shell || target.private_display.is_some()) && target.interactive;
+        let native_pointer_input = target.private_display.is_some() && target.interactive;
         let native_pointer_down = Rc::new(Cell::new(false));
         if native_pointer_input {
             let button_state = Rc::clone(&native_pointer_down);
@@ -588,7 +548,7 @@ impl WebWallpaperView {
             });
         }
         window.show_all();
-        // Opt-in Plasma and layer-shell views and DevTools receive native input.
+        // Opt-in Plasma views and DevTools receive native input.
         if !native_pointer_input && !config.devtools {
             window.input_shape_combine_region(Some(&gtk::cairo::Region::create()));
         }
@@ -1069,14 +1029,6 @@ mod tests {
         assert_eq!(shim_coordinate(960, 1920, 1920, 1.0), 960);
         // 150% on 2880 px: 1920 logical, GTK scale 2; the shim divides by 2 -> 960 CSS px.
         assert_eq!(shim_coordinate(1440, 2880, 1920, 2.0), 1920);
-    }
-
-    #[test]
-    fn layer_monitors_match_despite_rounding() {
-        let origins = [(0, 0), (1536, 0)];
-        assert_eq!(closest_origin((1535, 0), &origins), Some(1));
-        assert_eq!(closest_origin((0, 0), &origins), Some(0));
-        assert_eq!(closest_origin((4000, 0), &origins), None);
     }
 
     #[test]

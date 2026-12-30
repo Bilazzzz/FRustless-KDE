@@ -60,11 +60,9 @@ pub fn extract_wallpaper_archive_into(
         .and_then(|s| s.to_str())
         .unwrap_or("wallpaper");
     let slug = sanitize_slug(stem);
-    #[cfg(windows)]
-    let hash = fnv1a_hash_str(&archive_path.to_string_lossy().to_ascii_lowercase());
+
     // Linux paths are case-sensitive bytes: `A.zip` and `a.zip`, or two names that differ
     // only in invalid UTF-8, are different imports.
-    #[cfg(target_os = "linux")]
     let hash = fnv1a_hash(archive_path.as_os_str().as_encoded_bytes());
     let final_dir = downloads_root.join(format!("import-{slug}-{hash:08x}"));
     // Unpacked beside its place: an archive that turns out to be damaged must not cost the user
@@ -148,15 +146,6 @@ pub fn extract_wallpaper_archive_into(
     })
 }
 
-#[cfg(windows)]
-fn downloads_root_dir() -> PathBuf {
-    let base = std::env::var_os("LOCALAPPDATA")
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir);
-    base.join("frustless-kde").join("downloads")
-}
-
-#[cfg(target_os = "linux")]
 fn downloads_root_dir() -> PathBuf {
     crate::sources::external_downloads_dir()
 }
@@ -169,7 +158,6 @@ fn sanitize_archive_rel_path(raw: &str) -> Option<PathBuf> {
     }
     let normalized = raw.replace('\\', "/");
     // `Component::Prefix` only exists on Windows, so reject drive letters explicitly.
-    #[cfg(target_os = "linux")]
     if let [drive, b':', ..] = normalized.as_bytes()
         && drive.is_ascii_alphabetic()
     {
@@ -541,11 +529,6 @@ fn sanitize_slug(raw: &str) -> String {
     }
 }
 
-#[cfg(windows)]
-fn fnv1a_hash_str(s: &str) -> u32 {
-    fnv1a_hash(s.as_bytes())
-}
-
 fn fnv1a_hash(bytes: &[u8]) -> u32 {
     let mut h: u32 = 0x811c_9dc5;
     for b in bytes {
@@ -555,35 +538,6 @@ fn fnv1a_hash(bytes: &[u8]) -> u32 {
     h
 }
 
-/// Renders an offscreen `640×360` preview PNG for an imported Live2D model using the
-/// companion `frame-tools.exe` binary (windowless). Returns `true` if `out_png` was created.
-#[cfg(windows)]
-fn render_live2d_preview_thumbnail(model3_path: &Path, out_png: &Path) -> bool {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-
-    let Some(tools_exe) = locate_frame_tools_exe() else {
-        return false;
-    };
-    let status = std::process::Command::new(tools_exe)
-        .arg("render-live2d")
-        .arg(model3_path)
-        .arg("--out")
-        .arg(out_png)
-        .arg("--width")
-        .arg("640")
-        .arg("--height")
-        .arg("360")
-        .arg("--time")
-        .arg("0.5")
-        .creation_flags(CREATE_NO_WINDOW)
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status();
-    status.is_ok_and(|s| s.success()) && out_png.is_file()
-}
-
-#[cfg(target_os = "linux")]
 fn render_live2d_preview_thumbnail(model3_path: &Path, out_png: &Path) -> bool {
     let tools = crate::linux::process::resolve_worker_executable();
     if !tools.is_file() {
@@ -600,18 +554,6 @@ fn render_live2d_preview_thumbnail(model3_path: &Path, out_png: &Path) -> bool {
         .stderr(std::process::Stdio::null())
         .status();
     status.is_ok_and(|s| s.success()) && out_png.is_file()
-}
-
-#[cfg(windows)]
-fn locate_frame_tools_exe() -> Option<PathBuf> {
-    let exe = std::env::current_exe().ok()?;
-    let dir = exe.parent()?;
-    [
-        dir.join("frame-tools.exe"),
-        dir.join("bin").join("frame-tools.exe"),
-    ]
-    .into_iter()
-    .find(|cand| cand.is_file())
 }
 
 #[cfg(test)]
@@ -781,7 +723,7 @@ mod tests {
             "frustless-kde-video-ext-test-{}",
             std::process::id()
         ));
-        let dialogs = [include_str!("window.rs"), include_str!("linux/window.rs")];
+        let dialog = include_str!("linux/window.rs");
         for ext in frame_scene::VIDEO_EXTENSIONS {
             let _ = fs::remove_dir_all(&tmp);
             fs::create_dir_all(&tmp).unwrap();
@@ -808,9 +750,7 @@ mod tests {
                 frame_scene::WallpaperType::Video,
                 "{ext}"
             );
-            for dialog in dialogs {
-                assert_eq!(dialog.matches(&format!("*.{ext};")).count(), 2, "{ext}");
-            }
+            assert_eq!(dialog.matches(&format!("*.{ext};")).count(), 2, "{ext}");
         }
         let _ = fs::remove_dir_all(&tmp);
     }

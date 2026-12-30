@@ -1,34 +1,23 @@
 //! Native Live2D Cubism wallpaper CLI runners (`run-live2d` and `render-live2d`).
 
-#[cfg(any(windows, target_os = "linux"))]
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-#[cfg(any(windows, target_os = "linux"))]
 use std::sync::atomic::Ordering;
-#[cfg(any(windows, target_os = "linux"))]
 use std::time::Duration;
 use std::time::Instant;
 
-#[cfg(any(windows, target_os = "linux"))]
 use frame_desktop_host::{
     DesktopHost, DesktopHostConfig, FullscreenPauseScope, PausePolicy, SurfaceCompositionHint,
-    SystemTrayIcon, TrayCommand, enable_per_monitor_dpi_awareness, trim_process_working_set,
+    SystemTrayIcon, TrayCommand, trim_process_working_set,
 };
 use frame_render::{
-    Dx12PresentationMode, GpuContext, GpuContextConfig, GpuPowerProfile, Live2DRenderer,
-    parse_live2d_bg_color,
+    GpuContext, GpuContextConfig, GpuPowerProfile, Live2DRenderer, parse_live2d_bg_color,
 };
-#[cfg(any(windows, target_os = "linux"))]
-use frame_render::{
-    GraphicsBackendPreference, RenderError, SceneAlignment, SceneMonitorSurface,
-    SurfaceAcquireFailure,
-};
+use frame_render::{RenderError, SceneAlignment, SceneMonitorSurface, SurfaceAcquireFailure};
 use frame_scene::{AppSettings, WallpaperProject};
 
-#[cfg(any(windows, target_os = "linux"))]
 use crate::present_stall::PresentStalls;
 use crate::{has_flag, parse_str_flag, parse_u64_flag};
-#[cfg(any(windows, target_os = "linux"))]
 use crate::{install_ctrlc_flag, parse_opt_u64_flag};
 
 /// Resolves a `.model3.json` file path from either a direct file path or a wallpaper directory.
@@ -148,18 +137,13 @@ pub(crate) fn cmd_render_live2d(args: &[String]) -> Result<(), String> {
     let bg_image = resolve_bg_image(&input, project.as_ref(), &settings);
 
     let gpu_cfg = GpuContextConfig {
-        #[cfg(windows)]
-        backend: GraphicsBackendPreference::Dx12,
-        #[cfg(target_os = "linux")]
         backend: crate::phase4b::resolve_graphics_backend(
             parse_str_flag(args, "--backend"),
             settings.graphics_api,
         )?,
-        #[cfg(not(any(windows, target_os = "linux")))]
-        backend: GpuContextConfig::default().backend,
+
         power_profile: GpuPowerProfile::LowPower,
-        dx12_presentation: Dx12PresentationMode::HwndSwapchain,
-        allow_software_fallback: !cfg!(target_os = "linux") || has_flag(args, "--allow-software"),
+        allow_software_fallback: has_flag(args, "--allow-software"),
     };
     let gpu = crate::phase4b::offscreen_gpu(gpu_cfg)?;
 
@@ -186,7 +170,6 @@ pub(crate) fn cmd_render_live2d(args: &[String]) -> Result<(), String> {
     let r = renderer.report();
     println!("=== FRustless-KDE Offscreen Live2D Render ===");
     println!("Model      : {}", r.model_path.display());
-    #[cfg(target_os = "linux")]
     println!(
         "GPU        : {} ({:?}, {:?})",
         gpu.summary().name,
@@ -207,7 +190,6 @@ pub(crate) fn cmd_render_live2d(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(any(windows, target_os = "linux"))]
 struct Live2DRenderBundle {
     // Drop surfaces & renderer before gpu!
     surfaces: HashMap<String, SceneMonitorSurface>,
@@ -215,7 +197,6 @@ struct Live2DRenderBundle {
     gpu: GpuContext,
 }
 
-#[cfg(any(windows, target_os = "linux"))]
 impl Live2DRenderBundle {
     fn build(
         host: &DesktopHost,
@@ -300,7 +281,6 @@ impl Live2DRenderBundle {
 }
 
 /// `frame-tools run-live2d <model3-or-dir> [--fps 30] [--seconds N] [--high-perf] [--no-pause] [--no-tray]`
-#[cfg(any(windows, target_os = "linux"))]
 pub(crate) fn cmd_run_live2d(args: &[String]) -> Result<(), String> {
     let input = args
         .first()
@@ -334,7 +314,6 @@ pub(crate) fn cmd_run_live2d(args: &[String]) -> Result<(), String> {
         .map(|disp| SceneAlignment::parse(&disp.alignment))
         .unwrap_or(SceneAlignment::Contain);
 
-    let dpi_status = enable_per_monitor_dpi_awareness();
     let stop_flag = install_ctrlc_flag()?;
 
     let pause_policy = if no_pause {
@@ -343,19 +322,10 @@ pub(crate) fn cmd_run_live2d(args: &[String]) -> Result<(), String> {
         crate::build_pause_policy(&saved_settings, FullscreenPauseScope::PerMonitor)
     };
 
-    let presentation_flag = parse_str_flag(args, "--presentation");
     let backend_flag = parse_str_flag(args, "--backend");
     let backend =
         crate::phase4b::resolve_graphics_backend(backend_flag, saved_settings.graphics_api)?;
-    let explicit_hwnd_or_vulkan = matches!(
-        presentation_flag.map(str::to_ascii_lowercase).as_deref(),
-        Some("hwnd")
-    ) || backend == GraphicsBackendPreference::Vulkan;
-    let composition_hint = if explicit_hwnd_or_vulkan {
-        SurfaceCompositionHint::LayeredChild
-    } else {
-        SurfaceCompositionHint::DirectCompositionChild
-    };
+    let composition_hint = SurfaceCompositionHint::LayeredChild;
 
     let mut host = DesktopHost::new(DesktopHostConfig {
         composition_hint,
@@ -368,8 +338,6 @@ pub(crate) fn cmd_run_live2d(args: &[String]) -> Result<(), String> {
     })
     .map_err(|e| crate::host_error(e, parse_str_flag(args, "--monitor")))?;
     let mut transition = crate::transition::Transition::show(args, &host);
-    let dx12_presentation =
-        crate::phase4b::resolve_dx12_presentation(presentation_flag, host.embed_target().mode)?;
 
     let gpu_cfg = GpuContextConfig {
         backend,
@@ -378,7 +346,6 @@ pub(crate) fn cmd_run_live2d(args: &[String]) -> Result<(), String> {
         } else {
             GpuPowerProfile::LowPower
         },
-        dx12_presentation,
         allow_software_fallback: false,
     };
 
@@ -404,11 +371,8 @@ pub(crate) fn cmd_run_live2d(args: &[String]) -> Result<(), String> {
     let rep = bundle.renderer.report();
     println!("=== FRustless-KDE Native Live2D Runner ===");
     println!("Model        : {}", rep.model_path.display());
-    println!("DPI          : {dpi_status:?}");
     println!("Host Mode    : {:?}", host.embed_target().mode);
-    #[cfg(windows)]
-    let presentation = format!("{:?}", bundle.gpu.summary().dx12_presentation);
-    #[cfg(target_os = "linux")]
+
     let presentation = "Wayland";
     println!(
         "GPU          : {} ({:?}, present={}, format={:?})",
@@ -434,13 +398,8 @@ pub(crate) fn cmd_run_live2d(args: &[String]) -> Result<(), String> {
 
     let ready_event = parse_str_flag(args, "--ready-event");
     // On Linux the event is sent from the loop, once the first frame is on screen.
-    #[cfg(target_os = "linux")]
     let mut pending_ready = ready_event;
-    #[cfg(windows)]
-    if let Some(ev) = ready_event {
-        frame_desktop_host::signal_named_event(ev);
-        transition.begin();
-    }
+
     frame_desktop_host::lower_process_priority_below_normal();
 
     let frame_period = Duration::from_secs_f64(1.0 / f64::from(fps));
@@ -529,7 +488,6 @@ pub(crate) fn cmd_run_live2d(args: &[String]) -> Result<(), String> {
                 || (!ev.pause_states.is_empty() && ev.pause_states.values().all(|r| r.is_paused()));
             // Paint 1 initial frame before pausing so the desktop is never blank on maximized start.
             if all_paused && windows_revealed && unpainted.is_empty() {
-                #[cfg(target_os = "linux")]
                 {
                     let _ = host.take_raw_left_button_events();
                     prev_lbutton_down = host.poll_left_mouse_button().0;
@@ -628,7 +586,6 @@ pub(crate) fn cmd_run_live2d(args: &[String]) -> Result<(), String> {
             host.reveal_windows();
             windows_revealed = true;
         }
-        #[cfg(target_os = "linux")]
         if rendered_frames > 0
             && let Some(ev) = pending_ready.take()
         {

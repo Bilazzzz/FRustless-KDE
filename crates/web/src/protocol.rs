@@ -1,76 +1,7 @@
-//! Secure local custom-protocol asset server for WebView2 (`https://frame.localhost/...`),
+//! Secure local custom-protocol asset server for WebKitGTK (`https://frame.localhost/...`),
 //! avoiding `file://` CORS restrictions while blocking path traversal outside the wallpaper root.
 
-#[cfg(windows)]
-use std::borrow::Cow;
-#[cfg(windows)]
-use std::fs;
 use std::path::{Component, Path, PathBuf};
-
-#[cfg(windows)]
-use wry::http::{Request, Response, StatusCode, header};
-
-#[cfg(windows)]
-/// Custom URI scheme registered with WebView2 (`https://frame.localhost/...`).
-pub const WALLPAPER_PROTOCOL_SCHEME: &str = "frame";
-
-#[cfg(windows)]
-/// Builds the full entry URL for `relative_entry` (e.g. `"index.html"` -> `"https://frame.localhost/index.html"`).
-#[must_use]
-pub fn build_entry_url(relative_entry: &str) -> String {
-    let clean = relative_entry
-        .replace('\\', "/")
-        .trim_start_matches("./")
-        .trim_start_matches('/')
-        .to_string();
-    format!("https://{WALLPAPER_PROTOCOL_SCHEME}.localhost/{clean}")
-}
-
-#[cfg(windows)]
-/// Resolves an incoming HTTP request path safely under `root_dir` and returns an HTTP response.
-#[must_use]
-pub fn serve_local_asset(
-    root_dir: &Path,
-    request: &Request<Vec<u8>>,
-) -> Response<Cow<'static, [u8]>> {
-    let raw_path = request.uri().path();
-    let decoded = percent_decode(raw_path);
-    let trimmed = decoded.trim_start_matches('/');
-    let rel = if trimmed.is_empty() {
-        "index.html"
-    } else {
-        trimmed
-    };
-
-    let Some(safe_path) = resolve_safe_path(root_dir, rel) else {
-        return text_response(StatusCode::FORBIDDEN, "Forbidden path");
-    };
-
-    match fs::read(&safe_path) {
-        Ok(bytes) => {
-            let mime = guess_mime_type(&safe_path);
-            Response::builder()
-                .status(StatusCode::OK)
-                .header(header::CONTENT_TYPE, mime)
-                .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
-                .header(header::CACHE_CONTROL, "public, max-age=3600")
-                .body(Cow::Owned(bytes))
-                .unwrap_or_else(|_| {
-                    text_response(StatusCode::INTERNAL_SERVER_ERROR, "Response error")
-                })
-        }
-        Err(_) => text_response(StatusCode::NOT_FOUND, "Not found"),
-    }
-}
-
-#[cfg(windows)]
-fn text_response(status: StatusCode, body: &'static str) -> Response<Cow<'static, [u8]>> {
-    Response::builder()
-        .status(status)
-        .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
-        .body(Cow::Borrowed(body.as_bytes()))
-        .expect("static HTTP response is valid")
-}
 
 /// Resolves `relative` under `root_dir`, rejecting any `..`, drive prefix, or root component.
 #[must_use]
@@ -165,11 +96,6 @@ mod tests {
         );
         assert_eq!(resolve_safe_path(root, "../../Windows/win.ini"), None);
         assert_eq!(percent_decode("/my%20file%20name.js"), "/my file name.js");
-        #[cfg(windows)]
-        assert_eq!(
-            build_entry_url(r".\sub\index.html"),
-            "https://frame.localhost/sub/index.html"
-        );
     }
 
     #[test]

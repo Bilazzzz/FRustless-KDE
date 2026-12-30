@@ -17,7 +17,6 @@ pub const MAX_PACKAGE_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 pub fn read_file(path: &Path, max: u64) -> Result<Vec<u8>> {
     let mut options = OpenOptions::new();
     options.read(true);
-    #[cfg(target_os = "linux")]
     {
         use std::os::unix::fs::OpenOptionsExt;
         /// `O_NONBLOCK`, so that a pipe without a writer cannot hold the thread in `open`.
@@ -66,7 +65,6 @@ mod tests {
         let _ = fs::remove_dir_all(dir);
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
     fn special_and_growing_files_do_not_block_or_fill_the_memory() {
         use std::io::Write;

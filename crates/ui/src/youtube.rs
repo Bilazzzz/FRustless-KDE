@@ -11,10 +11,8 @@
 
 use std::fs;
 use std::io::{BufRead, BufReader, Cursor, Read};
-#[cfg(target_os = "linux")]
 use std::os::unix::process::CommandExt;
-#[cfg(windows)]
-use std::os::windows::process::CommandExt;
+
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -30,14 +28,9 @@ use image::codecs::jpeg::JpegEncoder;
 use serde::Serialize;
 use serde_json::Value;
 
-#[cfg(target_os = "linux")]
 use crate::linux::process::{ProcessGroupGuard as OwnedJobObject, resolve_worker_executable};
 use crate::sources::{EmptyFolderGuard, download_youtube_thumbnail_bytes, external_downloads_dir};
-#[cfg(windows)]
-use crate::supervisor::{OwnedJobObject, resolve_worker_executable};
 
-#[cfg(windows)]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const VERSION_TIMEOUT: Duration = Duration::from_secs(8);
 const PROBE_TIMEOUT: Duration = Duration::from_secs(25);
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(600);
@@ -89,7 +82,7 @@ pub struct YouTubePreview {
     pub has_existing: bool,
 }
 
-/// Live progress update pushed to the WebView2 UI during a YouTube download.
+/// Live progress update pushed to the WebKitGTK UI during a YouTube download.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct YouTubeDownloadProgress {
@@ -140,14 +133,6 @@ pub struct YouTubeDownloadOutcome {
 }
 
 /// Friendly error message shown whenever `yt-dlp` is not installed externally.
-#[cfg(windows)]
-#[must_use]
-pub fn missing_ytdlp_message() -> &'static str {
-    "yt-dlp is not installed. Install it externally (for example: `winget install yt-dlp.yt-dlp`), or set FRAME_YTDLP_PATH, then click Recheck."
-}
-
-/// Friendly error message shown whenever `yt-dlp` is not installed externally.
-#[cfg(target_os = "linux")]
 #[must_use]
 pub fn missing_ytdlp_message() -> &'static str {
     "yt-dlp is not installed. Install it with your package manager or `pipx install yt-dlp` (~/.local/bin is searched), or set FRAME_YTDLP_PATH, then click Recheck."
@@ -265,21 +250,8 @@ pub fn save_youtube_stream_wallpaper(
 
     let res = (|| -> Result<PathBuf, String> {
         if !probe_libmpv_available() {
-            #[cfg(target_os = "linux")]
             return Err(
                 "Direct YouTube streaming requires libmpv.so.2 (not found). Install your distribution's libmpv package, or click Download & Save for smaller videos."
-                    .to_string(),
-            );
-            #[cfg(windows)]
-            if frame_desktop_host::system::vulkan_is_outdated() {
-                return Err(
-                    "Direct YouTube streaming needs a newer Vulkan file (vulkan-1.dll). Update your graphics driver, or click Download & Save for smaller videos."
-                        .to_string(),
-                );
-            }
-            #[cfg(windows)]
-            return Err(
-                "Direct YouTube streaming requires libmpv-2.dll (not found). Use a release build with libmpv-2.dll, or click Download & Save for smaller videos."
                     .to_string(),
             );
         }
@@ -427,7 +399,6 @@ where
         title_out = preview.title.clone();
 
         // Staging folders left by a quit or killed UI can hold hundreds of megabytes.
-        #[cfg(target_os = "linux")]
         crate::linux::process::remove_stale_download_folders(&external_downloads_dir());
 
         let target_dir = external_downloads_dir().join(&parsed.folder_slug);
@@ -598,15 +569,8 @@ where
     }
 }
 
-/// Keeps a helper from opening a console window.
-#[cfg(windows)]
-fn detach_console(cmd: &mut Command) {
-    cmd.creation_flags(CREATE_NO_WINDOW);
-}
-
 /// Starts a helper in its own process group so cancellation also kills its children
 /// (PyInstaller bootloader, `ffmpeg`).
-#[cfg(target_os = "linux")]
 fn detach_console(cmd: &mut Command) {
     cmd.process_group(0);
 }

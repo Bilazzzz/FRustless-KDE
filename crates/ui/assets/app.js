@@ -249,7 +249,6 @@
         t(el.dataset.i18nAriaLabel, saved.ariaLabel != null ? saved.ariaLabel : (el.getAttribute("aria-label") || ""))
       );
     }
-    renderSetupNotice();
     if (typeof window.__frameYouTubeLanguageChanged === "function") {
       window.__frameYouTubeLanguageChanged();
     }
@@ -505,7 +504,6 @@
     toastTimer: null,
     appVersion: "1.0.0",
     weInstalled: false,
-    isPortableInstall: false,
     catalog: [],
     catalogSelectedId: null,
     discoverSource: "workshop",
@@ -513,7 +511,6 @@
     updateInfo: null,
     updateModalOpen: false,
     updateAutoPromptedVersion: null,
-    updateProgress: null,
 
     // Active quality draft in Settings (so segmented buttons stay crisp before Save)
     qualityDraft: {
@@ -534,8 +531,6 @@
       pauseBat: true,
       closeTray: true,
       startWindows: false,
-      syncWindowsWallpaper: true,
-      syncWindowsLockscreen: false,
     },
 
     // Keyless external free Discover sources
@@ -661,7 +656,6 @@
     const el = document.getElementById("toast");
     if (!el) return;
     el.hidden = false;
-    // "setup": an error about the GNOME extension, removed when its state changes.
     el.dataset.setup = kind === "setup" ? "1" : "";
     if (kind === "setup") kind = "error";
     el.className = `toast is-${kind || "info"}`;
@@ -673,46 +667,8 @@
     state.toastTimer = setTimeout(() => { el.hidden = true; }, linuxError ? 15000 : 3600);
   }
 
-  // Things the computer needs before everything works: the GNOME Shell extension on Linux, and a
-  // recent enough graphics driver on Windows (#167).
-  const SETUP_TEXT = {
-    vulkanOutdated: ["setup.vulkanOutdated", "Your graphics driver is too old for the video engine, so videos play in a basic mode and YouTube streams are off. Update your graphics driver, or install the Vulkan runtime from vulkan.lunarg.com."],
-    notInstalled: ["setup.notInstalled", "Wallpapers need the FRustless-KDE GNOME extension. Install the FRustless-KDE package (or the extension files), then log out and back in."],
-    needsRelogin: ["setup.needsRelogin", "Log out and back in to finish setup."],
-    outdated: ["setup.outdated", "FRustless-KDE was updated. Log out and back in to load its new GNOME extension. Until then, windows and the lock screen do not pause wallpapers."],
-    disabled: ["setup.disabled", "The FRustless-KDE GNOME extension is turned off."],
-    allDisabled: ["setup.allDisabled", "All GNOME extensions are switched off. Turn them on in the Extensions app to show wallpapers."],
-    unsupported: ["setup.unsupported", "The FRustless-KDE GNOME extension does not support this GNOME version."],
-    error: ["setup.error", "GNOME could not load the FRustless-KDE extension. Check the Extensions app for details."],
-  };
-  let setupNotice = null;
-
-  function renderSetupNotice() {
-    const text = setupNotice && SETUP_TEXT[setupNotice.state];
-    for (const el of document.querySelectorAll("[data-setup-notice]")) {
-      el.hidden = !text;
-      if (!text) continue;
-      let message = t(text[0], text[1]);
-      if (setupNotice.enableFailed) {
-        message += " " + t("setup.enableFailed", "Enabling it did not work.");
-      }
-      el.querySelector("span").textContent = message;
-      el.querySelector("[data-setup-enable]").hidden = setupNotice.state !== "disabled";
-    }
-  }
-
-  window.__frameReceiveSetup = function (notice) {
-    const toast = document.getElementById("toast");
-    if (toast && toast.dataset.setup && setupNotice && setupNotice.state !== notice.state) {
-      toast.hidden = true;
-    }
-    setupNotice = notice;
-    renderSetupNotice();
-  };
-
   document.addEventListener("click", (ev) => {
     if (ev.target.closest("#btn-quit-app")) post({ cmd: "quitApp" });
-    if (ev.target.closest("[data-setup-enable]")) post({ cmd: "enableGnomeExtension" });
   });
 
   window.__frameReceiveState = function (snapshot) {
@@ -726,7 +682,6 @@
     state.configPath = snapshot.configPath || state.configPath;
     state.appVersion = snapshot.appVersion || state.appVersion;
     state.weInstalled = Boolean(snapshot.weInstalled);
-    state.isPortableInstall = Boolean(snapshot.isPortableInstall);
     state.catalog = snapshot.catalog || [];
     if (!state.catalog.some((c) => c.id === state.catalogSelectedId)) {
       state.catalogSelectedId = state.catalog[0] ? state.catalog[0].id : null;
@@ -978,16 +933,6 @@
   function isExternalDiscoverSource(src) {
     return EXTERNAL_SOURCE_KEYS.includes(src);
   }
-
-  window.__frameUpdateProgress = function (prog) {
-    state.updateProgress = prog || null;
-    if (prog && prog.stage === "downloading") trackTransfer("update", prog.downloadedBytes);
-    else endTransfer("update");
-    if (prog && prog.stage && prog.stage !== "idle") {
-      state.updateModalOpen = true;
-    }
-    renderUpdateBanner();
-  };
 
   function buildFilterDrawers() {
     // 1. Installed Filter Drawer checkboxes
@@ -1536,27 +1481,11 @@
     return ul;
   }
 
-  function updateStageText(prog) {
-    switch (prog && prog.stage) {
-      case "connecting":
-        return t("update.stage.connecting", "Connecting to GitHub Releases…");
-      case "downloading":
-        return t("update.stage.downloading", "Downloading Windows installer…");
-      case "verifying":
-        return t("update.stage.verifying", "Verifying Windows Installer package…");
-      case "launching":
-        return t("update.stage.launching", "Closing FRustless-KDE to install update…");
-      default:
-        return (prog && prog.message) || t("update.downloading", "Downloading…");
-    }
-  }
-
   function renderUpdateBanner() {
     const headerBtn = document.getElementById("btn-header-update");
     const headerLabel = document.getElementById("header-update-label");
     const modal = document.getElementById("update-modal");
     const upd = state.updateInfo;
-    const prog = state.updateProgress;
     const hasUpdate = Boolean(upd && upd.updateAvailable);
 
     if (!hasUpdate) {
@@ -1566,36 +1495,14 @@
     }
 
     const latestVer = upd.latestVersion || t("update.newVersion", "New Version");
-    const isBusy = Boolean(
-      prog && (prog.stage === "connecting" || prog.stage === "downloading" || prog.stage === "verifying")
-    );
-    const isDone = Boolean(prog && prog.stage === "launching");
-    const isErr = Boolean(prog && prog.stage === "error");
-
     headerBtn.hidden = false;
-    if (isBusy) {
-      headerLabel.textContent = prog.percent > 0
-        ? t("update.downloadingPct", "Downloading {pct}%", { pct: prog.percent })
-        : t("update.updating", "Updating…");
-    } else if (isDone) {
-      headerLabel.textContent = t("update.installerReady", "Installer Ready");
-    } else {
-      headerLabel.textContent = t("update.updateVersion", "Update {version}", { version: latestVer });
-    }
+    headerLabel.textContent = t("update.updateVersion", "Update {version}", { version: latestVer });
 
     modal.hidden = !state.updateModalOpen;
     if (!state.updateModalOpen) return;
 
     document.getElementById("upd-cur-ver").textContent = `v${state.appVersion}`;
     document.getElementById("upd-new-ver").textContent = latestVer;
-    const sizeEl = document.getElementById("upd-size-pill");
-    if (upd.msiSizeBytes && upd.msiSizeBytes > 0) {
-      sizeEl.hidden = false;
-      sizeEl.textContent = formatBytes(upd.msiSizeBytes);
-    } else {
-      sizeEl.hidden = true;
-    }
-
     const notesBox = document.getElementById("upd-notes-box");
     notesBox.innerHTML = "";
     const rendered = renderUpdateNotesHtml(upd.releaseNotes);
@@ -1605,54 +1512,11 @@
       notesBox.appendChild(rendered);
     }
 
-    const progCard = document.getElementById("upd-progress-card");
-    const errBox = document.getElementById("upd-error-box");
     const installBtn = document.getElementById("btn-update-install");
     const dismissBtn = document.getElementById("btn-update-dismiss");
 
-    if (isErr) {
-      progCard.hidden = true;
-      errBox.hidden = false;
-      errBox.textContent = prog.message || t("update.downloadFailed", "Failed to download the update installer.");
-      installBtn.disabled = false;
-      installBtn.textContent = t("update.retryDownload", "Retry Download");
-      dismissBtn.textContent = t("update.later", "Later");
-    } else if (isBusy || isDone) {
-      errBox.hidden = true;
-      progCard.hidden = false;
-      const pct = Math.max(0, Math.min(100, Number(prog.percent || 0)));
-      const fill = document.getElementById("upd-progress-fill");
-      const isIndet = prog.stage === "connecting" || (prog.stage === "downloading" && !prog.totalBytes);
-      fill.classList.toggle("is-indeterminate", isIndet);
-      fill.style.width = `${pct}%`;
-
-      document.getElementById("upd-progress-stage").textContent = updateStageText(prog);
-      document.getElementById("upd-progress-pct").textContent = isIndet ? "…" : `${pct}%`;
-      const downloadedSize = formatBytes(prog.downloadedBytes);
-      const bytesText = prog.totalBytes > 0
-        ? `${downloadedSize} / ${formatBytes(prog.totalBytes)}`
-        : (prog.downloadedBytes > 0
-          ? t("update.downloaded", "{size} downloaded", { size: downloadedSize })
-          : t("update.connecting", "Connecting…"));
-      document.getElementById("upd-progress-bytes").textContent = bytesText;
-      document.getElementById("upd-progress-hint").textContent = isDone
-        ? t("update.setupLaunched", "Setup Wizard launched")
-        : (upd.msiName || t("update.verifiedMsi", "Verified MSI installer"));
-
-      installBtn.disabled = true;
-      installBtn.textContent = isDone
-        ? t("update.installerLaunched", "Installer Launched")
-        : t("update.downloadingPctEllipsis", "Downloading {pct}%…", { pct });
-      dismissBtn.textContent = isDone ? t("update.close", "Close") : t("update.hide", "Hide");
-    } else {
-      errBox.hidden = true;
-      progCard.hidden = true;
-      installBtn.disabled = false;
-      installBtn.textContent = (upd.msiUrl && !state.isPortableInstall)
-        ? t("update.downloadInstall", "Download & Install")
-        : t("update.openDownloadPage", "Open Download Page");
-      dismissBtn.textContent = t("update.later", "Later");
-    }
+    installBtn.textContent = t("update.openDownloadPage", "Open Download Page");
+    dismissBtn.textContent = t("update.later", "Later");
   }
 
   function fetchExternalSource(src, fresh) {
@@ -4235,10 +4099,6 @@
     document.getElementById("set-parallax").checked = !state.settings.parallaxOff;
     document.getElementById("set-sound-reaction").checked = !state.settings.soundReactionOff;
     document.getElementById("set-start-windows").checked = Boolean(state.settings.startWithWindows);
-    const syncDesktopEl = document.getElementById("set-sync-win-wallpaper");
-    if (syncDesktopEl) syncDesktopEl.checked = Boolean(state.settings.syncWindowsWallpaper);
-    const syncLockEl = document.getElementById("set-sync-win-lockscreen");
-    if (syncLockEl) syncLockEl.checked = Boolean(state.settings.syncWindowsLockscreen);
     document.getElementById("set-check-updates").checked = state.settings.checkForUpdates !== false;
     const langSel = document.getElementById("set-language");
     if (langSel) {
@@ -4562,8 +4422,6 @@
     ob.pauseBat = s ? Boolean(s.pauseOnBatterySaver) : true;
     ob.closeTray = s ? Boolean(s.closeToTray) : true;
     ob.startWindows = s ? Boolean(s.startWithWindows) : false;
-    ob.syncWindowsWallpaper = s ? Boolean(s.syncWindowsWallpaper) : true;
-    ob.syncWindowsLockscreen = s ? Boolean(s.syncWindowsLockscreen) : false;
     renderOnboarding();
   }
 
@@ -4603,10 +4461,6 @@
     document.getElementById("ob-pause-bat").checked = ob.pauseBat;
     document.getElementById("ob-close-tray").checked = ob.closeTray;
     document.getElementById("ob-start-windows").checked = ob.startWindows;
-    const obSyncWinWp = document.getElementById("ob-sync-win-wallpaper");
-    if (obSyncWinWp) obSyncWinWp.checked = ob.syncWindowsWallpaper;
-    const obSyncWinLock = document.getElementById("ob-sync-win-lockscreen");
-    if (obSyncWinLock) obSyncWinLock.checked = ob.syncWindowsLockscreen;
 
     const p = QUALITY_PRESETS[ob.preset] || QUALITY_PRESETS.high;
     const rawPresetLabel = ob.preset.charAt(0).toUpperCase() + ob.preset.slice(1);
@@ -4654,8 +4508,6 @@
       pause_on_battery_saver: ob.pauseBat,
       close_to_tray: ob.closeTray,
       start_with_windows: ob.startWindows,
-      sync_windows_wallpaper: ob.syncWindowsWallpaper,
-      sync_windows_lockscreen: ob.syncWindowsLockscreen,
     });
 
     if (openDiscoverAfter) {
@@ -4710,7 +4562,16 @@
     write("worker-gpu", metricValue(r.gpuPct, "%"));
     write("worker-ram", metricValue(r.ramMib, " MiB"));
     write("worker-vram", metricValue(r.vramMib, " MiB"));
-    panel.title = t("statusbar.workerResources", "Wallpaper processes only · CPU: share of all logical CPUs · GPU: graphics engine · RAM: PSS or RSS · VRAM: resident · —: waiting or unavailable. Updates while the manager is active.");
+    const summary = (label, m) => `${label} (${m.processes}) · CPU ${metricValue(m.cpuPct, "%")} · GPU ${metricValue(m.gpuPct, "%")} · DEC ${metricValue(m.decoderPct, "%")} · RAM ${metricValue(m.ramMib, " MiB")} · VRAM ${metricValue(m.vramMib, " MiB")}`;
+    const lines = [];
+    if (r.total) {
+      lines.push(summary(t("statusbar.wallpapers", "Wallpapers"), r),
+        summary(t("statusbar.total", "App including manager"), r.total),
+        t("statusbar.decoder", "DEC: video decoder, separate from GPU. Shared buffers can count towards multiple DRM clients."));
+    }
+    lines.push(t("statusbar.workerResources", "Wallpaper processes only · CPU: share of all logical CPUs · GPU: graphics engine · RAM: PSS or RSS · VRAM: resident · —: waiting or unavailable. Updates while the manager is active."));
+    const title = lines.join("\n");
+    if (panel.title !== title) panel.title = title;
   }
 
   function renderStatusbar() {
@@ -5067,29 +4928,10 @@
       }
     });
     document.getElementById("btn-update-install").addEventListener("click", () => {
-      if (!state.updateInfo) return;
-      if (state.isPortableInstall || !state.updateInfo.msiUrl) {
-        if (state.updateInfo.releaseUrl) {
-          post({ cmd: "openExternalUrl", url: state.updateInfo.releaseUrl });
-        }
-        state.updateModalOpen = false;
-        renderUpdateBanner();
-        return;
-      }
-      state.updateProgress = {
-        stage: "connecting",
-        percent: 0,
-        downloadedBytes: 0,
-        totalBytes: state.updateInfo.msiSizeBytes || 0,
-        message: t("update.stage.connecting", "Connecting to GitHub Releases…"),
-      };
+      if (!state.updateInfo?.releaseUrl) return;
+      post({ cmd: "openExternalUrl", url: state.updateInfo.releaseUrl });
+      state.updateModalOpen = false;
       renderUpdateBanner();
-      post({
-        cmd: "installUpdate",
-        msi_url: state.updateInfo.msiUrl || null,
-        msi_name: state.updateInfo.msiName || null,
-        release_url: state.updateInfo.releaseUrl || null,
-      });
     });
     document.getElementById("btn-update-notes").addEventListener("click", () => {
       if (state.updateInfo && state.updateInfo.releaseUrl) {
@@ -5102,7 +4944,6 @@
     });
     document.getElementById("btn-check-updates").addEventListener("click", () => {
       state.updateAutoPromptedVersion = null;
-      state.updateProgress = null;
       post({ cmd: "checkForUpdates" });
     });
     document.getElementById("btn-open-logs").addEventListener("click", () => {
@@ -5526,14 +5367,6 @@
     document.getElementById("ob-pause-bat").addEventListener("change", (e) => { state.onboarding.pauseBat = e.target.checked; });
     document.getElementById("ob-close-tray").addEventListener("change", (e) => { state.onboarding.closeTray = e.target.checked; });
     document.getElementById("ob-start-windows").addEventListener("change", (e) => { state.onboarding.startWindows = e.target.checked; });
-    const obSyncWinWpInp = document.getElementById("ob-sync-win-wallpaper");
-    if (obSyncWinWpInp) {
-      obSyncWinWpInp.addEventListener("change", (e) => { state.onboarding.syncWindowsWallpaper = e.target.checked; });
-    }
-    const obSyncWinLockInp = document.getElementById("ob-sync-win-lockscreen");
-    if (obSyncWinLockInp) {
-      obSyncWinLockInp.addEventListener("change", (e) => { state.onboarding.syncWindowsLockscreen = e.target.checked; });
-    }
 
     document.getElementById("ob-btn-back").addEventListener("click", () => {
       if (state.onboarding.step > 1) {
@@ -5618,8 +5451,6 @@
         parallax_off: !document.getElementById("set-parallax").checked,
         sound_reaction_off: !document.getElementById("set-sound-reaction").checked,
         start_with_windows: document.getElementById("set-start-windows").checked,
-        sync_windows_wallpaper: Boolean(document.getElementById("set-sync-win-wallpaper") && document.getElementById("set-sync-win-wallpaper").checked),
-        sync_windows_lockscreen: Boolean(document.getElementById("set-sync-win-lockscreen") && document.getElementById("set-sync-win-lockscreen").checked),
         check_for_updates: document.getElementById("set-check-updates").checked,
         playlist_interval_minutes: Number(document.getElementById("set-playlist-interval").value) || 0,
         playlist_favorites_only: document.getElementById("set-playlist-fav").checked,

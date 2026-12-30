@@ -8,13 +8,9 @@
 //! Free functions return a neutral value or `Unsupported`.
 
 mod backend;
-mod cursor;
 mod event;
-mod gnome;
 mod host;
-mod hyprland;
 mod kwin;
-mod layer_shell;
 mod monitor;
 mod pointer;
 mod process;
@@ -65,10 +61,6 @@ fn connect_unix(path: &std::path::Path) -> std::io::Result<std::os::unix::net::U
 pub enum EmbeddingMode {
     /// A private Wayland display inside the Plasma wallpaper plugin.
     Plasma,
-    /// A GNOME Shell extension hosts the wallpaper surface inside the compositor.
-    GnomeShellExtension,
-    /// A `wlr-layer-shell` background-layer surface on wlroots-style compositors.
-    WlrLayerShell,
 }
 
 /// Opaque native window handle standing in for the Win32 `HWND` field type on Linux.
@@ -144,15 +136,6 @@ pub fn poll_left_mouse_button() -> (bool, bool) {
     (false, false)
 }
 
-/// Returns `false`: DPI awareness is a Windows process setting with no Linux counterpart.
-pub fn enable_per_monitor_dpi_awareness() -> bool {
-    false
-}
-
-/// No-op: working-set trimming is a Windows memory-manager hint and the WebKit children
-/// manage their own memory.
-pub fn trim_webview_children_working_sets() {}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -161,8 +144,8 @@ mod tests {
     #[test]
     fn snapshot_names_the_backend() {
         assert_eq!(
-            DesktopHierarchySnapshot::new("GNOME Shell extension").to_string(),
-            "Wayland desktop host, backend: GNOME Shell extension"
+            DesktopHierarchySnapshot::new("KDE Plasma wallpaper plugin").to_string(),
+            "Wayland desktop host, backend: KDE Plasma wallpaper plugin"
         );
     }
 

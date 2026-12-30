@@ -1,19 +1,20 @@
 //! Linux desktop host: one Wayland wallpaper window per monitor plus event reconciliation.
 //!
-//! [`DesktopHost::new`] checks that the shell backend (the GNOME extension) is present **before**
+//! [`DesktopHost::new`] checks the desktop and opens the Plasma plugin’s private socket **before**
 //! any Wayland window exists, because an unadopted wallpaper toplevel would show up as an
 //! ordinary application window. It then creates one [`WallpaperWindow`] per output and waits for
 //! each first configure. [`DesktopHost::poll_events`] dispatches Wayland events, diffs the
 //! outputs against the host's own output-derived monitor cache (never against `window.monitor()`),
-//! maps the extension's cursor reports to snapshots, and reports `quit_requested` when a toplevel
+//! maps pointer events to snapshots, and reports `quit_requested` when a toplevel
 //! was closed or the connection died. [`DesktopHost::wait_for_events`] waits in short sleeps with
 //! non-blocking reads, never blocking on the shared socket, so it cannot starve the Vulkan
 //! presenter that reads the same `wl_display`.
-//! Pause states come from cached window state (GNOME extension or foreign toplevels), logind and
+//! Pause states come from cached window state (KWin or foreign toplevels), logind and
 //! UPower, evaluated by the shared [`evaluate_pause_states`].
 
+use super::backend::PlasmaBackend;
 use std::cell::Cell;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::os::fd::BorrowedFd;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -22,9 +23,6 @@ use std::time::{Duration, Instant};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use wayland_client::{Connection, EventQueue};
 
-use super::backend::{BackendKind, ShellBackend, create_backend, select_backend};
-use super::cursor::CursorWatch;
-use super::gnome::{StageMonitor, apply_primary, cursor_snapshot_from_signal, stage_monitors};
 use super::monitor::monitors_from_state;
 use super::pointer::focused_cursor_snapshot;
 use super::signals::{self, AppIdentity, ShellState};
@@ -44,11 +42,6 @@ const CONFIGURE_TIMEOUT: Duration = Duration::from_secs(5);
 /// longest single sleep of [`DesktopHost::wait_for_frame`]. It bounds both how late a pause or a
 /// monitor change is noticed and how often an idle worker wakes the CPU.
 const WAIT_SLICE: Duration = Duration::from_millis(50);
-
-/// How long the shell extension may be gone before the wallpaper is hidden. Without it the
-/// windows are ordinary windows that cover the desktop; a shell reloading its extensions (at a
-/// screen lock) is back within milliseconds.
-const ABSENCE_GRACE: Duration = Duration::from_secs(1);
 
 /// Set once any host's Wayland connection has failed.
 static CONNECTION_LOST: AtomicBool = AtomicBool::new(false);
@@ -73,22 +66,14 @@ pub struct DesktopHost {
     retired: Vec<WallpaperWindow>,
     /// Monitors as last derived from the live outputs (the topology-diff baseline).
     monitors_cache: Vec<MonitorInfo>,
-    /// Layer surfaces closed by the compositor are retired until their output disappears.
-    closed_outputs: HashSet<isize>,
-    /// The extension's monitor order paired with `monitors_cache`, for cursor reports.
-    stage: Vec<Option<StageMonitor>>,
     last_cursor: Option<CursorSnapshot>,
-    last_cursor_report: Option<(i32, i32, i32)>,
-    cursor_watch: Option<CursorWatch>,
     pause_states: Arc<HashMap<String, PauseReason>>,
     app_rule_mute: bool,
     /// Names of the last focused application, so `/proc` is read once per focus change.
     foreground_names: Option<(AppIdentity, Vec<String>)>,
     system: SystemWatch,
     connection_dead: bool,
-    /// The windows were removed because the shell backend has been absent.
-    hidden: bool,
-    backend: Box<dyn ShellBackend>,
+    backend: PlasmaBackend,
     // The Wayland objects come last so they are dropped after the windows.
     queue: EventQueue<WaylandState>,
     state: WaylandState,
@@ -102,33 +87,18 @@ impl DesktopHost {
     /// `start_hidden` needs no work: a Wayland window is not mapped before the renderer's first
     /// present, so it appears with that frame. `span_all_monitors` is not implemented: each
     /// monitor keeps its own window, showing its own copy of the wallpaper, and a warning is
-    /// logged. (A client cannot position a window across outputs itself; the GNOME extension
-    /// could, which is left for later.)
+    /// logged. A Wayland client cannot position its own windows across outputs.
     ///
     /// # Errors
     ///
-    /// `Unsupported("this Wayland compositor")`, `GnomeExtensionMissing`
+    /// `Unsupported` outside Plasma
     /// (before any window is created), `Wayland(..)` for connection problems and
     /// `NoMonitorsFound` when no (matching) output exists.
     pub fn new(config: DesktopHostConfig) -> Result<Self> {
-        Self::new_with(config, default_backend)
-    }
-
-    /// Like [`Self::new`] with an injectable backend check, which runs before the Wayland
-    /// connection is opened and therefore before any window exists.
-    pub(crate) fn new_with(
-        config: DesktopHostConfig,
-        presence: impl FnOnce() -> Result<Box<dyn ShellBackend>>,
-    ) -> Result<Self> {
-        let mut backend = presence()?;
-        let (conn, mut queue, mut state) = match backend.kind() {
-            BackendKind::Plasma => wayland::connect_plasma(config.target_monitor.as_deref())?,
-            _ => wayland::connect()?,
-        };
-
-        let layout = layout_or_empty(backend.as_ref());
-        let mut monitors = monitors_from_state(&state);
-        apply_primary(&mut monitors, &layout);
+        let mut backend = PlasmaBackend::connect()?;
+        let (conn, mut queue, mut state) =
+            wayland::connect_plasma(config.target_monitor.as_deref())?;
+        let monitors = monitors_from_state(&state);
         let monitors = filter_target(monitors, config.target_monitor.as_deref());
         if monitors.is_empty() {
             return Err(DesktopHostError::NoMonitorsFound);
@@ -147,42 +117,35 @@ impl DesktopHost {
                 &qh,
                 &conn,
                 monitor.clone(),
-                backend.kind(),
             )?);
         }
-        wait_configured(&conn, &mut queue, &mut state, &windows, false)?;
+        wait_configured(&conn, &mut queue, &mut state, &windows)?;
         for window in &mut windows {
             window.sync();
         }
 
         backend.watch_windows(&config.pause_policy);
-        let kind = backend.kind();
         let target = DesktopEmbedTarget {
-            mode: embedding_mode(kind),
+            mode: EmbeddingMode::Plasma,
             private_display: state.private_display.clone(),
             parent_hwnd: NativeWindowHandle(std::ptr::null_mut()),
             insert_after_hwnd: None,
-            snapshot: DesktopHierarchySnapshot::new(describe(kind)),
+            snapshot: DesktopHierarchySnapshot::new("KDE Plasma wallpaper plugin"),
         };
         let mut host = Self {
+            backend,
             config,
             target,
             windows,
             pointer_enabled: Cell::new(false),
             retired: Vec::new(),
-            stage: stage_monitors(&layout, &monitors),
             pause_states: Arc::default(),
             app_rule_mute: false,
             foreground_names: None,
             system: SystemWatch::start(),
             monitors_cache: monitors,
-            closed_outputs: HashSet::new(),
             last_cursor: None,
-            last_cursor_report: None,
-            cursor_watch: None,
             connection_dead: false,
-            hidden: false,
-            backend,
             queue,
             state,
             conn,
@@ -221,20 +184,15 @@ impl DesktopHost {
         self.last_cursor.as_ref()
     }
 
-    /// Starts optional layer-shell tracking on demand and returns the latest cursor snapshot.
+    /// Returns the latest cursor snapshot.
     pub fn sample_cursor_now(&mut self) -> Option<&CursorSnapshot> {
-        if self.backend.kind() == BackendKind::WlrLayerShell {
-            self.cursor_watch
-                .get_or_insert_with(CursorWatch::start)
-                .request();
-        }
         self.refresh_cursor();
         self.last_cursor.as_ref()
     }
 
-    /// Enables pointer input on Plasma and exposed layer-shell wallpaper surfaces.
+    /// Enables pointer input on Plasma wallpaper surfaces.
     pub fn enable_raw_mouse_input_now(&self) -> Result<()> {
-        if self.backend.kind() != BackendKind::GnomeShell && !self.pointer_enabled.replace(true) {
+        if !self.pointer_enabled.replace(true) {
             for window in &self.windows {
                 window.enable_pointer_input();
             }
@@ -344,11 +302,6 @@ impl DesktopHost {
     /// re-evaluated from cached signals when one changed, the topology changed or
     /// `check_pause_now` is set; no IPC happens here.
     ///
-    /// **Extension gone:** once the backend has been absent for one second, every monitor is
-    /// reported in `topology_diff.removed` (so the caller drops its renderers and the windows are
-    /// destroyed), and in `topology_diff.added` again when the backend is back. A window cannot
-    /// just be unmapped, since the renderers would go on presenting to it.
-    ///
     /// # Errors
     ///
     /// Window creation for a newly connected output can fail; a dead connection is reported as
@@ -385,28 +338,8 @@ impl DesktopHost {
         );
 
         let mut out = HostFrameEvents::default();
-        let outputs_changed = self.state.take_outputs_dirty();
-        let layout_changed = self.backend.take_layout_changed();
-        let layer_closed = self.backend.kind() == BackendKind::WlrLayerShell
-            && self.windows.iter().any(WallpaperWindow::close_requested);
-        let hide = self
-            .backend
-            .absent_for()
-            .is_some_and(|gone| gone >= ABSENCE_GRACE);
-        let visibility_changed = hide != self.hidden;
-        self.hidden = hide;
-        if visibility_changed {
-            tracing::info!(hidden = hide, "wallpaper visibility changed with the shell");
-        }
-        if !self.connection_dead
-            && (outputs_changed || layout_changed || layer_closed || visibility_changed)
-        {
-            out.topology_diff = self.reconcile(layout_changed)?;
-        }
-        // Waiting for a new layer surface can dispatch close events for other
-        // outputs. Retire those windows before exposing them to the renderer.
-        if self.backend.kind() == BackendKind::WlrLayerShell && !self.connection_dead {
-            self.retire_closed_layers(&mut out.topology_diff);
+        if self.state.take_outputs_dirty() && !self.connection_dead {
+            out.topology_diff = self.reconcile()?;
         }
         merge_resized(&mut out.topology_diff, resized);
         // Take every flag (no short-circuit), or a stale one would end the next wait at once.
@@ -433,7 +366,7 @@ impl DesktopHost {
     /// Replaces the window of the monitor with connector name `name` by a new one, for a surface
     /// the compositor stopped updating. Unknown names are ignored.
     ///
-    /// GNOME (seen on 50 and 51) can leave a `wl_surface` with a `wp_fifo_v1` commit that it never
+    /// A compositor can leave a `wl_surface` with a `wp_fifo_v1` commit that it never
     /// applies after a monitor layout change. Later commits queue behind it, so a new swapchain on
     /// the same surface does not help; a new `wl_surface` does.
     ///
@@ -455,19 +388,12 @@ impl DesktopHost {
             return Ok(());
         };
         let qh = self.queue.handle();
-        let window = WallpaperWindow::create(
-            &mut self.state,
-            &qh,
-            &self.conn,
-            monitor.clone(),
-            self.backend.kind(),
-        )?;
+        let window = WallpaperWindow::create(&mut self.state, &qh, &self.conn, monitor.clone())?;
         wait_configured(
             &self.conn,
             &mut self.queue,
             &mut self.state,
             std::slice::from_ref(&window),
-            false,
         )?;
         if self.pointer_enabled.get() {
             window.enable_pointer_input();
@@ -479,36 +405,8 @@ impl DesktopHost {
         Ok(())
     }
 
-    /// Re-reads outputs and the extension layout, creates windows for added monitors, drops
-    /// windows of removed ones, and refreshes updated ones in place.
-    fn reconcile(&mut self, layout_changed: bool) -> Result<MonitorTopologyDiff> {
-        let layout = if self.hidden {
-            Vec::new()
-        } else {
-            layout_or_empty(self.backend.as_ref())
-        };
-        let mut current = monitors_from_state(&self.state);
-        apply_primary(&mut current, &layout);
-        if self.hidden {
-            current.clear();
-        }
-        if self.backend.kind() == BackendKind::WlrLayerShell {
-            // A close can precede registry removal. Retire just that output, and do
-            // not recreate a surface the compositor closed while its global is live.
-            exclude_closed_outputs(
-                &mut self.closed_outputs,
-                self.windows
-                    .iter()
-                    .filter(|w| w.close_requested())
-                    .map(|w| w.monitor().handle),
-                &mut current,
-            );
-            // A layer role is bound to a wl_output, not just a connector name.
-            // Give renderers one poll to drop resources before replacing its surface.
-            if defer_replaced_outputs(&self.monitors_cache, &mut current) {
-                self.state.defer_outputs();
-            }
-        }
+    fn reconcile(&mut self) -> Result<MonitorTopologyDiff> {
+        let current = monitors_from_state(&self.state);
         let (current, diff) = topology_diff(
             &self.monitors_cache,
             current,
@@ -539,13 +437,8 @@ impl DesktopHost {
             let first_new = self.windows.len();
             let qh = self.queue.handle();
             for added in &diff.added {
-                let window = WallpaperWindow::create(
-                    &mut self.state,
-                    &qh,
-                    &self.conn,
-                    added.clone(),
-                    self.backend.kind(),
-                )?;
+                let window =
+                    WallpaperWindow::create(&mut self.state, &qh, &self.conn, added.clone())?;
                 if self.pointer_enabled.get() {
                     window.enable_pointer_input();
                 }
@@ -556,64 +449,20 @@ impl DesktopHost {
                 &mut self.queue,
                 &mut self.state,
                 &self.windows[first_new..],
-                self.backend.kind() == BackendKind::WlrLayerShell,
             )?;
             for window in &mut self.windows {
                 window.sync();
             }
         }
-        if !diff.is_empty() || layout_changed {
-            self.stage = stage_monitors(&layout, &current);
-            self.last_cursor_report = None;
-        }
         self.monitors_cache = current;
         Ok(diff)
     }
 
-    /// Retires any layers closed while waiting for new surfaces to configure.
-    fn retire_closed_layers(&mut self, diff: &mut MonitorTopologyDiff) {
-        let closed: Vec<_> = self
-            .windows
-            .iter()
-            .filter(|w| w.close_requested())
-            .map(|w| (w.monitor().device_name.clone(), w.monitor().handle))
-            .collect();
-        if closed.is_empty() {
-            return;
-        }
-        let names: Vec<_> = closed.iter().map(|(name, _)| name.clone()).collect();
-        self.closed_outputs
-            .extend(closed.iter().map(|(_, handle)| *handle));
-        let (kept, retired) = split_removed(std::mem::take(&mut self.windows), &names, |w| {
-            w.monitor().device_name.as_str()
-        });
-        self.windows = kept;
-        self.retired.extend(retired);
-        self.monitors_cache
-            .retain(|monitor| !names.contains(&monitor.device_name));
-        for name in names {
-            let newly_added = diff.added.iter().any(|monitor| monitor.device_name == name);
-            diff.added.retain(|monitor| monitor.device_name != name);
-            diff.updated.retain(|monitor| monitor.device_name != name);
-            if !newly_added && !diff.removed.contains(&name) {
-                diff.removed.push(name);
-            }
-        }
-        self.state.defer_outputs();
-    }
-
     /// Returns the window state of whichever source this compositor has.
     fn window_state(&self) -> (Option<ShellState>, bool) {
-        if matches!(
-            self.backend.kind(),
-            BackendKind::Plasma | BackendKind::WlrLayerShell
-        ) {
-            let shell = self.backend.window_state();
-            if shell.is_some() || !self.state.toplevels.available {
-                return (shell, true);
-            }
-        } else if !self.state.toplevels.available {
-            return (self.backend.window_state(), false);
+        let shell = self.backend.window_state();
+        if shell.is_some() || !self.state.toplevels.available {
+            return (shell, true);
         }
         let outputs = self.state.output_state();
         let shell = self.state.toplevels.shell_state(|output| {
@@ -678,26 +527,12 @@ impl DesktopHost {
 
     /// Projects the backend's latest cursor report; returns the snapshot only when it changed.
     fn refresh_cursor(&mut self) -> Option<CursorSnapshot> {
-        if self.backend.kind() != BackendKind::GnomeShell {
-            let snapshot = self.focused_pointer_cursor().or_else(|| {
-                self.cursor_watch
-                    .as_ref()
-                    .and_then(|watch| watch.snapshot(&self.state, &self.monitors_cache))
-            });
-            if self.last_cursor == snapshot {
-                return None;
-            }
-            self.last_cursor.clone_from(&snapshot);
-            return snapshot;
-        }
-        let report = self.backend.latest_cursor()?;
-        if self.last_cursor_report == Some(report) {
+        let snapshot = self.focused_pointer_cursor();
+        if self.last_cursor == snapshot {
             return None;
         }
-        self.last_cursor_report = Some(report);
-        let snapshot = cursor_snapshot_from_signal(report.0, report.1, report.2, &self.stage)?;
-        self.last_cursor = Some(snapshot.clone());
-        Some(snapshot)
+        self.last_cursor.clone_from(&snapshot);
+        snapshot
     }
 }
 
@@ -711,77 +546,12 @@ impl Drop for DesktopHost {
     }
 }
 
-/// Selects and connects the backend for the running desktop.
-fn default_backend() -> Result<Box<dyn ShellBackend>> {
-    let desktop = std::env::var("XDG_CURRENT_DESKTOP")
-        .ok()
-        .filter(|s| !s.is_empty())
-        .or_else(|| std::env::var("XDG_SESSION_DESKTOP").ok())
-        .or_else(|| std::env::var_os("KDE_FULL_SESSION").map(|_| "KDE".to_owned()));
-    if super::backend::is_plasma(desktop.as_deref()) {
-        return create_backend(BackendKind::Plasma);
-    }
-    let (_conn, _queue, state) = wayland::connect()?;
-    let kind = select_backend(state.has_layer_shell(), desktop.as_deref())?;
-    create_backend(kind)
-}
-
-/// Maps the selected backend to the public embedding strategy.
-fn embedding_mode(kind: BackendKind) -> EmbeddingMode {
-    match kind {
-        BackendKind::Plasma => EmbeddingMode::Plasma,
-        BackendKind::GnomeShell => EmbeddingMode::GnomeShellExtension,
-        BackendKind::WlrLayerShell => EmbeddingMode::WlrLayerShell,
-    }
-}
-
-/// Human-readable backend name for [`DesktopHierarchySnapshot`].
-fn describe(kind: BackendKind) -> &'static str {
-    match kind {
-        BackendKind::Plasma => "KDE Plasma wallpaper plugin",
-        BackendKind::GnomeShell => "GNOME Shell extension",
-        BackendKind::WlrLayerShell => "wlr-layer-shell",
-    }
-}
-
-/// Reads the extension's layout, falling back to an empty one (cursor reports then map to
-/// nothing) when the call fails.
-fn layout_or_empty(backend: &dyn ShellBackend) -> Vec<super::backend::BackendMonitor> {
-    backend.monitor_layout().unwrap_or_else(|err| {
-        tracing::warn!(error = %err, "could not read the shell extension's monitor layout");
-        Vec::new()
-    })
-}
-
 /// Keeps only the monitor named `target` (connector, case-insensitive) when one is set.
 fn filter_target(mut monitors: Vec<MonitorInfo>, target: Option<&str>) -> Vec<MonitorInfo> {
     if let Some(target) = target {
         monitors.retain(|m| m.device_name.eq_ignore_ascii_case(target));
     }
     monitors
-}
-
-/// Excludes closed layer surfaces until their output global disappears, even if close
-/// and registry removal are delivered in separate polls.
-fn exclude_closed_outputs(
-    closed: &mut HashSet<isize>,
-    newly_closed: impl IntoIterator<Item = isize>,
-    current: &mut Vec<MonitorInfo>,
-) {
-    closed.extend(newly_closed);
-    closed.retain(|handle| current.iter().any(|monitor| monitor.handle == *handle));
-    current.retain(|monitor| !closed.contains(&monitor.handle));
-}
-
-/// Defers outputs whose connector survived but whose Wayland global was replaced.
-fn defer_replaced_outputs(previous: &[MonitorInfo], current: &mut Vec<MonitorInfo>) -> bool {
-    let count = current.len();
-    current.retain(|monitor| {
-        !previous
-            .iter()
-            .any(|old| old.device_name == monitor.device_name && old.handle != monitor.handle)
-    });
-    current.len() != count
 }
 
 /// Filters `current` to the target monitor and diffs it against `previous`, returning both the
@@ -924,19 +694,15 @@ fn wait_configured(
     queue: &mut EventQueue<WaylandState>,
     state: &mut WaylandState,
     windows: &[WallpaperWindow],
-    allow_closed: bool,
 ) -> Result<()> {
     let deadline = Instant::now() + CONFIGURE_TIMEOUT;
     loop {
-        if !allow_closed && windows.iter().any(WallpaperWindow::close_requested) {
+        if windows.iter().any(WallpaperWindow::close_requested) {
             return Err(DesktopHostError::Wayland(
                 "wallpaper surface closed during configuration".to_owned(),
             ));
         }
-        if windows
-            .iter()
-            .all(|window| window.is_configured() || (allow_closed && window.close_requested()))
-        {
+        if windows.iter().all(|window| window.is_configured()) {
             return Ok(());
         }
         let remaining = deadline.saturating_duration_since(Instant::now());
@@ -952,21 +718,7 @@ fn wait_configured(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{DesktopHostError, PixelRect};
-
-    #[test]
-    fn missing_extension_stops_the_host_before_any_wayland_work() {
-        let presence_ran = std::cell::Cell::new(false);
-        let result = DesktopHost::new_with(DesktopHostConfig::default(), || {
-            presence_ran.set(true);
-            Err(DesktopHostError::GnomeExtensionMissing)
-        });
-        assert!(presence_ran.get());
-        assert!(matches!(
-            result,
-            Err(DesktopHostError::GnomeExtensionMissing)
-        ));
-    }
+    use crate::PixelRect;
 
     #[test]
     fn quit_is_requested_by_a_close_or_a_dead_connection() {
@@ -1010,53 +762,6 @@ mod tests {
         assert!(diff.added.is_empty());
         assert_eq!(diff.updated.len(), 1);
         assert_eq!(diff.updated[0].device_name, "DP-1");
-    }
-
-    #[test]
-    fn close_before_global_remove_retires_only_the_closed_output() {
-        let mut first = monitor("DP-1", 0, 1920);
-        first.handle = 1;
-        let mut second = monitor("DP-2", 1920, 3840);
-        second.handle = 2;
-        let previous = vec![first.clone(), second.clone()];
-        let mut closed = HashSet::new();
-        let mut current = previous.clone();
-        exclude_closed_outputs(&mut closed, [first.handle], &mut current);
-        let (baseline, diff) = topology_diff(&previous, current, None);
-        assert_eq!(diff.removed, ["DP-1"]);
-        assert_eq!(baseline, [second.clone()]);
-
-        let mut still_advertised = previous;
-        exclude_closed_outputs(&mut closed, [], &mut still_advertised);
-        assert_eq!(still_advertised, baseline);
-
-        let mut removed = vec![second.clone()];
-        exclude_closed_outputs(&mut closed, [], &mut removed);
-        assert!(closed.is_empty());
-
-        first.handle = 3;
-        let mut reconnected = vec![first.clone(), second];
-        exclude_closed_outputs(&mut closed, [], &mut reconnected);
-        let (_, diff) = topology_diff(&baseline, reconnected, None);
-        assert_eq!(diff.added, [first]);
-    }
-
-    #[test]
-    fn replaced_layer_output_is_removed_before_it_is_added_again() {
-        let previous = [monitor("DP-1", 0, 1920), monitor("DP-2", 1920, 3840)];
-        let mut replacement = previous[0].clone();
-        replacement.handle = 42;
-        let current = vec![replacement.clone(), previous[1].clone()];
-        let mut first_poll = current.clone();
-        assert!(defer_replaced_outputs(&previous, &mut first_poll));
-        let (baseline, diff) = topology_diff(&previous, first_poll, None);
-        assert_eq!(diff.removed, ["DP-1"]);
-        assert!(diff.added.is_empty());
-        let mut next_poll = current;
-        assert!(!defer_replaced_outputs(&baseline, &mut next_poll));
-        let (_, diff) = topology_diff(&baseline, next_poll, None);
-        assert_eq!(diff.added, [replacement]);
-        assert!(diff.removed.is_empty());
     }
 
     #[test]
@@ -1109,8 +814,8 @@ mod tests {
 
     /// Protocol smoke test, without attaching a renderer or mapping the wallpaper.
     #[test]
-    #[ignore = "needs a running wlr-layer-shell compositor (WAYLAND_DISPLAY)"]
-    fn layer_shell_host_configures_target_and_restarts() {
+    #[ignore = "needs a running Plasma wallpaper plugin (WAYLAND_DISPLAY)"]
+    fn plasma_host_configures_target_and_restarts() {
         let monitors = crate::enumerate_monitors().expect("enumerate outputs");
         assert!(!monitors.is_empty(), "no outputs");
         for monitor in &monitors {
@@ -1120,7 +825,7 @@ mod tests {
             };
             for _ in 0..2 {
                 let mut host = DesktopHost::new(config.clone()).expect("host");
-                assert_eq!(host.embed_target().mode, EmbeddingMode::WlrLayerShell);
+                assert_eq!(host.embed_target().mode, EmbeddingMode::Plasma);
                 assert_eq!(host.windows().len(), 1);
                 let window = &host.windows()[0];
                 assert_eq!(window.monitor().device_name, monitor.device_name);
@@ -1136,8 +841,8 @@ mod tests {
     /// Maps one temporary background surface. Click and release on the exposed blue
     /// wallpaper during the diagnostic; no foreground applications are targeted.
     #[test]
-    #[ignore = "manual input on an isolated or live layer-shell desktop"]
-    fn layer_shell_pointer_click_and_release() {
+    #[ignore = "manual input on an isolated or live Plasma desktop"]
+    fn plasma_pointer_click_and_release() {
         use crate::PausePolicy;
         use smithay_client_toolkit::shm::slot::SlotPool;
         use wayland_client::protocol::wl_shm;
@@ -1154,10 +859,7 @@ mod tests {
             ..DesktopHostConfig::default()
         })
         .expect("host");
-        assert!(matches!(
-            host.embed_target().mode,
-            EmbeddingMode::WlrLayerShell | EmbeddingMode::Plasma
-        ));
+        assert!(matches!(host.embed_target().mode, EmbeddingMode::Plasma));
         let window = &host.windows()[0];
         let (width, height) = window.physical_size();
         let mut pool = SlotPool::new(
@@ -1217,7 +919,7 @@ mod tests {
     /// `FRAME_PAUSE_SECONDS` seconds (default 10). `FRAME_PAUSE_RULES` is a comma-separated
     /// list of `name=pause|keep|mute` app rules.
     #[test]
-    #[ignore = "diagnostic: needs a compositor, see docs/linux/GNOME.md"]
+    #[ignore = "diagnostic: needs the Plasma wallpaper plugin"]
     fn print_pause_states() {
         use crate::{AppPauseRule, AppRuleBehavior, PausePolicy};
         let seconds = std::env::var("FRAME_PAUSE_SECONDS")

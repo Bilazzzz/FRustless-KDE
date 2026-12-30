@@ -28,11 +28,6 @@ const MUSIC_MANIFEST_JSON: &str = r#"{
 /// (`%LOCALAPPDATA%\frustless-kde\music` on Windows, XDG data home on Linux).
 #[must_use]
 pub fn music_wallpaper_dir() -> PathBuf {
-    #[cfg(not(target_os = "linux"))]
-    let base = std::env::var_os("LOCALAPPDATA")
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir);
-    #[cfg(target_os = "linux")]
     let base = crate::linux_paths::data_home().unwrap_or_else(std::env::temp_dir);
     base.join("frustless-kde").join("music")
 }

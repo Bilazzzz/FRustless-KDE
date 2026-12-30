@@ -1412,66 +1412,6 @@ html[dir="rtl"] .import-menu { transform-origin: top left; }
 }
 .upd-notes-box li { color: var(--text-primary); }
 
-.upd-progress-card {
-  padding: 13px 14px;
-  border-radius: 7px;
-  background: rgba(15, 18, 22, 0.72);
-  border: 1px solid color-mix(in srgb, var(--accent) 32%, var(--stroke-subtle));
-  display: flex;
-  flex-direction: column;
-  gap: 9px;
-}
-.upd-progress-card[hidden] { display: none; }
-.upd-progress-top {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 10px;
-}
-.upd-progress-stage {
-  font-size: 12.5px;
-  font-weight: 500;
-  color: var(--text-primary);
-}
-.upd-progress-pct {
-  font-family: var(--font-mono);
-  font-variant-numeric: tabular-nums;
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--accent);
-}
-.upd-progress-track {
-  position: relative;
-  width: 100%;
-  height: 4px;
-  border-radius: 2px;
-  background: rgba(255, 255, 255, 0.1);
-  overflow: hidden;
-}
-.upd-progress-fill {
-  height: 100%;
-  width: 0%;
-  border-radius: 2px;
-  background: var(--accent);
-  transition: width 110ms linear;
-}
-.upd-progress-fill.is-indeterminate {
-  width: 34% !important;
-  animation: upd-indeterminate 1.25s ease-in-out infinite;
-}
-@keyframes upd-indeterminate {
-  0% { transform: translateX(-110%); }
-  100% { transform: translateX(320%); }
-}
-.upd-progress-meta {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  font-size: 11.5px;
-  font-variant-numeric: tabular-nums;
-  color: var(--text-tertiary);
-}
-
 .upd-error-box {
   padding: 10px 12px;
   border-radius: 6px;

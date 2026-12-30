@@ -1,13 +1,4 @@
-//! Live test: a scene wallpaper that starts paused still paints one frame on every monitor.
-//!
-//! Ignored by default. Run it in an isolated shell, whose system bus is private; the test starts
-//! `linux/scripts/dbus-mock-system.py` there to report a low battery:
-//!
-//! ```sh
-//! linux/scripts/headless-gnome.sh start paused --monitor 1920x1080 --monitor 1280x720
-//! linux/scripts/headless-gnome.sh run paused -- cargo test -p frame-tools --test linux_paused_start -- --ignored
-//! linux/scripts/headless-gnome.sh stop paused
-//! ```
+//! Start paused on two monitors in a disposable Plasma session with a private test system bus only.
 
 #![cfg(target_os = "linux")]
 
@@ -53,7 +44,7 @@ fn attaches(trace: &Path) -> (HashSet<String>, usize) {
 }
 
 #[test]
-#[ignore = "needs the isolated headless GNOME shell with two monitors"]
+#[ignore = "needs a Plasma test desktop with two monitors"]
 fn a_scene_started_on_battery_paints_every_monitor() {
     let runtime = std::env::var("XDG_RUNTIME_DIR").expect("XDG_RUNTIME_DIR");
     let system_bus = std::env::var("DBUS_SYSTEM_BUS_ADDRESS").expect("private system bus");

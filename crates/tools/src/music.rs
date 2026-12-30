@@ -15,12 +15,12 @@ use frame_audio::{
 };
 use frame_desktop_host::{
     DesktopHost, DesktopHostConfig, FullscreenPauseScope, PausePolicy, SurfaceCompositionHint,
-    SystemTrayIcon, TrayCommand, enable_per_monitor_dpi_awareness, trim_process_working_set,
+    SystemTrayIcon, TrayCommand, trim_process_working_set,
 };
 use frame_render::{
-    GpuContext, GpuContextConfig, GpuPowerProfile, GraphicsBackendPreference, MusicBackdropStyle,
-    MusicControlButton, MusicRenderConfig, MusicRenderer, MusicVisualizerStyle, RenderError,
-    SceneMonitorSurface, SurfaceAcquireFailure,
+    GpuContext, GpuContextConfig, GpuPowerProfile, MusicBackdropStyle, MusicControlButton,
+    MusicRenderConfig, MusicRenderer, MusicVisualizerStyle, RenderError, SceneMonitorSurface,
+    SurfaceAcquireFailure,
 };
 use frame_scene::{AppSettings, MusicWallpaperConfig};
 
@@ -225,7 +225,6 @@ fn resolve_music_config(
 
 /// Runs the native low-power Now Playing / Music wallpaper behind desktop icons.
 pub(crate) fn cmd_run_music(args: &[String]) -> Result<(), String> {
-    let dpi_status = enable_per_monitor_dpi_awareness();
     let settings = AppSettings::load_or_default(&AppSettings::default_path()).unwrap_or_default();
     let (source_filter, exclude_browsers, render_cfg) = resolve_music_config(args, &settings.music);
 
@@ -240,7 +239,6 @@ pub(crate) fn cmd_run_music(args: &[String]) -> Result<(), String> {
     let high_perf = has_flag(args, "--high-perf") || settings.high_perf_gpu;
     let stop_flag = install_ctrlc_flag()?;
     // SAFETY: a worker runs one command and has started no thread yet (the handler above waits).
-    #[cfg(target_os = "linux")]
     unsafe {
         crate::linux::leave_nvidia_asleep(high_perf);
     }
@@ -255,18 +253,9 @@ pub(crate) fn cmd_run_music(args: &[String]) -> Result<(), String> {
         crate::build_pause_policy(&settings, scope)
     };
 
-    let presentation_flag = parse_str_flag(args, "--presentation");
     let backend_flag = parse_str_flag(args, "--backend");
     let backend = crate::phase4b::resolve_graphics_backend(backend_flag, settings.graphics_api)?;
-    let explicit_hwnd_or_vulkan = matches!(
-        presentation_flag.map(str::to_ascii_lowercase).as_deref(),
-        Some("hwnd")
-    ) || backend == GraphicsBackendPreference::Vulkan;
-    let composition_hint = if explicit_hwnd_or_vulkan {
-        SurfaceCompositionHint::LayeredChild
-    } else {
-        SurfaceCompositionHint::DirectCompositionChild
-    };
+    let composition_hint = SurfaceCompositionHint::LayeredChild;
 
     let mut host = DesktopHost::new(DesktopHostConfig {
         composition_hint,
@@ -279,8 +268,6 @@ pub(crate) fn cmd_run_music(args: &[String]) -> Result<(), String> {
     })
     .map_err(|e| crate::host_error(e, parse_str_flag(args, "--monitor")))?;
     let mut transition = crate::transition::Transition::show(args, &host);
-    let dx12_presentation =
-        crate::phase4b::resolve_dx12_presentation(presentation_flag, host.embed_target().mode)?;
 
     let gpu_cfg = GpuContextConfig {
         backend,
@@ -289,7 +276,6 @@ pub(crate) fn cmd_run_music(args: &[String]) -> Result<(), String> {
         } else {
             GpuPowerProfile::LowPower
         },
-        dx12_presentation,
         allow_software_fallback: false,
     };
 
@@ -332,7 +318,6 @@ pub(crate) fn cmd_run_music(args: &[String]) -> Result<(), String> {
         render_cfg.show_progress,
         render_cfg.show_controls
     );
-    println!("DPI          : {dpi_status:?}");
     println!("Host Mode    : {:?}", host.embed_target().mode);
     if let Some(ref bundle) = bundle_opt {
         println!(
@@ -641,7 +626,7 @@ pub(crate) fn cmd_run_music(args: &[String]) -> Result<(), String> {
             windows_revealed = true;
         }
         // Linux windows map with their first frame, so the ready event waits for it.
-        if !ready_signaled && (rendered_frames > 0 || cfg!(windows)) {
+        if !ready_signaled && (rendered_frames > 0) {
             ready_signaled = true;
             if let Some(ev_name) = ready_event {
                 frame_desktop_host::signal_named_event(ev_name);

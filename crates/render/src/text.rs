@@ -1145,9 +1145,6 @@ fn korean_fallback_font() -> Option<&'static LazyFont> {
     static FALLBACK: OnceLock<Option<LazyFont>> = OnceLock::new();
     FALLBACK
         .get_or_init(|| {
-            #[cfg(not(target_os = "linux"))]
-            let path = system_font_path(&[r"C:\Windows\Fonts\malgun.ttf"])?;
-            #[cfg(target_os = "linux")]
             let path = system_font_path(&["NotoSansKR-Regular.otf"])?;
             let settings = FontSettings {
                 collection_index: 0,
@@ -1179,9 +1176,6 @@ fn symbol_fallback_font() -> Option<&'static LazyFont> {
     static FALLBACK: OnceLock<Option<LazyFont>> = OnceLock::new();
     FALLBACK
         .get_or_init(|| {
-            #[cfg(not(target_os = "linux"))]
-            let path = system_font_path(&[r"C:\Windows\Fonts\seguisym.ttf"])?;
-            #[cfg(target_os = "linux")]
             let path = system_font_path(&["NotoSansSymbols2-Regular.ttf", "DejaVuSans.ttf"])?;
             let settings = FontSettings {
                 collection_index: 0,
@@ -1197,17 +1191,6 @@ fn cjk_fallback_font() -> Option<&'static LazyFont> {
     static FALLBACK: OnceLock<Option<LazyFont>> = OnceLock::new();
     FALLBACK
         .get_or_init(|| {
-            #[cfg(not(target_os = "linux"))]
-            let path = system_font_path(&[
-                r"C:\Windows\Fonts\msyh.ttc",
-                r"C:\Windows\Fonts\msyh.ttf",
-                r"C:\Windows\Fonts\simhei.ttf",
-                r"C:\Windows\Fonts\meiryo.ttc",
-                r"C:\Windows\Fonts\malgun.ttf",
-                r"C:\Windows\Fonts\YuGothR.ttc",
-                r"C:\Windows\Fonts\segoeui.ttf",
-            ])?;
-            #[cfg(target_os = "linux")]
             let path = system_font_path(&[
                 "NotoSansCJK-Regular.ttc",
                 "NotoSansSC-Regular.otf",
@@ -1634,73 +1617,7 @@ impl<'a> GlyphRun<'a> {
     }
 }
 
-#[cfg(not(target_os = "linux"))]
-pub(crate) fn load_system_font_candidates(candidates: &[&str]) -> Option<Vec<u8>> {
-    for path in candidates {
-        if let Ok(bytes) = std::fs::read(path) {
-            return Some(bytes);
-        }
-    }
-    None
-}
-
-/// The file in the Windows font folder for `name`. Scenes name an installed font as
-/// `systemfont_consolas`, after the family and not after its file; other names are file names.
-#[cfg(not(target_os = "linux"))]
-fn windows_font_file(name: &str) -> String {
-    let Some(family) = name.strip_prefix("systemfont_") else {
-        return name.to_string();
-    };
-    let file = match family {
-        "comicsansms" => "comic.ttf",
-        "consolas" => "consola.ttf",
-        "couriernew" => "cour.ttf",
-        "cambria" => "cambria.ttc",
-        "sansserif" => "micross.ttf",
-        "timesnewroman" => "times.ttf",
-        "trebuchetms" => "trebuc.ttf",
-        other => return format!("{other}.ttf"),
-    };
-    file.to_string()
-}
-
-#[cfg(not(target_os = "linux"))]
-fn load_font_bytes(assets: &SceneAssetSource, font_path: Option<&str>) -> Result<Vec<u8>, String> {
-    if let Some(rel) = font_path {
-        if let Some(bytes) = assets.read_bytes(rel) {
-            return Ok(bytes);
-        }
-        if let Some(file_name) = Path::new(rel).file_name().and_then(|name| name.to_str()) {
-            let file_name = windows_font_file(file_name);
-            let win_candidate = Path::new(r"C:\Windows\Fonts").join(file_name);
-            if let Ok(bytes) = std::fs::read(&win_candidate) {
-                return Ok(bytes);
-            }
-        }
-    }
-    if let Some(bytes) = load_system_font_candidates(&[
-        r"C:\Windows\Fonts\segoeui.ttf",
-        r"C:\Windows\Fonts\arial.ttf",
-        r"C:\Windows\Fonts\consola.ttf",
-    ]) {
-        return Ok(bytes);
-    }
-    Err(format!(
-        "could not locate requested font `{}` or Windows system fallback font",
-        font_path.unwrap_or("<default>")
-    ))
-}
-
-#[cfg(not(target_os = "linux"))]
-fn system_font_path(candidates: &[&str]) -> Option<PathBuf> {
-    candidates
-        .iter()
-        .map(PathBuf::from)
-        .find(|path| path.is_file())
-}
-
 /// Where Arch, Debian/Ubuntu and Fedora keep the fallback fonts; avoids a fontconfig dependency.
-#[cfg(target_os = "linux")]
 const LINUX_FONT_DIRS: [&str; 14] = [
     "/usr/share/fonts/TTF",
     "/usr/share/fonts/truetype/dejavu",
@@ -1718,7 +1635,6 @@ const LINUX_FONT_DIRS: [&str; 14] = [
     "/usr/share/fonts/truetype/wqy",
 ];
 
-#[cfg(target_os = "linux")]
 fn system_font_path(candidates: &[&str]) -> Option<PathBuf> {
     candidates.iter().find_map(|name| {
         LINUX_FONT_DIRS
@@ -1728,7 +1644,6 @@ fn system_font_path(candidates: &[&str]) -> Option<PathBuf> {
     })
 }
 
-#[cfg(target_os = "linux")]
 pub(crate) fn load_system_font_candidates(candidates: &[&str]) -> Option<Vec<u8>> {
     let font_dirs = LINUX_FONT_DIRS.map(Path::new);
     candidates
@@ -1736,7 +1651,6 @@ pub(crate) fn load_system_font_candidates(candidates: &[&str]) -> Option<Vec<u8>
         .find_map(|name| read_system_font(&font_dirs, name))
 }
 
-#[cfg(target_os = "linux")]
 fn load_font_bytes(assets: &SceneAssetSource, font_path: Option<&str>) -> Result<Vec<u8>, String> {
     if let Some(rel) = font_path
         && let Some(bytes) = assets.read_bytes(rel)
@@ -1762,7 +1676,6 @@ fn load_font_bytes(assets: &SceneAssetSource, font_path: Option<&str>) -> Result
     ))
 }
 
-#[cfg(target_os = "linux")]
 fn read_system_font(dirs: &[&Path], font_ref: &str) -> Option<Vec<u8>> {
     // Font references in scene files may contain Windows path separators.
     let file_name = font_ref.rsplit(['/', '\\']).next()?;
@@ -1770,7 +1683,7 @@ fn read_system_font(dirs: &[&Path], font_ref: &str) -> Option<Vec<u8>> {
         .find_map(|dir| std::fs::read(dir.join(file_name)).ok())
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(test)]
 #[test]
 fn cjk_collection_loads_real_glyphs_on_demand() {
     let Some(path) = system_font_path(&["NotoSansCJK-Regular.ttc"]) else {
@@ -1792,7 +1705,7 @@ fn cjk_collection_loads_real_glyphs_on_demand() {
     assert!(Arc::ptr_eq(&both, &font.for_text("生死")));
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(test)]
 #[test]
 fn system_font_lookup_accepts_windows_style_virtual_path() {
     let unique = std::time::SystemTime::now()
@@ -1807,67 +1720,7 @@ fn system_font_lookup_accepts_windows_style_virtual_path() {
     assert_eq!(bytes, Some(b"requested".to_vec()));
 }
 
-#[cfg(all(test, windows))]
-#[test]
-fn cjk_date_text_rasterizes_glyphs_via_system_fallback_even_with_latin_primary_font() {
-    let Some(latin_bytes) = load_system_font_candidates(&[
-        r"C:\Windows\Fonts\segoeui.ttf",
-        r"C:\Windows\Fonts\arial.ttf",
-    ]) else {
-        return;
-    };
-    let font = Font::from_bytes(latin_bytes, FontSettings::default()).expect("latin font");
-    // Only assert CJK fallback pixels when a CJK system font is installed on the host.
-    if cjk_fallback_font().is_none() {
-        return;
-    }
-    let cfg = TextLayerConfig {
-        initial_text: String::new(),
-        box_size: [512.0, 128.0],
-        padding: 0.0,
-        point_size: 16.0,
-        align_h: TextAlignH::Left,
-        align_v: TextAlignV::Top,
-        max_width: None,
-        max_rows: None,
-        use_ellipsis: false,
-        opaque_background: false,
-        bg_color: [0.0; 3],
-    };
-    let mut rgba = vec![0u8; 512 * 128 * 4];
-    rasterize_text_rgba(&font, &cfg, "2026年12月22日 星期二", 512, 128, &mut rgba);
-    let non_zero_alpha = rgba
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .filter(|px| px[3] > 20)
-        .count();
-    assert!(
-        non_zero_alpha > 200,
-        "expected CJK fallback glyphs to paint visible pixels, got {non_zero_alpha}"
-    );
-}
-
-#[cfg(all(test, windows))]
-#[test]
-fn a_moon_sign_with_a_variation_selector_draws_one_glyph() {
-    assert_eq!(drawable("\u{263E}\u{FE0E}"), "\u{263E}");
-    let Some(bytes) = load_system_font_candidates(&[r"C:\Windows\Fonts\arial.ttf"]) else {
-        return;
-    };
-    let font = Font::from_bytes(bytes, FontSettings::default()).expect("latin font");
-    if symbol_fallback_font().is_none() {
-        return;
-    }
-    let fallbacks = fallbacks_for(&font, "\u{263E}");
-    assert!(
-        fallbacks
-            .iter()
-            .any(|f| f.lookup_glyph_index('\u{263E}') != 0)
-    );
-}
-
-#[cfg(all(test, any(windows, target_os = "linux")))]
+#[cfg(test)]
 #[test]
 fn ellipsis_reserves_the_selected_glyph_and_fits_part_of_a_word() {
     let Some(bytes) =
@@ -1908,7 +1761,7 @@ fn ellipsis_reserves_the_selected_glyph_and_fits_part_of_a_word() {
     assert_eq!(show(&cfg, "Title midnight"), "Title");
 }
 
-#[cfg(all(test, any(windows, target_os = "linux")))]
+#[cfg(test)]
 #[test]
 fn partial_label_uploads_match_full_rasterization() {
     let Some(bytes) =
@@ -1987,7 +1840,7 @@ fn partial_label_uploads_match_full_rasterization() {
     }
 }
 
-#[cfg(all(test, any(windows, target_os = "linux")))]
+#[cfg(test)]
 #[test]
 fn transparent_mask_matches_rgba_coverage() {
     let Some(bytes) =
@@ -2024,43 +1877,4 @@ fn transparent_mask_matches_rgba_coverage() {
                 .eq(rgba.as_chunks::<4>().0.iter().map(|px| px[3]))
         );
     }
-}
-
-#[cfg(all(test, windows))]
-#[test]
-fn large_text_as_wide_as_it_measures_stays_on_one_line() {
-    let Some(bytes) = load_system_font_candidates(&[r"C:\Windows\Fonts\arial.ttf"]) else {
-        return;
-    };
-    let font = Font::from_bytes(bytes, FontSettings::default()).expect("latin font");
-    let cfg = TextLayerConfig {
-        initial_text: String::new(),
-        box_size: [64.0, 64.0],
-        padding: 0.0,
-        point_size: 136.0,
-        align_h: TextAlignH::Center,
-        align_v: TextAlignV::Center,
-        max_width: None,
-        max_rows: None,
-        use_ellipsis: false,
-        opaque_background: false,
-        bg_color: [0.0; 3],
-    };
-    let (width, height) = measure_unwrapped_text(&font, &cfg, "26 DEC 2026");
-    // As wide as the measure says: a second line would not fit and would leave the middle empty.
-    let (width, height) = (width.ceil() as u32 + 1, height.ceil() as u32 + 1);
-    let mut rgba = vec![0u8; (width * height * 4) as usize];
-    rasterize_text_rgba(&font, &cfg, "26 DEC 2026", width, height, &mut rgba);
-    let drawn_in_columns = |from: u32, to: u32| {
-        (0..height).any(|y| (from..to).any(|x| rgba[((y * width + x) * 4 + 3) as usize] > 200))
-    };
-    // On one line the text reaches both sides; wrapped, its lines are centred and shorter.
-    assert!(
-        drawn_in_columns(0, width / 16),
-        "the first digit is at the left"
-    );
-    assert!(
-        drawn_in_columns(width - width / 16, width),
-        "the last digit is at the right"
-    );
 }

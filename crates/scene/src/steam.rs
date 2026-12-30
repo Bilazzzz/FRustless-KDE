@@ -49,12 +49,10 @@ pub fn parse_steam_library_paths(vdf_content: &str) -> Vec<PathBuf> {
     for line in vdf_content.lines() {
         let trimmed = line.trim();
         let tokens = extract_quoted_tokens(trimmed);
-        #[cfg(target_os = "linux")]
         let is_legacy_path = tokens.len() >= 2
             && tokens[0].parse::<u32>().is_ok()
             && Path::new(&tokens[1]).is_absolute();
-        #[cfg(not(target_os = "linux"))]
-        let is_legacy_path = false;
+
         if tokens.len() >= 2 && (tokens[0].eq_ignore_ascii_case("path") || is_legacy_path) {
             let unescaped = tokens[1].replace("\\\\", "\\");
             if !unescaped.is_empty() {
@@ -98,97 +96,6 @@ fn extract_quoted_tokens(line: &str) -> Vec<String> {
     tokens
 }
 
-/// Reads a `REG_SZ` string value from the Windows Registry via `RegGetValueW` (read-only,
-/// no open handle to leak).
-#[cfg(windows)]
-fn read_registry_sz(
-    root: windows::Win32::System::Registry::HKEY,
-    subkey: &str,
-    value_name: &str,
-) -> Option<String> {
-    use windows::Win32::Foundation::ERROR_SUCCESS;
-    use windows::Win32::System::Registry::{RRF_RT_REG_SZ, RegGetValueW};
-    use windows::core::PCWSTR;
-
-    let subkey_w: Vec<u16> = subkey.encode_utf16().chain(std::iter::once(0)).collect();
-    let value_w: Vec<u16> = value_name
-        .encode_utf16()
-        .chain(std::iter::once(0))
-        .collect();
-    let mut byte_len: u32 = 0;
-
-    // SAFETY: `subkey_w` and `value_w` are NUL-terminated UTF-16 buffers; `pvdata` is `None`
-    // so `RegGetValueW` only queries the required byte length into `byte_len`.
-    let status = unsafe {
-        RegGetValueW(
-            root,
-            PCWSTR(subkey_w.as_ptr()),
-            PCWSTR(value_w.as_ptr()),
-            RRF_RT_REG_SZ,
-            None,
-            None,
-            Some(&mut byte_len),
-        )
-    };
-    if status != ERROR_SUCCESS || byte_len < 2 {
-        return None;
-    }
-
-    let word_len = (byte_len as usize).div_ceil(2);
-    let mut buf: Vec<u16> = vec![0u16; word_len];
-    let mut actual_bytes = (buf.len() * 2) as u32;
-    // SAFETY: `buf` has capacity `actual_bytes` bytes and is valid for writes by `RegGetValueW`.
-    let status2 = unsafe {
-        RegGetValueW(
-            root,
-            PCWSTR(subkey_w.as_ptr()),
-            PCWSTR(value_w.as_ptr()),
-            RRF_RT_REG_SZ,
-            None,
-            Some(buf.as_mut_ptr().cast()),
-            Some(&mut actual_bytes),
-        )
-    };
-    if status2 != ERROR_SUCCESS {
-        return None;
-    }
-    let nul_pos = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
-    let s = String::from_utf16_lossy(&buf[..nul_pos]).trim().to_string();
-    if s.is_empty() { None } else { Some(s) }
-}
-
-/// Discovers Steam installation directories from Windows Registry (`HKCU` and `HKLM`).
-#[cfg(windows)]
-fn discover_registry_steam_roots() -> Vec<PathBuf> {
-    use windows::Win32::System::Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
-
-    let queries = [
-        (HKEY_CURRENT_USER, r"Software\Valve\Steam", "SteamPath"),
-        (
-            HKEY_LOCAL_MACHINE,
-            r"SOFTWARE\WOW6432Node\Valve\Steam",
-            "InstallPath",
-        ),
-        (HKEY_LOCAL_MACHINE, r"SOFTWARE\Valve\Steam", "InstallPath"),
-    ];
-    let mut roots = Vec::new();
-    for (root, subkey, val) in queries {
-        if let Some(raw) = read_registry_sz(root, subkey, val) {
-            // Valve's HKCU `SteamPath` often uses forward slashes (`c:/program files (x86)/steam`).
-            let normalized = PathBuf::from(raw.replace('/', "\\"));
-            if !roots.contains(&normalized) {
-                roots.push(normalized);
-            }
-        }
-    }
-    roots
-}
-
-#[cfg(not(any(windows, target_os = "linux")))]
-fn discover_registry_steam_roots() -> Vec<PathBuf> {
-    Vec::new()
-}
-
 /// Auto-detects the user's local Steam Wallpaper Engine installation by checking:
 ///
 /// 1. Optional `STEAM_PATH` environment variable,
@@ -215,37 +122,10 @@ fn candidate_steam_roots() -> Vec<PathBuf> {
         }
     };
 
-    #[cfg(not(target_os = "linux"))]
-    if let Ok(env_root) = std::env::var("STEAM_PATH")
-        && !env_root.trim().is_empty()
-    {
-        push_unique(PathBuf::from(env_root.trim().replace('/', "\\")));
-    }
-    #[cfg(target_os = "linux")]
     if let Some(env_root) = std::env::var_os("STEAM_PATH").filter(|s| !s.is_empty()) {
         push_unique(PathBuf::from(env_root));
     }
-    #[cfg(not(target_os = "linux"))]
-    for reg_root in discover_registry_steam_roots() {
-        push_unique(reg_root);
-    }
-    #[cfg(not(target_os = "linux"))]
-    for default_root in [
-        r"C:\Program Files (x86)\Steam",
-        r"C:\Program Files\Steam",
-        r"D:\Steam",
-        r"D:\SteamLibrary",
-        r"E:\Steam",
-        r"E:\SteamLibrary",
-        r"F:\Steam",
-        r"F:\SteamLibrary",
-        r"G:\Steam",
-        r"G:\SteamLibrary",
-    ] {
-        push_unique(PathBuf::from(default_root));
-    }
 
-    #[cfg(target_os = "linux")]
     for root in crate::linux_paths::steam_roots() {
         push_unique(root);
     }
@@ -300,7 +180,6 @@ fn resolve_steam_roots(candidate_steam_roots: Vec<PathBuf>) -> Option<WallpaperE
     None
 }
 
-#[cfg(target_os = "linux")]
 pub(crate) fn library_scan_paths(
     explicit_override: Option<&Path>,
 ) -> (Option<PathBuf>, Option<PathBuf>) {
@@ -316,7 +195,6 @@ pub(crate) fn library_scan_paths(
     }
 }
 
-#[cfg(target_os = "linux")]
 fn scan_paths_with_assets_override(
     assets: &Path,
     mut roots: Vec<PathBuf>,
@@ -344,15 +222,7 @@ fn scan_paths_with_assets_override(
 }
 
 fn same_path(a: &Path, b: &Path) -> bool {
-    #[cfg(target_os = "linux")]
-    {
-        a == b
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        a.to_string_lossy()
-            .eq_ignore_ascii_case(&b.to_string_lossy())
-    }
+    a == b
 }
 
 /// Resolves the Wallpaper Engine `assets/` directory using:
@@ -371,9 +241,7 @@ fn existing_assets_override(explicit_override: Option<&Path>) -> Option<PathBuf>
     {
         return Some(dir.to_path_buf());
     }
-    #[cfg(not(target_os = "linux"))]
-    let env_dir = std::env::var("FRAME_WE_ASSETS").ok().map(PathBuf::from);
-    #[cfg(target_os = "linux")]
+
     let env_dir = std::env::var_os("FRAME_WE_ASSETS").map(PathBuf::from);
     env_dir.filter(|p| p.is_dir())
 }
@@ -382,7 +250,6 @@ fn existing_assets_override(explicit_override: Option<&Path>) -> Option<PathBuf>
 mod tests {
     use super::*;
 
-    #[cfg(target_os = "linux")]
     #[test]
     fn resolves_linux_libraries_from_vdf() {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);

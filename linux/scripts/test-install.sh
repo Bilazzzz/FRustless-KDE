@@ -27,7 +27,7 @@ for name in manager worker web; do printf 'stub' >"$tmp/$name"; done
 export FRAME_UI_BIN=$tmp/manager FRAME_TOOLS_BIN=$tmp/worker FRAME_WEB_BIN=$tmp/web
 mkdir -p "$tmp/src/linux"
 cp install.sh Cargo.toml THIRD_PARTY_NOTICES.txt "$tmp/src/"
-cp -R linux/{packaging,plasma,gnome-shell-extension,*.desktop,install-local.sh} "$tmp/src/linux/"
+cp -R linux/{packaging,plasma,*.desktop,install-local.sh} "$tmp/src/linux/"
 mkdir -p "$tmp/src/crates/ui/assets"
 cp crates/ui/assets/logo.png "$tmp/src/crates/ui/assets/"
 cd "$tmp/src"

@@ -11,6 +11,16 @@ use super::worker::memory_kib;
 #[derive(Clone, Copy, Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Resources {
+    #[serde(flatten)]
+    workers: Reading,
+    total: Reading,
+}
+
+#[derive(Clone, Copy, Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Reading {
+    processes: usize,
+    decoder_pct: Option<f64>,
     pub cpu_pct: Option<f64>,
     pub gpu_pct: Option<f64>,
     pub ram_mib: Option<f64>,
@@ -19,7 +29,7 @@ pub(crate) struct Resources {
 
 #[derive(Default)]
 pub(crate) struct Sampler {
-    previous: Option<(Instant, Counters)>,
+    previous: Option<(Instant, Snapshot)>,
     reading: Option<Resources>,
     roots: Vec<u32>,
 }
@@ -52,17 +62,28 @@ impl Sampler {
         {
             return;
         }
-        let counters = Counters::read(&self.roots);
+        let counters = Snapshot::read(&self.roots);
         let previous = self
             .previous
             .as_ref()
             .map(|(at, last)| (now.duration_since(*at), last));
-        let reading = counters.resources(previous);
-        tracing::debug!(
-            ?reading,
-            elapsed_us = now.elapsed().as_micros(),
-            "worker resource sample"
-        );
+        let reading = Resources {
+            workers: counters
+                .workers
+                .resources(previous.map(|(dt, old)| (dt, &old.workers))),
+            total: counters
+                .total
+                .resources(previous.map(|(dt, old)| (dt, &old.total))),
+        };
+        // Off by default. No timer, PID list, paths or counter reads beyond the
+        // visible manager's normal sample. Only aggregate numbers reach stderr.
+        static TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if *TRACE.get_or_init(|| {
+            std::env::var_os("FRAME_TRACE_RESOURCES").as_deref() == Some(std::ffi::OsStr::new("1"))
+        }) && let Ok(json) = serde_json::to_string(&reading)
+        {
+            eprintln!("resource_sample_us={} {json}", now.elapsed().as_micros());
+        }
         self.reading = Some(reading);
         self.previous = Some((now, counters));
     }
@@ -93,8 +114,17 @@ fn total_cpu_ticks(mut stat: impl BufRead) -> Option<u64> {
 
 /// Only look below our workers. A WebKit helper may be spawned by a non-leader thread.
 fn descendants(roots: &[u32]) -> Vec<u32> {
-    let mut pids = roots.to_owned();
-    let mut next = 0;
+    let mut pids = Vec::new();
+    for &pid in roots {
+        if !pids.contains(&pid) {
+            pids.push(pid);
+        }
+    }
+    collect_children(&mut pids, 0);
+    pids
+}
+
+fn collect_children(pids: &mut Vec<u32>, mut next: usize) {
     while let Some(&pid) = pids.get(next) {
         next += 1;
         let Ok(tasks) = fs::read_dir(format!("/proc/{pid}/task")) else {
@@ -113,10 +143,32 @@ fn descendants(roots: &[u32]) -> Vec<u32> {
             }
         }
     }
-    pids
 }
 
-#[derive(Default)]
+struct Snapshot {
+    workers: Counters,
+    total: Counters,
+}
+
+impl Snapshot {
+    fn read(roots: &[u32]) -> Self {
+        // Walk once, including workers not parented directly by this manager.
+        // Worker descendants are queued first; subsequent walks stop at seen PIDs.
+        let mut pids = descendants(roots);
+        let boundary = pids.len();
+        let workers = Counters::read(&pids);
+        let mut total = workers.clone();
+        let manager = std::process::id();
+        if !pids.contains(&manager) {
+            pids.push(manager);
+            collect_children(&mut pids, boundary);
+            total.add_processes(&pids[boundary..]);
+        }
+        Self { workers, total }
+    }
+}
+
+#[derive(Clone, Default)]
 struct Counters {
     total_ticks: Option<u64>,
     ticks: BTreeMap<(u32, u64), u64>,
@@ -125,8 +177,9 @@ struct Counters {
     clients: BTreeMap<(String, u64), Client>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Client {
+    decoder_ns: Option<u64>,
     gfx_ns: Option<u64>,
     resident_bytes: Option<u64>,
 }
@@ -150,15 +203,20 @@ impl Counters {
                 .and_then(|f| total_cpu_ticks(BufReader::new(f))),
             ..Self::default()
         };
-        for pid in descendants(roots) {
+        out.add_processes(roots);
+        out
+    }
+
+    fn add_processes(&mut self, pids: &[u32]) {
+        for &pid in pids {
             let Ok(stat) = fs::read_to_string(format!("/proc/{pid}/stat")) else {
                 continue;
             };
             if let Some((start, ticks)) = cpu_ticks(&stat) {
-                out.ticks.insert((pid, start), ticks);
+                self.ticks.insert((pid, start), ticks);
             }
             if let Some(kib) = memory_kib(pid) {
-                *out.ram_kib.get_or_insert(0) += kib;
+                *self.ram_kib.get_or_insert(0) += kib;
             }
             let proc = std::path::PathBuf::from(format!("/proc/{pid}"));
             let Ok(fds) = fs::read_dir(proc.join("fd")) else {
@@ -168,11 +226,10 @@ impl Counters {
                 if fs::read_link(fd.path()).is_ok_and(|p| p.starts_with("/dev/dri"))
                     && let Ok(info) = fs::read_to_string(proc.join("fdinfo").join(fd.file_name()))
                 {
-                    out.add_client(&info);
+                    self.add_client(&info);
                 }
             }
         }
-        out
     }
 
     fn add_client(&mut self, info: &str) {
@@ -189,6 +246,11 @@ impl Counters {
                         .strip_suffix("ns")
                         .and_then(|s| s.trim_end().parse().ok());
                 }
+                "drm-engine-dec" => {
+                    client.decoder_ns = value
+                        .strip_suffix("ns")
+                        .and_then(|s| s.trim_end().parse().ok());
+                }
                 "drm-resident-vram" | "drm-resident-local0" => {
                     client.resident_bytes = resident_bytes(value)
                 }
@@ -200,8 +262,9 @@ impl Counters {
         }
     }
 
-    fn resources(&self, previous: Option<(Duration, &Self)>) -> Resources {
-        let mut out = Resources {
+    fn resources(&self, previous: Option<(Duration, &Self)>) -> Reading {
+        let mut out = Reading {
+            processes: self.ticks.len(),
             ram_mib: self.ram_kib.map(|kb| kb as f64 / 1024.),
             vram_mib: self
                 .clients
@@ -209,7 +272,7 @@ impl Counters {
                 .filter_map(|c| c.resident_bytes)
                 .reduce(u64::saturating_add)
                 .map(|b| b as f64 / 1048576.),
-            ..Resources::default()
+            ..Reading::default()
         };
         if let Some((elapsed, old)) = previous.filter(|(d, _)| !d.is_zero()) {
             // Don't report a fake zero on the first observation or a counter reset.
@@ -223,12 +286,15 @@ impl Counters {
                     let capacity = self.total_ticks?.checked_sub(old.total_ticks?)?;
                     (capacity != 0).then(|| 100. * delta.min(capacity) as f64 / capacity as f64)
                 });
-            out.gpu_pct = self
-                .clients
-                .iter()
-                .filter_map(|(key, c)| c.gfx_ns?.checked_sub(old.clients.get(key)?.gfx_ns?))
-                .reduce(u64::saturating_add)
-                .map(|delta| per_sec * delta as f64 / 1e9);
+            let utilization = |engine: fn(&Client) -> Option<u64>| {
+                self.clients
+                    .iter()
+                    .filter_map(|(key, c)| engine(c)?.checked_sub(engine(old.clients.get(key)?)?))
+                    .reduce(u64::saturating_add)
+                    .map(|delta| per_sec * delta as f64 / 1e9)
+            };
+            out.gpu_pct = utilization(|c| c.gfx_ns);
+            out.decoder_pct = utilization(|c| c.decoder_ns);
         }
         out
     }
@@ -250,7 +316,7 @@ mod tests {
         };
         old.ticks.insert((1, 1), 10);
         old.ticks.insert((2, 4), 10);
-        old.add_client("drm-client-id: 1\ndrm-engine-gfx: 123 ns");
+        old.add_client("drm-client-id: 1\ndrm-engine-gfx: 123 ns\ndrm-engine-dec: 0 ns");
         let mut new = Counters {
             total_ticks: Some(3400),
             ..Counters::default()
@@ -258,12 +324,13 @@ mod tests {
         new.ticks.insert((1, 1), 10 + 60);
         new.ticks.insert((2, 5), 300);
         for _ in 0..2 {
-            new.add_client("drm-client-id: 1\ndrm-engine-gfx: 500000123 ns\ndrm-engine-dec: 9999 ns\ndrm-resident-vram: 1024 KiB");
+            new.add_client("drm-client-id: 1\ndrm-engine-gfx: 500000123 ns\ndrm-engine-dec: 250000000 ns\ndrm-resident-vram: 1024 KiB");
         }
         new.add_client("drm-client-id: 1\ndrm-pdev: 0000:02:00.0\ndrm-resident-local0: 2097152");
         let delta = new.resources(Some((Duration::from_secs(2), &old)));
         assert_eq!(delta.cpu_pct, Some(2.5));
         assert_eq!(delta.gpu_pct, Some(25.));
+        assert_eq!(delta.decoder_pct, Some(12.5));
         assert_eq!(delta.vram_mib, Some(3.));
         assert!(old.resources(None).vram_mib.is_none());
         assert!(
@@ -322,6 +389,11 @@ mod tests {
         sampler.refresh(roots.into_iter());
         let first = sampler.cached(roots.into_iter()).unwrap();
         assert_eq!(at, sampler.previous.as_ref().unwrap().0);
+        assert_eq!(first.workers.processes, 1);
+        assert!(first.total.processes >= 2);
+        assert!(first.total.ram_mib > first.workers.ram_mib);
+        assert_eq!(descendants(&[child.id(), child.id()]), vec![child.id()]);
+        let first = first.workers;
         assert!(first.ram_mib.is_some() && first.cpu_pct.is_none() && first.gpu_pct.is_none());
         assert!(sampler.cached([123, 456].into_iter()).is_none());
         sampler.reset();

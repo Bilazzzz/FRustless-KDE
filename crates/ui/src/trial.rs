@@ -126,13 +126,6 @@ pub fn seconds_left(deadline: Instant, now: Instant) -> u64 {
 /// The folder for downloads being tried.
 #[must_use]
 pub fn trial_root() -> PathBuf {
-    #[cfg(windows)]
-    let base = std::env::var_os("LOCALAPPDATA")
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir)
-        .join("frustless-kde")
-        .join("cache");
-    #[cfg(not(windows))]
     let base = frame_scene::linux_paths::cache_home()
         .unwrap_or_else(std::env::temp_dir)
         .join("frustless-kde");

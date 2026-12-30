@@ -5,8 +5,7 @@
 #
 # --profile dev gives a quick unoptimized package for testing (default: release).
 # See common.sh for the environment variables. DEB_MAINTAINER overrides the Maintainer field.
-# The package has no maintainer scripts: it changes no user setting, and the GNOME Shell
-# extension stays disabled until the user enables it.
+# The package has no maintainer scripts: it changes no user setting.
 
 set -euo pipefail
 # shellcheck source=common.sh
@@ -76,15 +75,13 @@ Architecture: amd64
 Maintainer: $MAINTAINER
 Installed-Size: $(du -sk --exclude=DEBIAN "$ROOT" | cut -f1)
 Depends: $depends
-Recommends: mesa-vulkan-drivers | vulkan-icd, va-driver-all, mesa-va-drivers, yt-dlp, ffmpeg, gnome-shell-extension-appindicator, libgtk-layer-shell0, libpulse0, gstreamer1.0-plugins-good, gstreamer1.0-plugins-bad, gstreamer1.0-libav
+Recommends: mesa-vulkan-drivers | vulkan-icd, va-driver-all, mesa-va-drivers, yt-dlp, ffmpeg, libpulse0, gstreamer1.0-plugins-good, gstreamer1.0-plugins-bad, gstreamer1.0-libav
 Section: utils
 Priority: optional
 Homepage: https://github.com/Bilazzzz/FRustless-KDE
 Description: animated wallpapers for KDE Plasma 6 on Wayland
  Includes the Plasma wallpaper and native Qt Wayland pointer plugin.
  Plays scene, video, GIF, image, Live2D, stream and web wallpapers behind the desktop icons.
- Includes the GNOME Shell extension that GNOME sessions need. Enable it with
- "gnome-extensions enable $EXT_UUID" after logging in again.
 CONTROL
 chmod 644 "$ROOT/DEBIAN/control" "$ROOT/DEBIAN/md5sums"
 

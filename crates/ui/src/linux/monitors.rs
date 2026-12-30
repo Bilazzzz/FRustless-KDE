@@ -1,13 +1,10 @@
-//! Which workers to run while saved monitors are unplugged, and the Mutter
-//! `org.gnome.Mutter.DisplayConfig` `MonitorsChanged` signal that says when to look again.
+//! Map saved outputs onto connected Plasma displays. Listen to GTK Wayland events
+//! rather than starting a thread for a foreign desktop bus.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use zbus::blocking::{Connection, MessageIterator};
-
-const DISPLAY_CONFIG: &str = "org.gnome.Mutter.DisplayConfig";
 static CHANGED: AtomicBool = AtomicBool::new(false);
 
 /// The worker key to start for `key`, or `None` to skip it. An absent saved default monitor
@@ -70,36 +67,20 @@ pub(crate) fn plan_shared_worker(
     }
 }
 
-fn listen() -> zbus::Result<()> {
-    let connection = Connection::session()?;
-    let rule = zbus::MatchRule::builder()
-        .msg_type(zbus::message::Type::Signal)
-        .interface(DISPLAY_CONFIG)?
-        .member("MonitorsChanged")?
-        .build();
-    for message in MessageIterator::for_match_rule(rule, &connection, Some(16))? {
-        message?;
-        CHANGED.store(true, Ordering::Release);
-        crate::window::wake_main_loop();
-    }
-    Ok(())
+fn changed() {
+    CHANGED.store(true, Ordering::Release);
+    crate::window::wake_main_loop();
 }
 
-/// Listens for monitor changes on a background thread. Without Mutter nothing is reported.
+/// GDK dispatches these on the manager's GTK thread, including when in the tray.
 pub(crate) fn watch() {
-    // Also here because this is a start-up call of the window process that runs before any
-    // preview is decoded.
-    super::process::release_large_buffers();
-    let spawned = std::thread::Builder::new()
-        .name("frame-monitors".into())
-        .spawn(|| {
-            if let Err(err) = listen() {
-                tracing::debug!("monitor changes are not reported: {err}");
-            }
-        });
-    if let Err(err) = spawned {
-        tracing::warn!("could not watch for monitor changes: {err}");
-    }
+    static WATCH: std::sync::Once = std::sync::Once::new();
+    WATCH.call_once(|| {
+        if let Some(display) = gtk::gdk::Display::default() {
+            display.connect_monitor_added(|_, _| changed());
+            display.connect_monitor_removed(|_, _| changed());
+        }
+    });
 }
 
 /// Returns `true` once after a change was reported.

@@ -751,21 +751,6 @@ impl AppSettings {
         self.wallpaper_cache && self.pause_free_memory
     }
 
-    /// Returns the default per-user configuration path.
-    #[must_use]
-    #[cfg(not(target_os = "linux"))]
-    pub fn default_path() -> PathBuf {
-        if let Ok(appdata) = std::env::var("APPDATA")
-            && !appdata.trim().is_empty()
-        {
-            return PathBuf::from(appdata)
-                .join("frustless-kde")
-                .join("settings.json");
-        }
-        PathBuf::from("frustless-kde-settings.json")
-    }
-
-    #[cfg(target_os = "linux")]
     #[must_use]
     pub fn default_path() -> PathBuf {
         crate::linux_paths::config_home()
@@ -1345,32 +1330,17 @@ fn normalize_exe_name(raw: &str) -> String {
     }
     // Linux program names have no suffix. A `.exe` from an older rule or a Wine program is
     // dropped; matching ignores it there.
-    #[cfg(target_os = "linux")]
-    return base.strip_suffix(".exe").unwrap_or(&base).to_string();
-    #[cfg(not(target_os = "linux"))]
-    if base.ends_with(".exe") {
-        base
-    } else {
-        format!("{base}.exe")
-    }
+    base.strip_suffix(".exe").unwrap_or(&base).to_string()
 }
 
 fn normalize_playlist_item(path: &str) -> String {
-    #[cfg(target_os = "linux")]
-    {
-        normalize_wallpaper_key(Path::new(path))
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        path.trim().replace('\\', "/").to_ascii_lowercase()
-    }
+    normalize_wallpaper_key(Path::new(path))
 }
 
 /// Normalizes a filesystem path into a lookup key, preserving native path casing on Linux.
 #[must_use]
 pub fn normalize_wallpaper_key(path: &Path) -> String {
     let raw = path.to_string_lossy();
-    #[cfg(target_os = "linux")]
     {
         let trimmed = raw.trim_end_matches('/');
         if trimmed.is_empty() && raw.starts_with('/') {
@@ -1378,11 +1348,6 @@ pub fn normalize_wallpaper_key(path: &Path) -> String {
         } else {
             trimmed.to_string()
         }
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let trimmed = raw.trim().trim_end_matches(['\\', '/']).replace('\\', "/");
-        trimmed.to_ascii_lowercase()
     }
 }
 
@@ -1452,7 +1417,6 @@ mod tests {
         assert_eq!(loaded, cfg);
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
     fn preserves_linux_wallpaper_path_identity() {
         let mut cfg = AppSettings::default();
@@ -1614,23 +1578,17 @@ mod tests {
 
         assert_eq!(cfg.display_mode, "span");
         assert_eq!(cfg.app_rules.len(), 2);
-        #[cfg(not(target_os = "linux"))]
-        assert_eq!(cfg.app_rules[0].exe_name, "chrome.exe");
-        #[cfg(target_os = "linux")]
+
         assert_eq!(cfg.app_rules[0].exe_name, "chrome");
         assert_eq!(cfg.app_rules[0].action, AppRuleAction::KeepRunning);
-        #[cfg(not(target_os = "linux"))]
-        assert_eq!(cfg.app_rules[1].exe_name, "vlc.exe");
-        #[cfg(target_os = "linux")]
+
         assert_eq!(cfg.app_rules[1].exe_name, "vlc");
         assert_eq!(cfg.app_rules[1].action, AppRuleAction::Mute);
 
         let disp = cfg.display_override_for_path(wp);
         assert_eq!(disp.alignment, "contain");
         assert!((disp.playback_speed - 2.0).abs() < 1e-5);
-        #[cfg(not(target_os = "linux"))]
-        assert_eq!(cfg.playlists[0].items, vec!["c:/wp/a", "c:/wp/b"]);
-        #[cfg(target_os = "linux")]
+
         assert_eq!(
             cfg.playlists[0].items,
             vec![r"C:\WP\A", "c:/wp/a", "c:/wp/b"]

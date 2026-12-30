@@ -100,12 +100,7 @@ impl UiApp {
                 &[("version", version)],
             );
             // Nobody sees a toast while the window is closed: say it from the tray instead.
-            #[cfg(windows)]
-            if self.session.is_none()
-                && let Some(tray) = &self.tray
-            {
-                tray.notify("frustless-kde", &message);
-            }
+
             toast = Some(UiToast {
                 kind: "info".into(),
                 message,

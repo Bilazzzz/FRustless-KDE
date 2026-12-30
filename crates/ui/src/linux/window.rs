@@ -18,16 +18,14 @@ use gtk::prelude::*;
 use serde::Serialize;
 use webkit2gtk::{CacheModel, SettingsExt, WebContextExt, WebViewExt};
 use wry::http::Request;
-use wry::{
-    RequestAsyncResponder, Theme, WebView, WebViewBuilder, WebViewBuilderExtUnix, WebViewExtUnix,
-};
+use wry::{RequestAsyncResponder, WebView, WebViewBuilder, WebViewBuilderExtUnix, WebViewExtUnix};
 
 use crate::i18n::tr_or;
 use crate::instance::ActivateEvent;
 use crate::protocol::{APP_LOGO_PNG, PreviewRegistry, serve_ui_request};
 
 /// Wayland `app_id` of the manager window. It matches the packaged desktop file and deliberately
-/// differs from the wallpaper surfaces' id, so the GNOME extension leaves this window alone.
+/// differs from the wallpaper surfaces' id, so KWin can distinguish the manager.
 pub const APP_ID: &str = "io.github.Bilazzzz.frustless_kde.Manager";
 
 const MIN_WINDOW_WIDTH: i32 = 960;
@@ -59,18 +57,6 @@ pub enum WindowSyncEvent {
     VisibleSized(u32, u32),
 }
 
-/// Stand-in for the Windows OLE apartment guard: hooks tray clicks up to the main loop.
-pub struct ComApartmentGuard;
-
-impl ComApartmentGuard {
-    /// Makes D-Bus tray commands wake [`wait_for_ui_messages_or_event`].
-    #[must_use]
-    pub fn init_sta() -> Self {
-        frame_desktop_host::set_tray_wake_handler(wake_main_loop);
-        Self
-    }
-}
-
 /// Interrupts a main-loop wait from any thread.
 pub(crate) fn wake_main_loop() {
     glib::MainContext::default().wakeup();
@@ -94,6 +80,7 @@ impl UiWindow {
     pub fn new(title: &str, width: i32, height: i32) -> Result<Self, String> {
         glib::set_prgname(Some(APP_ID));
         gtk::init().map_err(|e| format!("GTK could not open a display: {e}"))?;
+        crate::linux::monitors::watch();
         gtk::gdk::set_program_class(APP_ID);
         if let Some(settings) = gtk::Settings::default() {
             settings.set_gtk_application_prefer_dark_theme(true);
@@ -533,58 +520,6 @@ fn build_dark_mode_accent(r: f32, g: f32, b: f32) -> WindowsAccentPalette {
         text_on_accent: text_on_accent.to_string(),
     }
 }
-
-/// Accepts the WebView2-only builder options so shared code compiles unchanged; the dark theme
-/// comes from GTK.
-pub trait WebViewBuilderCompat: Sized {
-    /// No-op.
-    fn with_theme(self, theme: Theme) -> Self {
-        let _ = theme;
-        self
-    }
-    /// No-op.
-    fn with_https_scheme(self, enabled: bool) -> Self {
-        let _ = enabled;
-        self
-    }
-    /// No-op: Chromium switches do not apply to WebKitGTK.
-    fn with_additional_browser_args<S: Into<String>>(self, args: S) -> Self {
-        drop(args.into());
-        self
-    }
-    /// No-op: WebKitGTK has no browser accelerator keys to disable.
-    fn with_browser_accelerator_keys(self, enabled: bool) -> Self {
-        let _ = enabled;
-        self
-    }
-    /// No-op: [`UiWindow::build_webview`] suppresses the context menu unless devtools are on.
-    fn with_default_context_menus(self, enabled: bool) -> Self {
-        let _ = enabled;
-        self
-    }
-}
-
-impl WebViewBuilderCompat for WebViewBuilder<'_> {}
-
-/// Mirror of the WebView2 memory hint.
-#[derive(Debug, Clone, Copy)]
-pub enum MemoryUsageLevel {
-    /// Window visible.
-    Normal,
-    /// Window hidden.
-    Low,
-}
-
-/// Accepts the WebView2 memory hint on WebKitGTK.
-pub trait WebViewCompat {
-    /// No-op: closing the window destroys the web view, which frees its memory.
-    fn set_memory_usage_level(&self, level: MemoryUsageLevel) -> wry::Result<()> {
-        let _ = level;
-        Ok(())
-    }
-}
-
-impl WebViewCompat for WebView {}
 
 #[cfg(test)]
 mod tests {

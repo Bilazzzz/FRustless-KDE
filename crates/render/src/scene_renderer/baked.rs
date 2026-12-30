@@ -88,37 +88,7 @@ pub(super) fn cache_background(
         unreachable!()
     };
     let cached = TargetSize::of(rt).allocate(gpu, "scene-static-filter");
-    for (stage, buffer) in [
-        (&filter.vs_uniforms, &filter.vs_ubo),
-        (&filter.fs_uniforms, &filter.fs_ubo),
-    ] {
-        let Some(buffer) = buffer else {
-            continue;
-        };
-        let mut bytes = vec![0; stage.buffer_size.max(16) as usize];
-        for u in &stage.uniforms {
-            let offset = u.offset as usize;
-            match u.name.as_str() {
-                "g_ModelViewProjectionMatrix" => {
-                    write_bytes(&mut bytes, offset, layer.local_ortho.as_bytes())
-                }
-                "g_TexelSize" => write_f32s(
-                    &mut bytes,
-                    offset,
-                    &[
-                        1.0 / layer.rt_size[0].max(1.0),
-                        1.0 / layer.rt_size[1].max(1.0),
-                    ],
-                ),
-                _ => {
-                    if let Some(value) = material_value(u, &filter.constants) {
-                        write_json_uniform(&mut bytes, offset, &u.glsl_type, value);
-                    }
-                }
-            }
-        }
-        gpu.queue().write_buffer(buffer, 0, &bytes);
-    }
+    set_filter_uniforms(gpu, &filter, layer.local_ortho, layer.rt_size);
     let mut encoder = gpu
         .device()
         .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
@@ -156,4 +126,98 @@ pub(super) fn cache_background(
         source = ?filter.textures[0].texture_size, result = ?cached.texture_size,
         "Baked static filter at layer resolution"
     );
+}
+
+fn set_filter_uniforms(gpu: &GpuContext, filter: &CompiledPass, mvp: Mat4, rt_size: [f32; 2]) {
+    for (stage, buffer) in [
+        (&filter.vs_uniforms, &filter.vs_ubo),
+        (&filter.fs_uniforms, &filter.fs_ubo),
+    ] {
+        let Some(buffer) = buffer else {
+            continue;
+        };
+        let mut bytes = vec![0; stage.buffer_size.max(16) as usize];
+        for u in &stage.uniforms {
+            let offset = u.offset as usize;
+            match u.name.as_str() {
+                "g_ModelViewProjectionMatrix" => write_bytes(&mut bytes, offset, mvp.as_bytes()),
+                "g_Texture0Resolution" => write_f32s(
+                    &mut bytes,
+                    offset,
+                    &filter
+                        .textures
+                        .first()
+                        .map_or([1.0; 4], |tex| tex.we_resolution_vec4()),
+                ),
+                "g_TexelSize" => write_f32s(
+                    &mut bytes,
+                    offset,
+                    &[1.0 / rt_size[0].max(1.0), 1.0 / rt_size[1].max(1.0)],
+                ),
+                _ => {
+                    if let Some(value) = material_value(u, &filter.constants) {
+                        write_json_uniform(&mut bytes, offset, &u.glsl_type, value);
+                    }
+                }
+            }
+        }
+        gpu.queue().write_buffer(buffer, 0, &bytes);
+    }
+}
+
+/// A complete reusable prefix already proves private targets, producer order,
+/// and no live source (except text, excluded here). Bake only unconditionally
+/// invariant NDC filters. The final draw still sees live scene transforms and
+/// all its original input bindings. Dropping the prefix frees the source and
+/// every intermediate that is not also an input of that final draw.
+pub(super) fn cache_chain(gpu: &GpuContext, layer: &mut PreparedLayer, quad: &wgpu::Buffer) {
+    let n = layer.reusable.len;
+    if n < 2
+        || n + 1 != layer.passes.len()
+        || layer.fullscreen
+        || layer.text_source.is_some()
+        || layer.is_billboard_sprite
+        || !layer.switched_effects.is_empty()
+        || layer.baked_filter
+        || !matches!(layer.passes[n].target, PassTarget::SceneOutput)
+        || !fixed_bindings(&layer.passes[n])
+        || layer.passes[n].geometry != PassGeometry::LayerQuadUnpadded
+        || !layer.passes[..n].iter().all(|pass| {
+            pass.is_effect
+                && pass.region.is_none()
+                && fixed_bindings(pass)
+                && pass.fixed_scratch_step(false)
+        })
+    {
+        return;
+    }
+    let mut encoder = gpu.device().create_command_encoder(&Default::default());
+    for filter in layer.passes.drain(..n) {
+        let PassTarget::Offscreen(rt) = &filter.target else {
+            unreachable!()
+        };
+        set_filter_uniforms(gpu, &filter, Mat4::identity(), layer.rt_size);
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("scene-static-chain"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &rt.view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            ..Default::default()
+        });
+        pass.set_pipeline(&filter.pipeline);
+        pass.set_bind_group(0, &filter.vs_bind_group, &[]);
+        pass.set_bind_group(1, &filter.fs_bind_group, &[]);
+        pass.set_vertex_buffer(0, quad.slice(..));
+        pass.draw(0..6, 0..1);
+    }
+    gpu.queue().submit([encoder.finish()]);
+    layer.baked_filter = true;
+    layer.reusable.len = 0;
+    tracing::debug!(passes = n, "Baked invariant NDC filter chain");
 }

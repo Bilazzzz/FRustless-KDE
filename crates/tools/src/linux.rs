@@ -121,7 +121,7 @@ fn monitor_listed(name: &str, available: &[&str]) -> bool {
 
 /// `frame-tools probe-desktop`: lists Wayland outputs and the shell backend a worker would use.
 ///
-/// Creating the host checks the GNOME Shell extension; its windows are never painted, so nothing
+/// Creating the host connects to the Plasma plugin; its windows are never painted, so nothing
 /// appears on screen.
 pub(crate) fn cmd_probe_desktop() -> Result<(), String> {
     for var in ["XDG_CURRENT_DESKTOP", "XDG_SESSION_TYPE", "WAYLAND_DISPLAY"] {

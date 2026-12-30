@@ -8,25 +8,12 @@
 //! automatically in `Installed`.
 
 use std::collections::BTreeSet;
-#[cfg(windows)]
-use std::ffi::c_void;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-#[cfg(windows)]
-use windows::Win32::Networking::WinHttp::{
-    WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_FLAG_SECURE, WinHttpCloseHandle, WinHttpConnect,
-    WinHttpOpen, WinHttpOpenRequest, WinHttpQueryDataAvailable, WinHttpReadData,
-    WinHttpReceiveResponse, WinHttpSendRequest,
-};
-#[cfg(windows)]
-use windows::Win32::UI::Shell::ShellExecuteW;
-#[cfg(windows)]
-use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-#[cfg(windows)]
-use windows::core::PCWSTR;
 
 const STEAM_HOST: &str = "steamcommunity.com";
 const STEAM_API_HOST: &str = "api.steampowered.com";
@@ -147,29 +134,6 @@ pub struct WorkshopPageResult {
     pub items: Vec<WorkshopItem>,
     /// Error message if the fetch failed.
     pub error: Option<String>,
-}
-
-/// RAII wrapper around a WinHTTP `HINTERNET` (`*mut c_void`) handle.
-#[cfg(windows)]
-struct OwnedWinHttp(*mut c_void);
-
-#[cfg(windows)]
-impl OwnedWinHttp {
-    fn new(ptr: *mut c_void) -> Option<Self> {
-        if ptr.is_null() { None } else { Some(Self(ptr)) }
-    }
-}
-
-#[cfg(windows)]
-impl Drop for OwnedWinHttp {
-    fn drop(&mut self) {
-        if !self.0.is_null() {
-            // SAFETY: `self.0` was returned by a `WinHttpOpen*`/`WinHttpConnect` call and owned here.
-            unsafe {
-                let _ = WinHttpCloseHandle(self.0);
-            }
-        }
-    }
 }
 
 /// Builds the Steam Community Workshop browse request path for `query`.
@@ -421,38 +385,7 @@ pub fn parse_published_file_details_json(
     })
 }
 
-/// Launches a validated `steam://` or `https://` URI using Win32 `ShellExecuteW` so the
-/// target application (Steam client or default browser) activates cleanly in the foreground.
-#[cfg(windows)]
-pub fn open_external_uri(uri: &str) -> Result<(), String> {
-    let trimmed = uri.trim();
-    if !(trimmed.starts_with("steam://") || trimmed.starts_with("https://")) {
-        return Err(format!("refusing unsupported URI scheme `{trimmed}`"));
-    }
-    let verb = encode_wide("open");
-    let target = encode_wide(trimmed);
-    // SAFETY: Valid NUL-terminated UTF-16 strings passed to `ShellExecuteW`.
-    let code = unsafe {
-        ShellExecuteW(
-            None,
-            PCWSTR::from_raw(verb.as_ptr()),
-            PCWSTR::from_raw(target.as_ptr()),
-            PCWSTR::null(),
-            PCWSTR::null(),
-            SW_SHOWNORMAL,
-        )
-        .0 as isize
-    };
-    if code <= 32 {
-        return Err(format!(
-            "ShellExecuteW failed for `{trimmed}` (code={code})"
-        ));
-    }
-    Ok(())
-}
-
 /// Launches a validated `steam://` or `https://` URI with `xdg-open` (no shell involved).
-#[cfg(target_os = "linux")]
 pub fn open_external_uri(uri: &str) -> Result<(), String> {
     crate::linux::open::open_uri(uri)
 }
@@ -659,7 +592,6 @@ impl WorkshopFolderWatcher {
     }
 }
 
-#[cfg(target_os = "linux")]
 fn winhttp_https_get(host: &str, path: &str) -> Result<String, String> {
     use crate::linux::http::{self, HttpError};
 
@@ -687,7 +619,6 @@ fn winhttp_https_get(host: &str, path: &str) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&body).into_owned())
 }
 
-#[cfg(target_os = "linux")]
 fn winhttp_https_post_form(host: &str, path: &str, form_body: &str) -> Result<String, String> {
     use crate::linux::http::{self, HttpError};
 
@@ -706,200 +637,12 @@ fn winhttp_https_post_form(host: &str, path: &str, form_body: &str) -> Result<St
 }
 
 /// Redirects may only stay on `https://steamcommunity.com`.
-#[cfg(target_os = "linux")]
 fn checked_redirect(url: &str) -> Result<(String, String), String> {
     url.strip_prefix("https://")
         .and_then(|rest| rest.strip_prefix(STEAM_HOST))
         .filter(|path| path.starts_with('/'))
         .map(|path| (STEAM_HOST.to_string(), path.to_string()))
         .ok_or_else(|| format!("refusing redirect outside Steam Community: `{url}`"))
-}
-
-#[cfg(windows)]
-fn winhttp_https_get(host: &str, path: &str) -> Result<String, String> {
-    let ua = encode_wide(concat!(
-        "frustless-kde/",
-        env!("CARGO_PKG_VERSION"),
-        " (Windows NT 10.0; Win64; x64)"
-    ));
-    let host_w = encode_wide(host);
-    let verb_w = encode_wide("GET");
-    let path_w = encode_wide(path);
-
-    // SAFETY: Standard WinHTTP session -> connection -> HTTPS request lifecycle wrapped in RAII guards.
-    let session = OwnedWinHttp::new(unsafe {
-        WinHttpOpen(
-            PCWSTR::from_raw(ua.as_ptr()),
-            WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
-            PCWSTR::null(),
-            PCWSTR::null(),
-            0,
-        )
-    })
-    .ok_or_else(|| "WinHttpOpen failed".to_string())?;
-
-    // SAFETY: `session.0` is a valid WinHTTP session handle and `host_w` is NUL-terminated UTF-16.
-    let connect = OwnedWinHttp::new(unsafe {
-        WinHttpConnect(session.0, PCWSTR::from_raw(host_w.as_ptr()), 443, 0)
-    })
-    .ok_or_else(|| format!("WinHttpConnect({host}) failed"))?;
-
-    // SAFETY: `connect.0` is a valid WinHTTP connection handle; using HTTPS (`WINHTTP_FLAG_SECURE`).
-    let request = OwnedWinHttp::new(unsafe {
-        WinHttpOpenRequest(
-            connect.0,
-            PCWSTR::from_raw(verb_w.as_ptr()),
-            PCWSTR::from_raw(path_w.as_ptr()),
-            PCWSTR::null(),
-            PCWSTR::null(),
-            std::ptr::null(),
-            WINHTTP_FLAG_SECURE,
-        )
-    })
-    .ok_or_else(|| "WinHttpOpenRequest failed".to_string())?;
-
-    // SAFETY: Sending an empty-body HTTPS GET request on our valid `request.0` handle.
-    unsafe { WinHttpSendRequest(request.0, None, None, 0, 0, 0) }
-        .map_err(|e| format!("Failed to reach Steam Workshop: {e}"))?;
-
-    // SAFETY: Waiting for response headers on our sent request handle.
-    unsafe { WinHttpReceiveResponse(request.0, std::ptr::null_mut()) }
-        .map_err(|e| format!("Steam Workshop response error: {e}"))?;
-
-    let mut body: Vec<u8> = Vec::with_capacity(128 * 1024);
-    const MAX_BODY_BYTES: usize = 4 * 1024 * 1024;
-
-    loop {
-        let mut avail: u32 = 0;
-        // SAFETY: Querying available buffered response bytes into local `avail`.
-        unsafe { WinHttpQueryDataAvailable(request.0, &mut avail) }
-            .map_err(|e| format!("WinHttpQueryDataAvailable failed: {e}"))?;
-        if avail == 0 {
-            break;
-        }
-        let to_read = (avail as usize).min(64 * 1024);
-        if body.len() + to_read > MAX_BODY_BYTES {
-            break;
-        }
-        let start = body.len();
-        body.resize(start + to_read, 0);
-        let mut read_now: u32 = 0;
-        // SAFETY: `body[start..]` has length `to_read` writable bytes.
-        unsafe {
-            WinHttpReadData(
-                request.0,
-                body[start..].as_mut_ptr().cast(),
-                to_read as u32,
-                &mut read_now,
-            )
-        }
-        .map_err(|e| format!("WinHttpReadData failed: {e}"))?;
-        body.truncate(start + read_now as usize);
-        if read_now == 0 {
-            break;
-        }
-    }
-
-    Ok(String::from_utf8_lossy(&body).into_owned())
-}
-
-#[cfg(windows)]
-fn winhttp_https_post_form(host: &str, path: &str, form_body: &str) -> Result<String, String> {
-    let ua = encode_wide(concat!(
-        "frustless-kde/",
-        env!("CARGO_PKG_VERSION"),
-        " (Windows NT 10.0; Win64; x64)"
-    ));
-    let host_w = encode_wide(host);
-    let verb_w = encode_wide("POST");
-    let path_w = encode_wide(path);
-    let headers_w = encode_wide("Content-Type: application/x-www-form-urlencoded\r\n");
-
-    // SAFETY: Standard WinHTTP session -> connection -> HTTPS POST lifecycle wrapped in RAII guards.
-    let session = OwnedWinHttp::new(unsafe {
-        WinHttpOpen(
-            PCWSTR::from_raw(ua.as_ptr()),
-            WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
-            PCWSTR::null(),
-            PCWSTR::null(),
-            0,
-        )
-    })
-    .ok_or_else(|| "WinHttpOpen failed".to_string())?;
-
-    // SAFETY: `session.0` is a valid WinHTTP session handle and `host_w` is NUL-terminated UTF-16.
-    let connect = OwnedWinHttp::new(unsafe {
-        WinHttpConnect(session.0, PCWSTR::from_raw(host_w.as_ptr()), 443, 0)
-    })
-    .ok_or_else(|| format!("WinHttpConnect({host}) failed"))?;
-
-    // SAFETY: `connect.0` is a valid WinHTTP connection handle; using HTTPS (`WINHTTP_FLAG_SECURE`).
-    let request = OwnedWinHttp::new(unsafe {
-        WinHttpOpenRequest(
-            connect.0,
-            PCWSTR::from_raw(verb_w.as_ptr()),
-            PCWSTR::from_raw(path_w.as_ptr()),
-            PCWSTR::null(),
-            PCWSTR::null(),
-            std::ptr::null(),
-            WINHTTP_FLAG_SECURE,
-        )
-    })
-    .ok_or_else(|| "WinHttpOpenRequest failed".to_string())?;
-
-    let body_bytes = form_body.as_bytes();
-    let header_slice = &headers_w[..headers_w.len().saturating_sub(1)];
-    // SAFETY: Sending a valid UTF-8 form body with matching byte length and valid UTF-16 header slice.
-    unsafe {
-        WinHttpSendRequest(
-            request.0,
-            Some(header_slice),
-            Some(body_bytes.as_ptr().cast()),
-            body_bytes.len() as u32,
-            body_bytes.len() as u32,
-            0,
-        )
-    }
-    .map_err(|e| format!("Failed to reach Steam Workshop API: {e}"))?;
-
-    // SAFETY: Waiting for response headers on our sent request handle.
-    unsafe { WinHttpReceiveResponse(request.0, std::ptr::null_mut()) }
-        .map_err(|e| format!("Steam Workshop API response error: {e}"))?;
-
-    let mut body: Vec<u8> = Vec::with_capacity(16 * 1024);
-    const MAX_BODY_BYTES: usize = 512 * 1024;
-    loop {
-        let mut avail: u32 = 0;
-        // SAFETY: Querying available buffered response bytes into local `avail`.
-        unsafe { WinHttpQueryDataAvailable(request.0, &mut avail) }
-            .map_err(|e| format!("WinHttpQueryDataAvailable failed: {e}"))?;
-        if avail == 0 {
-            break;
-        }
-        let to_read = (avail as usize).min(64 * 1024);
-        if body.len() + to_read > MAX_BODY_BYTES {
-            break;
-        }
-        let start = body.len();
-        body.resize(start + to_read, 0);
-        let mut read_now: u32 = 0;
-        // SAFETY: `body[start..]` has length `to_read` writable bytes.
-        unsafe {
-            WinHttpReadData(
-                request.0,
-                body[start..].as_mut_ptr().cast(),
-                to_read as u32,
-                &mut read_now,
-            )
-        }
-        .map_err(|e| format!("WinHttpReadData failed: {e}"))?;
-        body.truncate(start + read_now as usize);
-        if read_now == 0 {
-            break;
-        }
-    }
-
-    Ok(String::from_utf8_lossy(&body).into_owned())
 }
 
 /// Parses Steam Workshop's embedded SSR JSON object (`{"eresult":1,...,"results":[...]}`).
@@ -1149,11 +892,6 @@ fn percent_encode(input: &str) -> String {
         }
     }
     out
-}
-
-#[cfg(windows)]
-fn encode_wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
 /// Resolves the default Steam Workshop `431960` root directory if Steam WE is detected.

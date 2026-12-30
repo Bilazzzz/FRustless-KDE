@@ -50,7 +50,6 @@ impl PkgEntry {
     /// Returns a relative path suitable for extraction to disk.
     pub fn safe_relative_path(&self) -> Result<PathBuf> {
         // Virtual lookup strips leading separators, but native extraction must reject them.
-        #[cfg(target_os = "linux")]
         if self.raw_path.starts_with(['/', '\\']) {
             return Err(PkgError::UnsafeEntryPath(self.raw_path.clone()));
         }
@@ -228,7 +227,6 @@ fn validate_safe_relative_path(normalized: &str) -> Result<PathBuf> {
         return Err(PkgError::UnsafeEntryPath(normalized.to_string()));
     }
     // Unix Path::components does not recognize Windows drive prefixes.
-    #[cfg(not(windows))]
     if normalized
         .as_bytes()
         .get(0..2)
@@ -321,7 +319,6 @@ mod tests {
         assert!(validate_safe_relative_path("materials/normal.tex").is_ok());
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
     fn extraction_rejects_unsafe_native_paths() {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);

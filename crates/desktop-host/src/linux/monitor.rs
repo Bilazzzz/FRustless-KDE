@@ -129,7 +129,7 @@ fn monitor_from_info(info: &OutputInfo, is_primary: bool) -> Option<MonitorInfo>
 /// Lists the compositor's outputs as monitors, in registry order.
 ///
 /// The first output is reported as primary: Wayland has no primary-output concept, and the
-/// GNOME extension refines this later.
+/// Plasma host can refine this later.
 ///
 /// # Errors
 ///

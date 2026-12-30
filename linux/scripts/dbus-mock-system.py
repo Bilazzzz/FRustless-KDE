@@ -2,8 +2,7 @@
 # Mock of the system services the wallpaper worker reads: logind (session `LockedHint`), UPower
 # (`OnBattery`) and power-profiles-daemon (`ActiveProfile`).
 #
-# Run it ONLY on a private bus that `DBUS_SYSTEM_BUS_ADDRESS` points at (`run-dbus-tests.sh`, or
-# `headless-gnome.sh run NAME -- dbus-mock-system.py`). It refuses to start otherwise.
+# Run it ONLY on a private bus that `DBUS_SYSTEM_BUS_ADDRESS` points at (`run-dbus-tests.sh`). It refuses to start otherwise.
 # `FRAME_MOCK_STUCK=1` makes UPower never answer a property read.
 #
 # Change values through `local.FRustlessKDEMockSystem.Set(s name, b on)` on `/mock`, with name

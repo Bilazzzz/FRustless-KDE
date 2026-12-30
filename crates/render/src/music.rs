@@ -7,10 +7,6 @@ use std::collections::HashMap;
 use std::mem::size_of;
 use std::time::{Duration, Instant};
 
-#[cfg(not(target_os = "linux"))]
-use fontdue::layout::{
-    CoordinateSystem, HorizontalAlign, Layout, LayoutSettings, VerticalAlign, WrapStyle,
-};
 use fontdue::{Font, FontSettings};
 use frame_audio::{
     AudioSpectrumSnapshot, MediaMetadataSnapshot, MediaPlaybackState, without_player_frame,
@@ -1172,7 +1168,6 @@ impl MusicRenderer {
             layer.cache_key = key;
             layer.scratch.resize((tw as usize) * (th as usize) * 4, 0);
             layer.scratch.fill(0);
-            #[cfg(target_os = "linux")]
             {
                 let block = crate::music_text::InfoBlock {
                     title: &title,
@@ -1187,19 +1182,7 @@ impl MusicRenderer {
                     Err(error) => tracing::warn!(%error, "track text not drawn"),
                 }
             }
-            #[cfg(not(target_os = "linux"))]
-            rasterize_info_block(
-                self.font_bold.as_ref().or(self.font_regular.as_ref()),
-                self.font_regular.as_ref(),
-                tw,
-                th,
-                &title,
-                &artist,
-                &badge,
-                acc_u8,
-                centered,
-                &mut layer.scratch,
-            );
+
             layer.upload_scratch_rgba(
                 gpu,
                 &self.overlay_bgl,
@@ -1346,105 +1329,6 @@ fn format_duration(secs: f64) -> String {
     }
 }
 
-#[cfg(not(target_os = "linux"))]
-#[allow(clippy::too_many_arguments)]
-fn rasterize_info_block(
-    bold_font: Option<&Font>,
-    reg_font: Option<&Font>,
-    width: u32,
-    height: u32,
-    title: &str,
-    artist: &str,
-    badge: &str,
-    accent_rgb: [u8; 3],
-    centered: bool,
-    out_rgba: &mut [u8],
-) {
-    let Some(reg) = reg_font.or(bold_font) else {
-        return;
-    };
-    let bold = bold_font.unwrap_or(reg);
-    let h = height as f32;
-    let badge_px = (h * 0.12).clamp(11.5, 16.5);
-    let title_px = (h * 0.34).clamp(24.0, 62.0);
-    let artist_px = (h * 0.19).clamp(15.0, 34.0);
-    let align = if centered {
-        HorizontalAlign::Center
-    } else {
-        HorizontalAlign::Left
-    };
-
-    // Eyebrow row: glowing accent status dot + tracked-out uppercase label (+0.12em).
-    let badge_y = (h * 0.05).round();
-    let dot_r = (badge_px * 0.28).max(3.2);
-    let dot_gap = dot_r * 3.1;
-    let badge_faces = Faces::new(reg, badge);
-    let badge_w = measure_tracked_text(&badge_faces, badge, badge_px, badge_px * 0.12)
-        .min((width as f32 - dot_gap - 8.0).max(8.0));
-    let eyebrow_x = if centered {
-        ((width as f32 - (dot_gap + badge_w)) * 0.5).max(0.0)
-    } else {
-        0.0
-    };
-    draw_status_dot(
-        eyebrow_x + dot_r + 1.0,
-        badge_y + badge_px * 0.58,
-        dot_r,
-        accent_rgb,
-        width,
-        height,
-        out_rgba,
-    );
-    draw_tracked_line(
-        &badge_faces,
-        badge,
-        badge_px,
-        badge_px * 0.12,
-        [244, 246, 252],
-        0.82,
-        eyebrow_x + dot_gap,
-        badge_y,
-        (width as f32 - eyebrow_x - dot_gap).max(8.0),
-        width,
-        height,
-        out_rgba,
-    );
-
-    // Song title with tight display tracking (-0.02em) and graceful ellipsis truncation.
-    let title_y = (h * 0.23).round();
-    draw_tracked_title(
-        bold,
-        title,
-        title_px,
-        -title_px * 0.020,
-        [255, 255, 255],
-        1.0,
-        align,
-        title_y,
-        width as f32,
-        width,
-        height,
-        out_rgba,
-    );
-
-    if !artist.is_empty() {
-        let artist_y = (title_y + title_px * 1.24).round();
-        draw_wrapped_line(
-            reg,
-            artist,
-            artist_px,
-            [240, 243, 250],
-            0.90,
-            align,
-            artist_y,
-            width as f32,
-            width,
-            height,
-            out_rgba,
-        );
-    }
-}
-
 fn draw_status_dot(
     cx: f32,
     cy: f32,
@@ -1469,139 +1353,6 @@ fn draw_status_dot(
             }
         }
     }
-}
-
-/// The font of a line of text with the system fonts for what it lacks, such as Japanese or Korean
-/// titles (#271).
-#[cfg(not(target_os = "linux"))]
-struct Faces<'a> {
-    primary: &'a Font,
-    fallbacks: Vec<std::sync::Arc<Font>>,
-}
-
-#[cfg(not(target_os = "linux"))]
-impl<'a> Faces<'a> {
-    fn new(primary: &'a Font, text: &str) -> Self {
-        Self {
-            primary,
-            fallbacks: crate::text::fallbacks_for(primary, text),
-        }
-    }
-
-    /// All of them, the line's own first.
-    fn all(&self) -> Vec<&Font> {
-        std::iter::once(self.primary)
-            .chain(self.fallbacks.iter().map(|font| &**font))
-            .collect()
-    }
-
-    /// The first that has `ch`, or the line's own if none does.
-    fn of(&self, ch: char) -> &Font {
-        std::iter::once(self.primary)
-            .chain(self.fallbacks.iter().map(|font| &**font))
-            .find(|font| font.lookup_glyph_index(ch) != 0)
-            .unwrap_or(self.primary)
-    }
-}
-
-#[cfg(not(target_os = "linux"))]
-fn measure_tracked_text(faces: &Faces<'_>, text: &str, px: f32, tracking: f32) -> f32 {
-    let mut w = 0.0f32;
-    let mut chars = text.chars().peekable();
-    while let Some(ch) = chars.next() {
-        w += faces.of(ch).metrics(ch, px).advance_width;
-        if chars.peek().is_some() {
-            w += tracking;
-        }
-    }
-    w
-}
-
-#[cfg(not(target_os = "linux"))]
-#[allow(clippy::too_many_arguments)]
-fn draw_tracked_line(
-    faces: &Faces<'_>,
-    text: &str,
-    px: f32,
-    tracking: f32,
-    rgb: [u8; 3],
-    opacity: f32,
-    start_x: f32,
-    y: f32,
-    max_width: f32,
-    tex_w: u32,
-    tex_h: u32,
-    out_rgba: &mut [u8],
-) {
-    let lm = faces.primary.horizontal_line_metrics(px);
-    let baseline_y = y + lm.map_or(px * 0.85, |m| m.ascent);
-    let mut pen_x = start_x;
-    let limit_x = start_x + max_width;
-    for ch in text.chars() {
-        let (metrics, bitmap) = faces.of(ch).rasterize(ch, px);
-        if pen_x + metrics.advance_width > limit_x && pen_x > start_x {
-            break;
-        }
-        blit_glyph(
-            &metrics,
-            &bitmap,
-            (pen_x + metrics.xmin as f32).round() as i32,
-            (baseline_y - metrics.height as f32 - metrics.ymin as f32).round() as i32,
-            rgb,
-            opacity,
-            tex_w as usize,
-            tex_h as usize,
-            out_rgba,
-        );
-        pen_x += metrics.advance_width + tracking;
-    }
-}
-
-#[cfg(not(target_os = "linux"))]
-#[allow(clippy::too_many_arguments)]
-fn draw_tracked_title(
-    font: &Font,
-    text: &str,
-    px: f32,
-    tracking: f32,
-    rgb: [u8; 3],
-    opacity: f32,
-    align: HorizontalAlign,
-    y: f32,
-    max_width: f32,
-    tex_w: u32,
-    tex_h: u32,
-    out_rgba: &mut [u8],
-) {
-    let faces = &Faces::new(font, text);
-    let full_w = measure_tracked_text(faces, text, px, tracking);
-    let rendered = if full_w <= max_width {
-        text.to_string()
-    } else {
-        let ell_w = font.metrics('…', px).advance_width;
-        let mut s = String::new();
-        let mut acc = 0.0f32;
-        for ch in text.chars() {
-            let cw = faces.of(ch).metrics(ch, px).advance_width + tracking;
-            if acc + cw + ell_w > max_width {
-                break;
-            }
-            s.push(ch);
-            acc += cw;
-        }
-        s.truncate(s.trim_end().len());
-        s.push('…');
-        s
-    };
-    let w = measure_tracked_text(faces, &rendered, px, tracking);
-    let start_x = match align {
-        HorizontalAlign::Center => ((max_width - w) * 0.5).max(0.0),
-        HorizontalAlign::Right => (max_width - w).max(0.0),
-        HorizontalAlign::Left => 0.0,
-    };
-    draw_tracked_line(
-        faces, &rendered, px, tracking, rgb, opacity, start_x, y, max_width, tex_w, tex_h, out_rgba,
-    );
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1652,76 +1403,6 @@ fn draw_tabular_time(
             out_rgba,
         );
         pen_x += cell_w;
-    }
-}
-
-#[cfg(not(target_os = "linux"))]
-#[allow(clippy::too_many_arguments)]
-fn draw_wrapped_line(
-    font: &Font,
-    text: &str,
-    px_size: f32,
-    rgb: [u8; 3],
-    opacity: f32,
-    align_h: HorizontalAlign,
-    y: f32,
-    max_width: f32,
-    tex_w: u32,
-    tex_h: u32,
-    out_rgba: &mut [u8],
-) {
-    if text.is_empty() || max_width < 8.0 {
-        return;
-    }
-    let faces = Faces::new(font, text);
-    let fonts = faces.all();
-    let settings = LayoutSettings {
-        x: 0.0,
-        y,
-        max_width: Some(max_width),
-        max_height: Some((px_size * 1.45).ceil()),
-        horizontal_align: align_h,
-        vertical_align: VerticalAlign::Top,
-        line_height: 1.08,
-        wrap_style: WrapStyle::Word,
-        wrap_hard_breaks: true,
-    };
-    let mut layout = Layout::new(CoordinateSystem::PositiveYDown);
-    layout.reset(&settings);
-    crate::text::append_text_with_fallback(&mut layout, &fonts, text, px_size);
-    if let Some(lines) = layout.lines()
-        && lines.len() > 1
-    {
-        let mut s: String = layout
-            .glyphs()
-            .iter()
-            .take(lines[0].glyph_end)
-            .map(|g| g.parent)
-            .collect();
-        let trimmed = s.trim_end();
-        let keep = trimmed.chars().count().saturating_sub(1);
-        s = trimmed.chars().take(keep).collect();
-        s.push('…');
-        layout.reset(&settings);
-        crate::text::append_text_with_fallback(&mut layout, &fonts, &s, px_size);
-    }
-    for glyph in layout.glyphs() {
-        if glyph.width == 0 || glyph.height == 0 {
-            continue;
-        }
-        let (metrics, bitmap) =
-            fonts[glyph.font_index].rasterize_indexed(glyph.key.glyph_index, glyph.key.px);
-        blit_glyph(
-            &metrics,
-            &bitmap,
-            glyph.x.round() as i32,
-            glyph.y.round() as i32,
-            rgb,
-            opacity,
-            tex_w as usize,
-            tex_h as usize,
-            out_rgba,
-        );
     }
 }
 
@@ -1813,26 +1494,13 @@ fn background_picture(
 
 fn load_music_fonts() -> (Option<Font>, Option<Font>) {
     // Prefer Segoe UI Semibold / Bold on Windows for crisp Apple-like editorial clarity.
-    #[cfg(not(target_os = "linux"))]
-    let reg_candidates = [
-        r"C:\Windows\Fonts\seguisb.ttf",
-        r"C:\Windows\Fonts\segoeui.ttf",
-        r"C:\Windows\Fonts\arial.ttf",
-    ];
-    #[cfg(not(target_os = "linux"))]
-    let bold_candidates = [
-        r"C:\Windows\Fonts\segoeuib.ttf",
-        r"C:\Windows\Fonts\seguisb.ttf",
-        r"C:\Windows\Fonts\arialbd.ttf",
-    ];
-    #[cfg(target_os = "linux")]
+
     let reg_candidates = [
         "DejaVuSans.ttf",
         "LiberationSans-Regular.ttf",
         "AdwaitaSans-Regular.ttf",
         "NotoSans-Regular.ttf",
     ];
-    #[cfg(target_os = "linux")]
     let bold_candidates = [
         "DejaVuSans-Bold.ttf",
         "LiberationSans-Bold.ttf",
@@ -2020,26 +1688,6 @@ const fn sampler_bgl_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[cfg(not(target_os = "linux"))]
-    #[test]
-    fn a_title_takes_each_character_from_a_font_that_has_it() {
-        let (Some(regular), _) = super::load_music_fonts() else {
-            return;
-        };
-        let title = "Ado　新時代 사랑";
-        let faces = super::Faces::new(&regular, title);
-        assert!(std::ptr::eq(faces.of('A'), &regular));
-        // Whatever fonts this machine has: none of them is passed over.
-        for ch in title.chars() {
-            let someone_has_it = faces.all().iter().any(|f| f.lookup_glyph_index(ch) != 0);
-            assert_eq!(
-                faces.of(ch).lookup_glyph_index(ch) != 0,
-                someone_has_it,
-                "{ch}"
-            );
-        }
-    }
 
     #[test]
     fn a_background_picture_is_cut_to_the_screen_and_blurred() {

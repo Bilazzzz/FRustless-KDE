@@ -14,21 +14,6 @@ use crate::error::{RenderError, Result};
 /// combined texture payload before frame 1 submits.
 const TEXTURE_UPLOAD_FLUSH_BYTES: usize = 8 * 1024 * 1024;
 
-/// DX12 swapchain presentation mechanism.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Dx12PresentationMode {
-    /// DirectComposition visual (`IDCompositionVisual`) automatically attached to the HWND.
-    /// Preferred on Windows 11 24H2 `Raised Desktop` (`WS_EX_NOREDIRECTIONBITMAP`) for
-    /// flip-model zero-redirection composition and transparency compatibility.
-    DirectCompositionVisual,
-    /// Traditional DXGI swapchain bound directly to the HWND (`CreateSwapChainForHwnd`).
-    HwndSwapchain,
-    /// Legacy D3D11 Blt-model swapchain (`DXGI_SWAP_EFFECT_DISCARD`) sharing frames zero-copy
-    /// from D3D12 (`--presentation blt`). Always copies through DWM's redirection surface and can
-    /// never promote to DirectFlip / Independent Flip (issue #30 workaround for Windows 10 NVIDIA).
-    BltSwapchain,
-}
-
 /// GPU adapter power preference.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GpuPowerProfile {
@@ -42,15 +27,10 @@ pub enum GpuPowerProfile {
 /// Graphics backend selection preference.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GraphicsBackendPreference {
-    /// DirectX 12 only (native Windows 10/11 backend supporting DirectComposition visuals).
-    Dx12,
     /// Vulkan only.
     Vulkan,
     /// Native OpenGL via EGL on Linux.
-    #[cfg(target_os = "linux")]
     OpenGl,
-    /// Prefer DX12, allow Vulkan fallback if DX12 is unavailable.
-    Dx12WithVulkanFallback,
 }
 
 /// Resource descriptors (textures and buffers in bind groups) a device can hold at once.
@@ -61,8 +41,6 @@ const MAX_NON_SAMPLER_BINDINGS: u32 = 1 << 17;
 pub struct GpuContextConfig {
     /// Graphics backend preference.
     pub backend: GraphicsBackendPreference,
-    /// DX12 swapchain presentation strategy.
-    pub dx12_presentation: Dx12PresentationMode,
     /// Preferred GPU power class.
     pub power_profile: GpuPowerProfile,
     /// Allow falling back to software rasterizer (WARP) when no hardware adapter matches.
@@ -72,11 +50,7 @@ pub struct GpuContextConfig {
 impl Default for GpuContextConfig {
     fn default() -> Self {
         Self {
-            #[cfg(windows)]
-            backend: GraphicsBackendPreference::Dx12,
-            #[cfg(not(windows))]
             backend: GraphicsBackendPreference::Vulkan,
-            dx12_presentation: Dx12PresentationMode::DirectCompositionVisual,
             power_profile: GpuPowerProfile::LowPower,
             allow_software_fallback: true,
         }
@@ -88,12 +62,10 @@ impl Default for GpuContextConfig {
 pub struct AdapterSummary {
     /// Adapter human-readable name.
     pub name: String,
-    /// Graphics backend (e.g., `Dx12`, `Vulkan`).
+    /// Graphics backend (e.g., `Vulkan`, `Gl`).
     pub backend: wgpu::Backend,
     /// Device class (`IntegratedGpu`, `DiscreteGpu`, `Cpu`, ...).
     pub device_type: wgpu::DeviceType,
-    /// Presentation strategy configured on the instance.
-    pub dx12_presentation: Dx12PresentationMode,
 }
 
 /// Shared GPU context (`wgpu::Instance`, `Adapter`, `Device`, `Queue`) serving all monitors.
@@ -108,23 +80,8 @@ pub struct GpuContext {
     upload_flush_lock: Mutex<()>,
 }
 
-/// Guard of [`GpuContext::keep_awake`].
-pub struct KeepAwake {
-    stop: Arc<AtomicBool>,
-    thread: Option<std::thread::JoinHandle<()>>,
-}
-
-impl Drop for KeepAwake {
-    fn drop(&mut self) {
-        self.stop.store(true, Ordering::Release);
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
-        }
-    }
-}
-
 impl GpuContext {
-    /// Creates a `wgpu::Instance` configured for Windows efficiency and DX12 presentation mode.
+    /// Creates a `wgpu::Instance` for native Vulkan or OpenGL.
     #[must_use]
     pub fn create_instance(config: GpuContextConfig) -> wgpu::Instance {
         Self::create_instance_with_display(config, None)
@@ -136,26 +93,9 @@ impl GpuContext {
         config: GpuContextConfig,
         display: Option<Box<dyn wgpu::wgt::WgpuHasDisplayHandle>>,
     ) -> wgpu::Instance {
-        let presentation_system = match config.dx12_presentation {
-            Dx12PresentationMode::DirectCompositionVisual => {
-                wgpu::Dx12SwapchainKind::DxgiFromVisual
-            }
-            Dx12PresentationMode::HwndSwapchain | Dx12PresentationMode::BltSwapchain => {
-                wgpu::Dx12SwapchainKind::DxgiFromHwnd
-            }
-        };
-
-        let mut backend_options = wgpu::BackendOptions::default();
-        backend_options.dx12.presentation_system = presentation_system;
-
         let backends = match config.backend {
-            GraphicsBackendPreference::Dx12 => wgpu::Backends::DX12,
             GraphicsBackendPreference::Vulkan => wgpu::Backends::VULKAN,
-            #[cfg(target_os = "linux")]
             GraphicsBackendPreference::OpenGl => wgpu::Backends::GL,
-            GraphicsBackendPreference::Dx12WithVulkanFallback => {
-                wgpu::Backends::DX12 | wgpu::Backends::VULKAN
-            }
         };
 
         let desc = wgpu::InstanceDescriptor {
@@ -169,12 +109,12 @@ impl GpuContext {
                 wgpu::InstanceFlags::default()
             },
             memory_budget_thresholds: wgpu::MemoryBudgetThresholds::default(),
-            backend_options,
+            backend_options: Default::default(),
             display,
         };
         // Concurrent headless tests can race in libvulkan while enumerating
         // instance extensions. Share the loader instance, not devices or queues.
-        #[cfg(all(test, target_os = "linux"))]
+        #[cfg(test)]
         if backends == wgpu::Backends::VULKAN && desc.display.is_none() {
             static INSTANCE: std::sync::OnceLock<wgpu::Instance> = std::sync::OnceLock::new();
             return INSTANCE.get_or_init(|| wgpu::Instance::new(desc)).clone();
@@ -252,7 +192,6 @@ impl GpuContext {
         let info = adapter.get_info();
         // force_fallback_adapter=false can still return Mesa's CPU renderer. OpenGL
         // also reports many discrete GPUs as Other: don't require a specific class.
-        #[cfg(target_os = "linux")]
         if !config.allow_software_fallback {
             let renderer = info.name.to_ascii_lowercase();
             if info.device_type == wgpu::DeviceType::Cpu
@@ -274,7 +213,6 @@ impl GpuContext {
                 )));
             }
         }
-        #[cfg(target_os = "linux")]
         if info.backend == wgpu::Backend::Gl {
             eprintln!("OpenGL (EGL) : {}", info.driver_info);
             // wgpu-hal 31 infers explicit resource bindings from compute support.
@@ -300,7 +238,6 @@ impl GpuContext {
             adapter = %info.name,
             backend = ?info.backend,
             device_type = ?info.device_type,
-            dx12_presentation = ?config.dx12_presentation,
             "initialized wgpu adapter"
         );
 
@@ -337,8 +274,7 @@ impl GpuContext {
             memory_hints: wgpu::MemoryHints::Manual {
                 // Keep small allocations in 4 MiB slabs on Vulkan. Larger render targets
                 // get dedicated allocations instead of stranding space in an 8 MiB slab.
-                suballocated_device_memory_block_size: (4 * 1024 * 1024)
-                    ..(if cfg!(target_os = "linux") { 4 } else { 8 } * 1024 * 1024),
+                suballocated_device_memory_block_size: (4 * 1024 * 1024)..(4 * 1024 * 1024),
             },
             trace: wgpu::Trace::Off,
             experimental_features: wgpu::ExperimentalFeatures::disabled(),
@@ -361,7 +297,6 @@ impl GpuContext {
                 name: info.name,
                 backend: info.backend,
                 device_type: info.device_type,
-                dx12_presentation: config.dx12_presentation,
             },
             device_lost,
             pending_upload_bytes: AtomicUsize::new(0),
@@ -413,47 +348,6 @@ impl GpuContext {
         Some(text)
     }
 
-    /// Keeps an integrated GPU busy with next to nothing until the guard is dropped.
-    ///
-    /// The Intel driver waits for the GPU inside some allocations. With the GPU idle, nobody tells
-    /// it that the work is done until the next tick of a slow timer, so loading a scene stopped for
-    /// up to 500 ms several times, at a different allocation each time (seen with a UHD 770 and
-    /// driver 32.0.101.7095). With other work going through, the wait ends at once.
-    #[must_use]
-    pub fn keep_awake(&self) -> Option<KeepAwake> {
-        let idles = cfg!(windows)
-            && self.summary.backend == wgpu::Backend::Dx12
-            && self.summary.device_type == wgpu::DeviceType::IntegratedGpu;
-        if !idles {
-            return None;
-        }
-        let (device, queue) = (self.device.clone(), self.queue.clone());
-        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("keep-awake"),
-            size: 64 * 1024,
-            usage: wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let stop = Arc::new(AtomicBool::new(false));
-        let stopped = Arc::clone(&stop);
-        let lost = Arc::clone(&self.device_lost);
-        let thread = std::thread::Builder::new()
-            .name("gpu-keep-awake".into())
-            .spawn(move || {
-                while !stopped.load(Ordering::Acquire) && !lost.load(Ordering::Acquire) {
-                    let mut encoder = device.create_command_encoder(&Default::default());
-                    encoder.clear_buffer(&buffer, 0, None);
-                    queue.submit([encoder.finish()]);
-                    std::thread::sleep(std::time::Duration::from_millis(5));
-                }
-            })
-            .ok()?;
-        Some(KeepAwake {
-            stop,
-            thread: Some(thread),
-        })
-    }
-
     /// Returns the active `wgpu::Queue`.
     #[must_use]
     pub const fn queue(&self) -> &wgpu::Queue {
@@ -467,7 +361,6 @@ impl GpuContext {
     }
 
     /// PCI vendor id of the active adapter, for decoding video on the same GPU.
-    #[cfg(target_os = "linux")]
     #[must_use]
     pub(crate) fn adapter_vendor(&self) -> u32 {
         self.adapter.get_info().vendor
@@ -612,18 +505,11 @@ impl GpuContext {
     }
 }
 
-/// Returns the swapchain present mode: `Fifo` on Windows.
-#[cfg(windows)]
-const fn present_mode(_offered: &[wgpu::PresentMode]) -> wgpu::PresentMode {
-    wgpu::PresentMode::Fifo
-}
-
 /// Returns the swapchain present mode: `Mailbox` when `offered`, else `Fifo`.
 ///
 /// Mesa's Wayland `Fifo` queues `wp_fifo_v1` / `wp_commit_timer_v1` commits, and GNOME 50 and 51
 /// can stop applying them after a monitor layout change, which leaves the window stuck. `Mailbox`
 /// queues none. The wallpaper loops pace themselves, so the frame rate stays the configured one.
-#[cfg(not(windows))]
 fn present_mode(offered: &[wgpu::PresentMode]) -> wgpu::PresentMode {
     if offered.contains(&wgpu::PresentMode::Mailbox) {
         wgpu::PresentMode::Mailbox
@@ -635,7 +521,6 @@ fn present_mode(offered: &[wgpu::PresentMode]) -> wgpu::PresentMode {
 /// A native swapchain, or a Plasma output that only accepts shared memory.
 pub enum WallpaperTarget {
     Native(wgpu::Surface<'static>),
-    #[cfg(target_os = "linux")]
     Plasma(frame_video::ShmTarget),
 }
 
@@ -643,7 +528,6 @@ impl WallpaperTarget {
     pub fn compatible_surface(&self) -> Option<&wgpu::Surface<'static>> {
         match self {
             Self::Native(surface) => Some(surface),
-            #[cfg(target_os = "linux")]
             Self::Plasma(_) => None,
         }
     }
@@ -656,7 +540,6 @@ impl WallpaperTarget {
     ) -> Result<wgpu::TextureFormat> {
         match self {
             Self::Native(surface) => Ok(gpu.build_surface_config(surface, width, height)?.format),
-            #[cfg(target_os = "linux")]
             Self::Plasma(_) => Ok(wgpu::TextureFormat::Bgra8UnormSrgb),
         }
     }
@@ -667,17 +550,10 @@ mod tests {
     use super::present_mode;
     use wgpu::PresentMode::{Fifo, Mailbox};
 
-    #[cfg(not(windows))]
     #[test]
     fn mailbox_is_used_when_the_surface_offers_it() {
         assert_eq!(present_mode(&[Fifo, Mailbox]), Mailbox);
         assert_eq!(present_mode(&[Fifo]), Fifo);
         assert_eq!(present_mode(&[]), Fifo);
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn windows_always_presents_with_fifo() {
-        assert_eq!(present_mode(&[Fifo, Mailbox]), Fifo);
     }
 }

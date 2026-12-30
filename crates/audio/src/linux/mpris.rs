@@ -29,10 +29,10 @@ use zbus::zvariant::{OwnedValue, Value};
 
 use super::{Signal, artwork};
 use crate::cover::MediaCover;
-use crate::media::{
+use crate::media_types::is_browser_source_id;
+use crate::media_types::{
     MediaMetadataSnapshot, MediaPlaybackState, MediaSourceFilter, MediaTransportCommand,
 };
-use crate::media_types::is_browser_source_id;
 
 const PREFIX: &str = "org.mpris.MediaPlayer2.";
 /// Proxy that mirrors another player and would double every entry.

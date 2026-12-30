@@ -1,7 +1,7 @@
-//! Global shortcuts through the `org.freedesktop.portal.GlobalShortcuts` portal (KDE, GNOME 48+).
+//! Global shortcuts through the `org.freedesktop.portal.GlobalShortcuts` portal on Plasma.
 //! The desktop asks the user to confirm the bindings; the preferred triggers are
-//! `Ctrl+Alt+P`, `Ctrl+Alt+M` and `Ctrl+Alt+N` as on Windows. GNOME stores a yes; the app stores
-//! a no ([`GlobalHotkeys::take_refusal`]). Without the portal shortcuts are unavailable and
+//! `Ctrl+Alt+P`, `Ctrl+Alt+M` and `Ctrl+Alt+N`; the portal remembers approval, the app records
+//! refusal ([`GlobalHotkeys::take_refusal`]). Without the portal shortcuts are unavailable and
 //! startup is not affected.
 
 use std::collections::{HashMap, VecDeque};

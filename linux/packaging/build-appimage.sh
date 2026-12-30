@@ -11,8 +11,6 @@
 #   - GPU drivers, the Vulkan loader and EGL (they must match the host's kernel and hardware).
 #   - libmpv.so.2, PipeWire/ALSA and the Wayland client libraries.
 #   - yt-dlp (optional, for stream wallpapers).
-# An AppImage also cannot install the GNOME Shell extension. GNOME users copy
-# AppDir/usr/share/gnome-shell/extensions/<uuid> to ~/.local/share/gnome-shell/extensions/.
 
 set -euo pipefail
 # shellcheck source=common.sh

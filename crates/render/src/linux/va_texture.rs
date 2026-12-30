@@ -16,8 +16,10 @@ unsafe extern "C" {
         width: c_int,
         height: c_int,
         duration: *mut f64,
+        direct: c_int,
     ) -> *mut c_void;
-    fn fr_va_at(decoder: *mut c_void, time: f64, pixels: *mut u8, len: usize) -> c_int;
+    fn fr_va_at(decoder: *mut c_void, time: f64) -> c_int;
+    fn fr_va_read(decoder: *mut c_void, pixels: *mut u8, len: usize) -> c_int;
     fn fr_va_close(decoder: *mut c_void);
 }
 struct Decoder(NonNull<c_void>, f64);
@@ -38,25 +40,34 @@ impl Decoder {
                 size.0 as i32,
                 size.1 as i32,
                 &mut duration,
+                // Only the AMD VA driver has been profiled for CPU reads. Direct
+                // mappings on other hardware can be uncached or very slow.
+                c_int::from(
+                    settings.vendor == 0x1002 && std::env::var_os("FRAME_NO_VA_DIRECT").is_none(),
+                ),
             )
         };
         Some(Self(NonNull::new(raw)?, duration))
     }
-    fn at(&mut self, time: f64, pixels: &mut [u8]) -> Result<bool, ()> {
-        // SAFETY: exclusive decoder, AVX2 checked before opening. fr_va_at
-        // checks the exact byte count and never retains our output pointer.
-        match unsafe {
-            fr_va_at(
-                self.0.as_ptr(),
-                wrap_loop_time(time, self.1),
-                pixels.as_mut_ptr(),
-                pixels.len(),
-            )
-        } {
-            1 => Ok(true),
-            0 => Ok(false),
-            _ => Err(()),
+    fn at(&mut self, time: f64, len: usize, shared: &Shared) -> Result<Option<SoftwareFrame>, ()> {
+        // SAFETY: exclusive decoder; a successful map is consumed below before
+        // any other operation on this handle. Decoder drop also releases it.
+        match unsafe { fr_va_at(self.0.as_ptr(), wrap_loop_time(time, self.1)) } {
+            1 => (),
+            0 => return Ok(None),
+            _ => return Err(()),
         }
+        // The render thread uploads the last frame while VA decodes the next.
+        // Wait until the surface is ready before looking for the returned RGBA
+        // buffer, but never block on the upload or take an unpublished frame.
+        let mut frame = shared.lock().recycle_frame.take().unwrap_or_default();
+        let pixels = frame.prepare(len);
+        // SAFETY: AVX2 checked before opening. The C side checks the exact
+        // length and neither retains the output pointer nor writes past it.
+        if unsafe { fr_va_read(self.0.as_ptr(), pixels.as_mut_ptr(), pixels.len()) } != 0 {
+            return Err(());
+        }
+        Ok(Some(frame))
     }
 }
 
@@ -94,10 +105,9 @@ pub(super) fn run(settings: &Settings, shared: &Shared, init: &SyncSender<InitRe
         return Outcome::Skip;
     };
     let len = (width * height) as usize; // width/2 * height/2 * RGBA
-    let mut frame = SoftwareFrame::default();
-    if first.at(0., frame.prepare(len)) != Ok(true) {
+    let Ok(Some(frame)) = first.at(0., len, shared) else {
         return Outcome::Skip;
-    }
+    };
     tracing::info!(width, height, "embedded video: VA-API NV12, AVX2 Lanczos-3");
     #[cfg(test)]
     {
@@ -124,6 +134,7 @@ pub(super) fn run(settings: &Settings, shared: &Shared, init: &SyncSender<InitRe
                 slot = guard;
                 if res.timed_out() && !slot.requested {
                     slot.recycle_frame = None;
+                    slot.upload = None;
                     drop(slot);
                     decoder = None;
                     slot = shared.lock();
@@ -143,7 +154,6 @@ pub(super) fn run(settings: &Settings, shared: &Shared, init: &SyncSender<InitRe
             return Outcome::Done;
         }
         let (target, sync) = (slot.target_time_sec, slot.sync_request_seq);
-        let mut frame = slot.recycle_frame.take().unwrap_or_default();
         slot.requested = false;
         drop(slot);
         if decoder.is_none() {
@@ -152,7 +162,7 @@ pub(super) fn run(settings: &Settings, shared: &Shared, init: &SyncSender<InitRe
         let Some(video) = decoder.as_mut() else {
             return Outcome::Failed;
         };
-        let Ok(changed) = video.at(target, frame.prepare(len)) else {
+        let Ok(frame) = video.at(target, len, shared) else {
             return Outcome::Failed;
         };
         let mut slot = shared.lock();
@@ -160,12 +170,10 @@ pub(super) fn run(settings: &Settings, shared: &Shared, init: &SyncSender<InitRe
         {
             slot.closed = false;
         }
-        if changed {
-            if let Some(stale) = slot.latest_frame.replace(frame) {
-                slot.recycle_frame = Some(stale);
-            }
-        } else {
-            slot.recycle_frame = Some(frame);
+        if let Some(frame) = frame
+            && let Some(stale) = slot.latest_frame.replace(frame)
+        {
+            slot.recycle_frame = Some(stale);
         }
         if slot.completed_sync_seq != sync {
             slot.completed_sync_seq = sync;

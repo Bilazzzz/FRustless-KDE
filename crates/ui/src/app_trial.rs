@@ -265,7 +265,6 @@ impl UiApp {
                 tracing::warn!("could not delete {}: {e}", dir.display());
             }
             let _ = done.send((id, result));
-            #[cfg(target_os = "linux")]
             crate::window::wake_main_loop();
         });
         self.push_trial();
@@ -341,14 +340,12 @@ impl UiApp {
         {
             tracing::warn!("could not resume the wallpapers: {e}");
         }
-        // The static Windows desktop and lock screen pictures wait for Keep (#57).
-        let mut settings = self.settings.clone();
-        settings.sync_windows_wallpaper = false;
-        settings.sync_windows_lockscreen = false;
-        self.supervisor.set_hold_static_sync(true);
-        let result =
-            self.supervisor
-                .apply_on_monitor(&target, path.clone(), Some(title.clone()), &settings);
+        let result = self.supervisor.apply_on_monitor(
+            &target,
+            path.clone(),
+            Some(title.clone()),
+            &self.settings,
+        );
         self.trial.current = Some(Trial {
             id,
             what,
@@ -406,7 +403,6 @@ impl UiApp {
         let Some(trial) = self.trial.current.take() else {
             return;
         };
-        self.supervisor.set_hold_static_sync(false);
         match trial.phase {
             Phase::Downloading { cancel } => {
                 cancel.store(true, Ordering::Release);
@@ -494,7 +490,6 @@ impl UiApp {
         {
             self.trial.doomed.extend(download.map(|d| d.dir));
         }
-        self.supervisor.set_hold_static_sync(false);
         self.restart_rotation(&target);
         self.assign_wallpaper(&target, path.clone());
         let saved = self.settings.save(&self.config_path);
@@ -504,11 +499,6 @@ impl UiApp {
             self.supervisor
                 .apply_on_monitor(&target, path, Some(title.clone()), &self.settings)
         } else {
-            self.supervisor.sync_active_static_wallpapers(
-                &self.settings,
-                self.settings.sync_windows_wallpaper,
-                self.settings.sync_windows_lockscreen,
-            );
             self.supervisor.set_paused(false, &self.settings)
         };
         self.sync_tray_tooltip();
@@ -561,7 +551,6 @@ impl UiApp {
             return;
         }
         let look = checked.elapsed() >= MONITOR_CHECK;
-        #[cfg(target_os = "linux")]
         let look = look || self.monitors_due.is_some();
         if look {
             *checked = now;
