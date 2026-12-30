@@ -3155,7 +3155,7 @@ struct PreparedLayer {
 }
 
 /// No additional textures. At load time prove which leading passes have private,
-/// single-writer targets and read only fixed assets, this layer's text, or an
+/// targets and read only fixed assets, this layer's text, or an
 /// earlier such target. At draw time compare *both* uniform blocks byte for byte.
 #[derive(Default)]
 struct ReusablePrefix {
@@ -3163,6 +3163,28 @@ struct ReusablePrefix {
     warm: Cell<bool>,
     #[cfg(test)]
     hits: Cell<usize>,
+}
+
+impl CompiledPass {
+    /// Restrict the middle of a cached ping-pong chain to fixed-size filters.
+    /// NdcQuad uses an identity MVP. `g_Scale` is a material constant unless scripted or animated.
+    fn fixed_scratch_step(&self) -> bool {
+        self.geometry == PassGeometry::NdcQuad
+            && self.deferred.is_none()
+            && self.animated_constants.is_empty()
+            && self.scripted_constants.is_empty()
+            && self
+                .vs_uniforms
+                .uniforms
+                .iter()
+                .chain(&self.fs_uniforms.uniforms)
+                .all(|u| {
+                    matches!(
+                        u.name.as_str(),
+                        "g_Texture0Resolution" | "g_Scale" | "g_ModelViewProjectionMatrix"
+                    )
+                })
+    }
 }
 
 impl PreparedLayer {
@@ -3179,9 +3201,19 @@ impl PreparedLayer {
         {
             return 0;
         }
-        let mut reads = HashMap::new();
+        // Count references and locate the last write to each private scratch target.
+        let mut targets = HashMap::new();
+        for (idx, pass) in self.passes.iter().enumerate() {
+            if let PassTarget::Offscreen(rt) = &pass.target {
+                let entry = targets.entry(Arc::as_ptr(rt)).or_insert((0, idx));
+                entry.0 += 1;
+                entry.1 = idx;
+            }
+        }
         for input in self.passes.iter().flat_map(|p| &p.textures) {
-            *reads.entry(Arc::as_ptr(input)).or_insert(0usize) += 1;
+            if let Some((refs, _)) = targets.get_mut(&Arc::as_ptr(input)) {
+                *refs += 1;
+            }
         }
         let mut sources = HashSet::new();
         if let Some((text, _)) = &self.text_source {
@@ -3192,15 +3224,23 @@ impl PreparedLayer {
             };
             sources.insert(source);
         }
+        let mut safe_len = 0;
+        let mut last_overwrite = 0;
         for (i, pass) in self.passes.iter().enumerate() {
             let PassTarget::Offscreen(target) = &pass.target else {
-                return i;
+                break;
             };
             let id = Arc::as_ptr(target);
-            // The target pool is dropped first. The sole writer and this layer's
-            // own reads must account for every remaining reference. This rejects
-            // shared scratch targets, feedback/repeated writes and external copies.
-            if Arc::strong_count(target) != 1 + reads.get(&id).copied().unwrap_or(0)
+            let (refs, last_write) = targets[&id];
+            // When A -> B -> A reuses a target, only the final A survives.
+            // Never stop within that group or start rendering halfway through it.
+            // The first writer may change (we check its UBOs before skipping it),
+            // but all following passes up to the last overwrite must be invariant.
+            if i != safe_len && !pass.fixed_scratch_step() {
+                break;
+            }
+            // Reject pooled/external targets, feedback and other indirect owners.
+            if Arc::strong_count(target) != refs
                 || !pass.pre_copies.is_empty()
                 || pass.swap.is_some()
                 || pass.switch.is_some()
@@ -3216,14 +3256,18 @@ impl PreparedLayer {
                 )
                 || pass.textures.iter().any(|t| {
                     let key = Arc::as_ptr(t);
-                    !fixed.contains(&key) && !sources.contains(&key)
+                    key == id || (!fixed.contains(&key) && !sources.contains(&key))
                 })
             {
-                return i;
+                break;
             }
             sources.insert(id);
+            last_overwrite = last_overwrite.max(last_write);
+            if i == last_overwrite {
+                safe_len = i + 1;
+            }
         }
-        self.passes.len()
+        safe_len
     }
 }
 
@@ -18867,6 +18911,75 @@ void main() {
         };
         let _other_owner = Arc::clone(rt);
         assert_eq!(layer.reusable_prefix_len(&HashSet::new()), 0);
+    }
+
+    #[test]
+    fn private_ping_pong_reuses_only_complete_invariant_groups() {
+        let gpu = headless_gpu();
+        let scene = br#"{
+            "general":{"clearcolor":"0 0 0", "orthogonalprojection":{"width":256,"height":128}},
+            "objects":[{"id":1,"name":"Label","origin":"128 64 0", "size":"240 100",
+                "pointsize":15,"text":"11:11","alpha":0.8,
+                "effects":[{"file":"effects/test.json","passes":[{},{},{},{}]}]}]
+        }"#;
+        let effect = br#"{"fbos":[{"name":"a"},{"name":"b"}],"passes":[
+            {"material":"materials/copy.json","target":"a"},
+            {"material":"materials/middle.json","target":"b","bind":[{"name":"a","index":0}]},
+            {"material":"materials/copy.json","target":"a","bind":[{"name":"b","index":0}]},
+            {"material":"materials/copy.json","bind":[{"name":"a","index":0}]}]}"#;
+        let animated = br#"uniform float g_Time;
+            uniform sampler2D g_Texture0;
+            varying vec2 v_TexCoord;
+            void main(){vec4 c=texSample2D(g_Texture0,v_TexCoord);gl_FragColor=vec4(c.r*step(1.0,g_Time),c.gba);}"#;
+        for live in [false, true] {
+            let renderer = load_test_scene(
+                &gpu,
+                &[
+                    ("scene.json", scene),
+                    ("effects/test.json", effect),
+                    (
+                        "materials/copy.json",
+                        br#"{"passes":[{"shader":"test_copy"}]}"#,
+                    ),
+                    (
+                        "materials/middle.json",
+                        br#"{"passes":[{"shader":"middle"}]}"#,
+                    ),
+                    ("shaders/test_copy.vert", FALLBACK_SPRITE_VERT_WE.as_bytes()),
+                    ("shaders/test_copy.frag", LAYER_COPY_FRAG_WE.as_bytes()),
+                    ("shaders/middle.vert", FALLBACK_SPRITE_VERT_WE.as_bytes()),
+                    (
+                        "shaders/middle.frag",
+                        if live {
+                            animated
+                        } else {
+                            LAYER_COPY_FRAG_WE.as_bytes()
+                        },
+                    ),
+                ],
+            );
+            let SceneNode::Image(layer) = &renderer.nodes[0] else {
+                panic!()
+            };
+            assert_eq!(layer.passes.len(), 5);
+            let len = if live { 1 } else { 4 };
+            assert_eq!(layer.reusable.len, len);
+            let draw = |time| renderer.render_to_rgba(&gpu, 256, 128, time, None).unwrap();
+            let first = draw(0.0);
+            let next = draw(2.0);
+            assert_eq!(first != next, live);
+            assert_eq!(layer.reusable.hits.get(), len);
+            *layer.text_source.as_ref().unwrap().1.borrow_mut() = Some("88:88".into());
+            let changed = draw(2.0);
+            assert_ne!(next, changed);
+            assert_eq!(layer.reusable.hits.get(), len);
+            assert_eq!(changed, draw(2.0));
+            let PassTarget::Offscreen(target) = &layer.passes[1].target else {
+                panic!()
+            };
+            let _shared = Arc::clone(target);
+            assert_eq!(layer.reusable_prefix_len(&HashSet::new()), 1);
+        }
     }
 
     #[test]
