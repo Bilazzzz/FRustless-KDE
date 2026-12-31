@@ -2055,6 +2055,15 @@
     const url = (wp && (wp.previewThumbUrl || wp.previewUrl)) || "";
     const layers = document.querySelectorAll("#app-backdrop i");
     if (layers.length !== 2 || state.backdropUrl === url) return;
+    // Release the old decoded preview only after its fade. A quick second
+    // selection may have made it current again before transitionend fires.
+    for (const layer of layers) {
+      layer.ontransitionend = (event) => {
+        if (event.propertyName === "opacity" && !layer.classList.contains("is-on")) {
+          layer.style.removeProperty("background-image");
+        }
+      };
+    }
     state.backdropUrl = url;
     const next = layers[0].classList.contains("is-on") ? 1 : 0;
     if (url) layers[next].style.backgroundImage = `url("${url}")`;

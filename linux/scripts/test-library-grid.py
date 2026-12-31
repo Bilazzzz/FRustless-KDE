@@ -49,6 +49,22 @@ TEST = r'''
     }
     populate(512);
     await check(512);
+    // Exercise two overlapping transitions. The current backdrop must retain
+    // the right image, the faded layer must release it, and scaling a small
+    // filter surface must still cover the whole overscan rect.
+    const active = i => window.__frameReceiveStatus({
+        workerCount: 1, activePath: '/tiles/'+i, playingPaths: ['/tiles/'+i], state:'running'
+    });
+    active(0); await sleep(150); active(1); await sleep(150); active(2);
+    await sleep(950);
+    const shown = document.querySelector('#app-backdrop .is-on');
+    const hidden = document.querySelector('#app-backdrop i:not(.is-on)');
+    if (!shown || !shown.style.backgroundImage.includes('/2.jpg') || !hidden ||
+        hidden.style.backgroundImage) throw Error('backdrop image lifetime');
+    const rect = shown.getBoundingClientRect();
+    if (Math.abs(rect.left+80)>1 || Math.abs(rect.top+80)>1 ||
+        Math.abs(rect.right-innerWidth-80)>1 || Math.abs(rect.bottom-innerHeight-80)>1)
+        throw Error('backdrop coverage');
     const metrics = document.getElementById('worker-resources');
     const push = (workerCount, resources) => window.__frameReceiveStatus({
         workerCount, resources, state:workerCount?'running':'stopped', playingPaths:[]
