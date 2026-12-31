@@ -4487,18 +4487,27 @@ impl SceneRenderer {
         // `scene.json` object index of each node. `node_doc_indices` counts only named objects
         // (dynamic-layer ordering), so it cannot be used to look objects up.
         let mut node_obj_indices: Vec<usize> = Vec::new();
-        // Layer materials can precede their lights in scene.json. Reserve only the
-        // number of uniforms that the scene can actually use.
-        let point_count = doc
-            .objects
-            .iter()
-            .filter(|o| {
-                matches!(o.light.as_deref(), Some("point" | "lpoint"))
-                    && obj_is_visible(o, &user_props)
-            })
-            .take(4)
-            .count();
+        // A material may precede its lights. Count the actual four slots, including
+        // parent visibility and the existing preference for a shadow caster in slot 0.
+        // Compile scripts later, in document order, even for lights outside the budget.
         let mut lights: Vec<SceneLight> = Vec::new();
+        let mut light_indices = [usize::MAX; 4];
+        for (idx, obj) in doc.objects.iter().enumerate() {
+            if obj.kind() == SceneObjectKind::Light
+                && let Some(light) = scene_light(obj, &obj_by_id, &user_props)
+            {
+                if lights.len() < light_indices.len() {
+                    light_indices[lights.len()] = idx;
+                    lights.push(light);
+                } else if light.cast_shadow && !lights[0].cast_shadow {
+                    light_indices[0] = idx;
+                    lights[0] = light;
+                }
+                stats.lights_loaded += 1;
+            }
+        }
+        let point_count = lights.iter().filter(|l| l.kind == LightKind::Point).count();
+        let spot_count = lights.iter().filter(|l| l.kind == LightKind::Spot).count();
         let mut sound_specs: Vec<SoundLayerSpec> = Vec::new();
         let mut sound_volume_scripts: Vec<(String, ScriptedF32)> = Vec::new();
         let mut script_engine: Option<SceneScriptEngine> = None;
@@ -5488,25 +5497,29 @@ impl SceneRenderer {
                 continue;
             }
             if obj.kind() == SceneObjectKind::Light {
-                if let Some(mut light) = scene_light(obj, &obj_by_id, &user_props) {
-                    if let Some(script) = compile_scalar_script(
-                        &mut script_engine,
-                        (ortho_w, ortho_h),
-                        &user_props,
-                        &doc.objects,
-                        obj,
-                        ("intensity", &obj.intensity, light.intensity.get()),
-                        &mut stats,
-                    ) {
-                        light.intensity.set(script.current.get());
-                        light.script = Some(script.handle);
-                    }
-                    if lights.len() < 4 {
-                        lights.push(light);
-                    } else if light.cast_shadow && !lights[0].cast_shadow {
-                        lights[0] = light;
-                    }
-                    stats.lights_loaded += 1;
+                let slot = light_indices.iter().position(|&index| index == idx);
+                let initial = slot.map_or_else(
+                    || {
+                        obj.intensity
+                            .as_ref()
+                            .and_then(|v| dynamic_to_f32(v, &user_props))
+                            .unwrap_or(1.0)
+                            .max(0.0)
+                    },
+                    |i| lights[i].intensity.get(),
+                );
+                if let Some(script) = compile_scalar_script(
+                    &mut script_engine,
+                    (ortho_w, ortho_h),
+                    &user_props,
+                    &doc.objects,
+                    obj,
+                    ("intensity", &obj.intensity, initial),
+                    &mut stats,
+                ) && let Some(i) = slot
+                {
+                    lights[i].intensity.set(script.current.get());
+                    lights[i].script = Some(script.handle);
                 }
                 continue;
             }
@@ -5573,6 +5586,11 @@ impl SceneRenderer {
                     mat_pass
                         .combos
                         .insert("LIGHTS_POINT".into(), point_count.into());
+                }
+                if spot_count > 0 {
+                    mat_pass
+                        .combos
+                        .insert("LIGHTS_SPOT".into(), spot_count.into());
                 }
             }
             if let Some(inst) = obj.instance.as_ref().and_then(Value::as_object) {
@@ -16118,20 +16136,44 @@ fn pack_uniform_buffer_into(
             "g_LightSkylightColor" => write_f32s(buf, off, &ctx.skylight_color),
             "g_FogDistanceColor" => write_f32s(buf, off, &ctx.fog_distance_color),
             "g_FogDistanceParams" => write_f32s(buf, off, &ctx.fog_distance_params),
-            "g_LPoint_Origin" | "g_LPoint_Color" => {
+            "g_LPoint_Origin" | "g_LPoint_Color" | "g_LSpot_Origin" | "g_LSpot_Color"
+            | "g_LSpot_Direction" => {
+                // Legacy PBR arrays are indexed by kind, not by scene order.
+                // Spot falloff uses smoothstep(direction.w, origin.w, cosTheta).
+                let kind = if u.name.starts_with("g_LSpot_") {
+                    LightKind::Spot
+                } else {
+                    LightKind::Point
+                };
                 for (i, light) in ctx
                     .lights
                     .iter()
-                    .filter(|l| l.kind == LightKind::Point)
+                    .filter(|l| l.kind == kind)
                     .take(u.size as usize / 16)
                     .enumerate()
                 {
-                    let v = if u.name == "g_LPoint_Origin" {
-                        let [x, y, z] = light.position;
-                        [x, y, z, 1.0]
-                    } else {
-                        let [r, g, b] = light.color.map(|c| c * light.intensity.get());
-                        [r, g, b, light.radius]
+                    let v = match u.name.as_str() {
+                        "g_LSpot_Direction" => {
+                            let [x, y, z] = light.direction;
+                            [x, y, z, light.cone[0]]
+                        }
+                        "g_LPoint_Origin" | "g_LSpot_Origin" => {
+                            let [x, y, z] = light.position;
+                            [
+                                x,
+                                y,
+                                z,
+                                if kind == LightKind::Spot {
+                                    light.cone[1]
+                                } else {
+                                    1.0
+                                },
+                            ]
+                        }
+                        _ => {
+                            let [r, g, b] = light.color.map(|c| c * light.intensity.get());
+                            [r, g, b, light.radius]
+                        }
                     };
                     write_f32s(buf, off + 16 * i, &v);
                 }
@@ -20207,6 +20249,65 @@ void main() {
         let pkg = PkgArchive::from_bytes(build_synthetic_pkg("PKGV0002", files)).expect("pkg");
         let assets = SceneAssetSource::from_parts(Some(pkg), None, None);
         SceneRenderer::load_offscreen(gpu, &assets).expect("load scene")
+    }
+
+    #[test]
+    fn legacy_spot_uniforms_match_active_slots_and_preserve_scripted_cones() {
+        let gpu = headless_gpu();
+        let white = build_synthetic_tex_v3(0, 0, 4, 4, 4, 4, -1, false, &[255; 64]);
+        // The last light casts shadows and replaces the first point. The hidden
+        // parent must not reserve an extra spot or displace a visible light.
+        let scene = br#"{
+            "general":{"orthogonalprojection":{"width":64,"height":64}},
+            "objects":[
+              {"name":"Plane","image":"models/bg.json","origin":"32 32 0","size":"64 64"},
+              {"name":"Hidden group","id":9,"visible":false},
+              {"name":"Hidden lamp","light":"lspot","parent":9},
+              {"name":"Displaced","light":"lpoint","radius":8},
+              {"name":"Point","light":"lpoint","radius":32},
+              {"name":"Point 2","light":"lpoint"},
+              {"name":"Point 3","light":"lpoint"},
+              {"name":"Spot","light":"lspot","castshadow":true,"color":"1 0 0","radius":64,
+               "angles":"0 0 1.5707963","origin":"0 0 16","outercone":60,"innercone":30,
+               "intensity":{"value":1,"script":"export function update(value) { return value + 1; }"}}
+            ]}
+        "#;
+        let vertex = br#"
+            uniform mat4 g_ModelViewProjectionMatrix;
+            attribute vec3 a_Position;
+            attribute vec2 a_TexCoord;
+            varying vec2 v_TexCoord;
+            void main(){ gl_Position=mul(vec4(a_Position,1.0), g_ModelViewProjectionMatrix); v_TexCoord=a_TexCoord; }
+        "#;
+        let frag = br#"
+            uniform sampler2D g_Texture0;
+            varying vec2 v_TexCoord;
+            #if LIGHTS_SPOT == 1 && LIGHTS_POINT == 3
+            uniform vec4 g_LPoint_Color[LIGHTS_POINT];
+            uniform vec4 g_LSpot_Color[LIGHTS_SPOT];
+            uniform vec4 g_LSpot_Direction[LIGHTS_SPOT];
+            uniform vec4 g_LSpot_Origin[LIGHTS_SPOT];
+            #endif
+            void main(){
+                vec3 c=vec3(0.0);
+                #if LIGHTS_SPOT == 1 && LIGHTS_POINT == 3
+                vec4 dir=g_LSpot_Direction[0], pos=g_LSpot_Origin[0];
+                if (dir.y>0.99 && abs(pos.z-16.0)<0.01 && abs(g_LPoint_Color[0].w-32.0)<0.01)
+                    c=vec3(g_LSpot_Color[0].r*g_LSpot_Color[0].w/256.0,dir.w,pos.w);
+                #endif
+                gl_FragColor=texSample2D(g_Texture0,v_TexCoord)*vec4(c,1.0);
+            }
+        "#;
+        let renderer = load_test_scene(&gpu, &[
+            ("scene.json",scene), ("models/bg.json",br#"{"material":"materials/bg.json"}"#),
+            ("materials/bg.json",br#"{"passes":[{"shader":"genericimage3","textures":["bg"],"combos":{"LIGHTING":1}}]}"#),
+            ("materials/bg.tex",&white), ("shaders/genericimage3.vert",vertex),("shaders/genericimage3.frag",frag),
+        ]);
+        for (time, red) in [(0.0, 128), (0.1, 191)] {
+            let rgba = renderer.render_to_rgba(&gpu, 64, 64, time, None).unwrap();
+            let pixel = color_at(&rgba, 32, 32);
+            assert!(is_near(pixel, [red, 128, 221]), "{pixel:?}");
+        }
     }
 
     #[test]
