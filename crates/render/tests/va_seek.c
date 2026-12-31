@@ -69,7 +69,13 @@ int main(void) {
     assert(need_seek(&d, 0.0, epsilon));   // backward jump or loop
     codec.has_b_frames = 1;
     assert(need_seek(&d, 1.25, epsilon));  // can't compare DTS to PTS
+    d.pts = 1.72;
+    assert(!need_seek(&d, 2.04, epsilon)); // reordered stream, preserve sequential decoding
     codec.has_b_frames = 0;
+    assert(!need_seek(&d, 1.96, epsilon)); // no newer key in this short jump
+    assert(need_seek(&d, 2.04, epsilon));  // skip seven frames to a confirmed keyframe
+    d.pts = 1.96;
+    assert(!need_seek(&d, 2.04, epsilon)); // don't flush on an ordinary frame boundary
     d.pts = 2.0;
     assert(!need_seek(&d, 3.0, epsilon));
     assert(need_seek(&d, 15.0, epsilon));  // exceeds the bounded decode loop

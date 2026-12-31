@@ -874,7 +874,18 @@ fn cmd_run_video(args: &[String]) -> Result<(), String> {
     if let Some(ref mut mon) = other_audio_mon {
         mon.stop();
     }
-    // Strict drop ordering: tear down mpv players BEFORE destroying HWNDs!
+    // Bounded benchmark runs only. Keep normal playback free of stats polling.
+    if max_seconds.is_some() {
+        for (name, player) in &players {
+            let stats = player.query_stats();
+            let [decode, delayed, mistimed] = player.late_frames();
+            println!(
+                "  [{name}] final hwdec={:?} dropped={:?} decoder_dropped={decode:?} delayed={delayed:?} mistimed={mistimed:?}",
+                stats.active_hwdec, stats.dropped_frames
+            );
+        }
+    }
+    // The EGL surfaces on the render threads must not outlive their Wayland windows.
     drop(players);
     drop(host);
     println!(

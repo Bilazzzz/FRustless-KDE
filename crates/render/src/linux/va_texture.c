@@ -203,16 +203,25 @@ static int need_seek(Decoder *d, double seconds, double epsilon) {
         return 1;
     }
     double delta = seconds - fmax(0, d->pts);
-    if (delta <= 0.5) {
+    // For short jumps only flush when there is a verified keyframe at
+    // least four frames ahead. Avoid probing the index on normal playback.
+    int short_jump = delta <= 0.5;
+    if (short_jump && delta < 4 * d->interval) {
         return 0;
     }
     if (d->pts < 0 || d->codec->has_b_frames || delta >= 255 * d->interval) {
-        return 1;
+        return !short_jump;
     }
     const AVIndexEntry *key = p_avformat_index_get_entry_from_timestamp(
         d->fmt->streams[d->index], (int64_t)(seconds / d->tick), AVSEEK_FLAG_BACKWARD);
-    return !key || !(key->flags & AVINDEX_KEYFRAME) || key->timestamp < 0 ||
-           key->timestamp * d->tick > d->pts + epsilon;
+    if (!key || !(key->flags & AVINDEX_KEYFRAME) || key->timestamp < 0) {
+        return !short_jump;
+    }
+    double key_pts = key->timestamp * d->tick;
+    if (short_jump) {
+        return key_pts <= seconds + epsilon && key_pts + epsilon >= d->pts + 4 * d->interval;
+    }
+    return key_pts > d->pts + epsilon;
 }
 
 // A direct mapping avoids Mesa's additional linear NV12 image on AMD.
