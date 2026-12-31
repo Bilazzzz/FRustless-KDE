@@ -363,6 +363,29 @@ pub fn build_preload_shim_js_with_options(
   for (const type of ["mousemove", "pointermove", "mousedown", "pointerdown"]) {{
     __rawAddListener.call(window, type, () => {{ pointerSeen = true; }}, {{ capture: true, once: true }});
   }}
+  // WebKit can repaint both full-window backgrounds on every canvas update.
+  // Give a single positioned, leaf canvas between fixed image overlays its
+  // own backing. Don't transform the page, alter z-index or touch WebGL/2D
+  // state. An existing author hint, blend or transform takes precedence.
+  function hintSandwichedCanvas() {{
+    const canvases = document.querySelectorAll("canvas");
+    if (canvases.length !== 1) return;
+    const c = canvases[0];
+    const below = c.previousElementSibling, above = c.nextElementSibling;
+    if (!below || !above || c.childElementCount || !c.width || !c.height) return;
+    function fullscreen(el, image) {{
+      const s = getComputedStyle(el);
+      if (s.position !== "absolute" || s.zIndex !== "auto" || s.transform !== "none" ||
+          s.willChange !== "auto" || s.mixBlendMode !== "normal" || s.filter !== "none") return false;
+      if (image && (s.backgroundImage === "none" || s.backgroundAttachment !== "fixed")) return false;
+      const r = el.getBoundingClientRect();
+      return r.left === 0 && r.top === 0 && r.width === innerWidth && r.height === innerHeight;
+    }}
+    if (fullscreen(c, false) && fullscreen(below, true) && fullscreen(above, true)) {{
+      c.style.willChange = "transform";
+    }}
+  }}
+
   function seedCanvasPosition() {{
     if (pointerSeen || state.paused || state.pressTarget || !state.hasElementMoveListener) return;
     const x = window.innerWidth / 2, y = window.innerHeight / 2;
@@ -507,7 +530,10 @@ pub fn build_preload_shim_js_with_options(
       if (typeof listener.applyUserProperties === "function") {{
         listener.applyUserProperties(state.initialUserProps);
         // Let the framework attach the component after processing the properties.
-        window.requestAnimationFrame(seedCanvasPosition);
+        window.requestAnimationFrame(() => {{
+          seedCanvasPosition();
+          hintSandwichedCanvas();
+        }});
       }}
     }} catch (err) {{
       console.error("[frame-web] initial wallpaperPropertyListener error:", err);

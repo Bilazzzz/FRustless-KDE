@@ -308,6 +308,15 @@ fn web_view_against_a_live_compositor() {
     let (root_a, root_b) = (base.join("a"), base.join("b"));
     wallpaper(&root_a, &video);
     wallpaper(&root_b, &video);
+    // A single canvas between two viewport-size fixed image backdrops,
+    // as used by animated overlay wallpapers. Neither sibling may move.
+    let layered = PAGE.replace(
+        r#"<canvas id="paint" style="position:fixed;inset:0;width:100%;height:100%"></canvas>"#,
+        r#"<style>.wall,#paint{position:absolute;inset:0;width:100%;height:100%}
+        .wall{background:linear-gradient(transparent,transparent) fixed;pointer-events:none}</style>
+        <div class="wall"></div><canvas id="paint"></canvas><div class="wall"></div>"#,
+    );
+    fs::write(root_b.join("index.html"), layered).expect("layered page");
 
     let started = Instant::now();
     let mut a = view(&root_a, false);
@@ -327,6 +336,11 @@ fn web_view_against_a_live_compositor() {
         query(&mut a, "[window.seed,window.moves,window.downs]"),
         "[[true,true,0],1,0]",
         "canvas must receive one neutral position and no clicks before real input"
+    );
+    assert_eq!(
+        query(&mut a, "document.getElementById('paint').style.willChange"),
+        "\"\"",
+        "ordinary canvases must keep their existing style"
     );
     media_plays_and_seeks(&mut a);
 
@@ -373,6 +387,14 @@ fn web_view_against_a_live_compositor() {
     let mut b = view(&root_b, false);
     run(&mut b, 1500);
     assert_ne!(b._assets.origin(), origin_a);
+    assert_eq!(
+        query(
+            &mut b,
+            "Array.from(document.querySelectorAll('.wall,#paint'), n => [getComputedStyle(n).willChange, getComputedStyle(n).transform, getComputedStyle(n).zIndex])"
+        ),
+        r#"[["auto","none","auto"],["transform","none","auto"],["auto","none","auto"]]"#,
+        "give only the middle canvas a compositing hint, not a transform or z-index"
+    );
     println!("origins: {origin_a} {}", b._assets.origin());
     assert_eq!(query(&mut b, "localStorage.getItem('secret')"), "null");
     query(
