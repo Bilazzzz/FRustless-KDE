@@ -3175,6 +3175,39 @@ struct ReusablePrefix {
 }
 
 impl CompiledPass {
+    /// Only `build_layer_copy_pass` gets the negative switch. For a hidden
+    /// effect it can be an identity blit between two ordinary RGBA8 targets.
+    /// A scene draw, material, subregion or alternative binding is not a blit.
+    fn bypass_pair(&self) -> Option<[*const GpuTexture; 2]> {
+        if !self.switch.is_some_and(|s| !s.when_shown)
+            || self.geometry != PassGeometry::NdcQuad
+            || self.untouched.is_some()
+            || self.tinted.is_some()
+            || self.only_tinted
+            || self.swap.is_some()
+            || self.deferred.is_some()
+            || self.region.is_some()
+            || !self.pre_copies.is_empty()
+            || !self.page_fs_bind_groups.is_empty()
+        {
+            return None;
+        }
+        let ([src], PassTarget::Offscreen(dst)) = (self.textures.as_slice(), &self.target) else {
+            return None;
+        };
+        if src.format != wgpu::TextureFormat::Rgba8Unorm
+            || TargetSize::of(src) != TargetSize::of(dst)
+            || !src
+                .texture
+                .usage()
+                .contains(wgpu::TextureUsages::RENDER_ATTACHMENT)
+            || src.texture.mip_level_count() != 1
+        {
+            return None;
+        }
+        Some([Arc::as_ptr(src), Arc::as_ptr(dst)])
+    }
+
     /// Restrict the middle of a cached ping-pong chain to fixed-size filters.
     /// NdcQuad uses identity MVP, non-fullscreen layers use their fixed RT
     /// size for texels. Material values are immutable unless animated or scripted.
@@ -10134,9 +10167,21 @@ impl SceneRenderer {
                 if let Some((text, _)) = &layer.text_source {
                     reuse &= !text.take_upload();
                 }
+                // After A -> B both slots contain identical texels. Further
+                // A <-> B bypasses cannot change either. Never carry this proof
+                // across a real draw, a different layer, or the next frame.
+                let mut copied = None;
                 for (pass_idx, cpass) in layer.passes.iter().enumerate() {
                     if !layer.runs(cpass, tinted) {
                         continue;
+                    }
+                    if let Some([src, dst]) = cpass.bypass_pair() {
+                        if copied == Some([dst, src]) || copied == Some([src, dst]) {
+                            continue;
+                        }
+                        copied = Some([src, dst]);
+                    } else {
+                        copied = None;
                     }
                     // Advance only when drawing: hidden effects keep their previous frame.
                     if let Some(swap) = &cpass.swap {
@@ -20822,6 +20867,187 @@ void main() {
             let shown = color_at(&rgba, 16, 32);
             assert!(is_near(shown, splash), "{shown:?} at {time}");
             assert!(is_near(color_at(&rgba, 48, 32), [0, 255, 0]));
+        }
+    }
+
+    #[test]
+    fn hidden_pairs_share_on_first_show_but_never_park_a_visible_users_slot() {
+        let gpu = headless_gpu();
+        let red = build_synthetic_tex_v3(0, 0, 4, 4, 4, 4, -1, false, &[211, 0, 0, 255].repeat(16));
+        for initially_on in [false, true] {
+            let layer = |x, color: &str, visible, at| {
+                serde_json::json!({
+                    "name": format!("panel{x}"), "image":"models/bg.json", "origin":format!("{x} 32 0"),
+                    "size":"30 30", "color":color,
+                    "visible":{"value":visible, "script":format!("export function update(){{return engine.runtime >= {at};}}")},
+                    "effects":[{"file":"effects/pass.json"}]
+                })
+            };
+            let scene = serde_json::json!({
+                "general":{"orthogonalprojection":{"width":64,"height":64},"clearcolor":"0 0 0"},
+                "objects":[layer(16,"0.75 1 1",false,1),layer(48,"0.5 1 1",initially_on,if initially_on {0} else {2})]
+            }).to_string();
+            let renderer = load_test_scene(
+                &gpu,
+                &[
+                    ("scene.json", scene.as_bytes()),
+                    ("models/bg.json", br#"{"material":"materials/bg.json"}"#),
+                    (
+                        "materials/bg.json",
+                        br#"{"passes":[{"shader":"genericimage2","textures":["bg"]}]}"#,
+                    ),
+                    ("materials/bg.tex", &red),
+                    (
+                        "effects/pass.json",
+                        br#"{"passes":[{"material":"materials/copy.json"}]}"#,
+                    ),
+                    (
+                        "materials/copy.json",
+                        br#"{"passes":[{"shader":"effects/copy"}]}"#,
+                    ),
+                    (
+                        "shaders/effects/copy.vert",
+                        FALLBACK_SPRITE_VERT_WE.as_bytes(),
+                    ),
+                    ("shaders/effects/copy.frag", LAYER_COPY_FRAG_WE.as_bytes()),
+                ],
+            );
+            let passes = |i: usize| match &renderer.nodes[i] {
+                SceneNode::Image(layer) => &layer.passes,
+                _ => panic!("expected image"),
+            };
+            for i in 0..2 {
+                assert_eq!(passes(i).len(), 2);
+                for pass in passes(i) {
+                    assert_eq!(pass.deferred.is_some(), !initially_on);
+                }
+            }
+            for t in [0, 1, 2, 3] {
+                let pixels = renderer
+                    .render_to_rgba(&gpu, 64, 64, t as f32, None)
+                    .unwrap();
+                let left = color_at(&pixels, 16, 32);
+                let right = color_at(&pixels, 48, 32);
+                assert!(
+                    is_near(left, if t >= 1 { [158, 0, 0] } else { [0; 3] }),
+                    "left {t} {left:?}"
+                );
+                assert!(
+                    is_near(
+                        right,
+                        if initially_on || t >= 2 {
+                            [106, 0, 0]
+                        } else {
+                            [0; 3]
+                        }
+                    ),
+                    "right {t} {right:?}"
+                );
+            }
+            if !initially_on {
+                let resident = |i| {
+                    &passes(i)[1]
+                        .deferred
+                        .as_ref()
+                        .unwrap()
+                        .resident
+                        .get()
+                        .unwrap()
+                        .textures[0]
+                };
+                assert!(Arc::ptr_eq(resident(0), resident(1)));
+            }
+        }
+    }
+
+    #[test]
+    fn a_zero_width_fall_is_visible_before_the_edge_not_after_it() {
+        let gpu = headless_gpu();
+        let white = build_synthetic_tex_v3(0, 0, 4, 4, 4, 4, -1, false, &[255; 64]);
+        let renderer = load_test_scene(&gpu,&[
+            ("scene.json",br#"{"general":{"orthogonalprojection":{"width":64,"height":64}},"objects":[{"name":"fade", "origin":"32 32 0", "image":"models/bg.json", "size":"64 64", "effects":[{"file":"effects/pass.json"}]}]}"#),
+            ("models/bg.json",br#"{"material":"materials/bg.json"}"#),
+            ("materials/bg.json",br#"{"passes":[{"shader":"genericimage2","textures":["bg"]}]}"#),
+            ("materials/bg.tex",&white),
+            ("effects/pass.json",br#"{"passes":[{"material":"materials/fall.json"}]}"#),
+            ("materials/fall.json",br#"{"passes":[{"shader":"effects/fall"}]}"#),
+            ("shaders/effects/fall.vert",FALLBACK_SPRITE_VERT_WE.as_bytes()),
+            ("shaders/effects/fall.frag",br#"uniform sampler2D g_Texture0;
+varying vec2 v_TexCoord;
+void main(){
+    float width = 0.0;
+    float fall = smoothstep(0.5, 0.5 - width, v_TexCoord.x);
+    float rise = smoothstep(0.5, 0.5 + width, v_TexCoord.x);
+    gl_FragColor = texSample2D(g_Texture0,v_TexCoord)*vec4(fall,rise,0.0,1.0);
+}"#),
+        ]);
+        let pixels = renderer.render_to_rgba(&gpu, 64, 64, 0.0, None).unwrap();
+        assert!(is_near(color_at(&pixels, 16, 32), [255, 0, 0]));
+        assert!(is_near(color_at(&pixels, 48, 32), [0, 255, 0]));
+    }
+
+    #[test]
+    fn hidden_copy_chain_breaks_on_a_live_effect() {
+        let gpu = headless_gpu();
+        let white = build_synthetic_tex_v3(0, 0, 4, 4, 4, 4, -1, false, &[255; 64]);
+        let mut effects = vec![serde_json::json!({"file":"effects/pass.json"})];
+        for n in 0..6 {
+            let test = if n == 2 {
+                "engine.runtime > 0.5 && engine.runtime < 1.5"
+            } else {
+                "false"
+            };
+            effects.push(serde_json::json!({"file":"effects/pass.json", "visible":{"value":false,"script":format!("export function update(){{return {test};}}")}}));
+        }
+        effects.push(serde_json::json!({"file":"effects/pass.json"}));
+        let scene=serde_json::json!({"general":{"orthogonalprojection":{"width":64,"height":64}},"objects":[{
+            "name":"chain", "origin":"32 32 0", "image":"models/bg.json", "size":"64 64", "effects":effects
+        }]}).to_string();
+        let renderer = load_test_scene(
+            &gpu,
+            &[
+                ("scene.json", scene.as_bytes()),
+                ("models/bg.json", br#"{"material":"materials/bg.json"}"#),
+                (
+                    "materials/bg.json",
+                    br#"{"passes":[{"shader":"genericimage2","textures":["bg"]}]}"#,
+                ),
+                ("materials/bg.tex", &white),
+                (
+                    "effects/pass.json",
+                    br#"{"passes":[{"material":"materials/dim.json"}]}"#,
+                ),
+                (
+                    "materials/dim.json",
+                    br#"{"passes":[{"shader":"effects/dim"}]}"#,
+                ),
+                (
+                    "shaders/effects/dim.vert",
+                    FALLBACK_SPRITE_VERT_WE.as_bytes(),
+                ),
+                (
+                    "shaders/effects/dim.frag",
+                    br#"uniform sampler2D g_Texture0;
+varying vec2 v_TexCoord;
+void main(){gl_FragColor = texSample2D(g_Texture0,v_TexCoord)*vec4(0.5,1.0,1.0,1.0);}"#,
+                ),
+            ],
+        );
+        let SceneNode::Image(layer) = &renderer.nodes[0] else {
+            panic!()
+        };
+        assert_eq!(
+            layer
+                .passes
+                .iter()
+                .filter(|p| p.bypass_pair().is_some())
+                .count(),
+            6
+        );
+        for (t, r) in [(0.0, 64), (1.0, 32), (2.0, 64)] {
+            let pixels = renderer.render_to_rgba(&gpu, 64, 64, t, None).unwrap();
+            let shown = color_at(&pixels, 32, 32);
+            assert!(is_near(shown, [r, 255, 255]), "{t} {shown:?}");
         }
     }
 

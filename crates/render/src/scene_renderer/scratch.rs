@@ -16,11 +16,72 @@ pub(super) fn plan(
             park(layer, gpu, white, fixed, scene, pooled);
         }
     }
+    park_hidden_pairs(gpu, nodes, white, pooled);
     // Keep all references for the ownership check above before removing passes.
     let Some(scene) = scene else {
         return;
     };
     reuse_masks(gpu, nodes, white, scene, pooled);
+}
+
+/// Several optional backgrounds may share the same pool slot. Delay it only
+/// if *every* owner is a hidden, complete write followed by its sole reader.
+/// Preserve sharing when multiple backgrounds are subsequently shown.
+fn park_hidden_pairs(
+    gpu: &GpuContext,
+    nodes: &mut [SceneNode],
+    white: &Arc<GpuTexture>,
+    pooled: impl Fn(&Arc<GpuTexture>) -> bool,
+) {
+    let mut groups = HashMap::new();
+    for (index, node) in nodes.iter().enumerate() {
+        let SceneNode::Image(layer) = node else {
+            continue;
+        };
+        let [write, read] = layer.passes.as_slice() else {
+            continue;
+        };
+        let PassTarget::Offscreen(slot) = &write.target else {
+            continue;
+        };
+        if layer.visible.is_shown()
+            || layer.is_compose
+            || layer.composite_into.is_some()
+            || layer.fitted.is_some()
+            || layer.clear_rt_before_passes.is_some()
+            || layer.capture_scene_into.is_some()
+            || layer.spritesheet.is_some()
+            || layer.text_source.is_some()
+            || layer.puppet_rig.is_some()
+            || !layer.secondary_puppets.is_empty()
+            || !plain(write)
+            || !plain(read)
+            || write.geometry != PassGeometry::LayerQuad
+            || !matches!(read.target, PassTarget::SceneOutput)
+            || !matches!(read.textures.as_slice(), [t] if Arc::ptr_eq(t, slot))
+            || !pooled(slot)
+            || write.samples(PassInput::Own, slot)
+        {
+            continue;
+        }
+        groups
+            .entry(Arc::as_ptr(slot))
+            .or_insert_with(|| (Arc::strong_count(slot), Vec::new()))
+            .1
+            .push(index);
+    }
+    for (key, (owners, indices)) in groups {
+        if owners != indices.len() * 2 {
+            continue;
+        }
+        let slots = HashMap::from([(key, (owners, owners, Arc::new(OnceLock::new())))]);
+        for i in indices {
+            let SceneNode::Image(layer) = &mut nodes[i] else {
+                unreachable!()
+            };
+            defer(layer, gpu, white, &slots);
+        }
+    }
 }
 
 /// The source is a private, always-drawn copy inserted immediately before its
@@ -223,6 +284,12 @@ fn park(
     if slots.is_empty() || slots.values().any(|(owners, count, _)| owners != count) {
         return;
     }
+    defer(layer, gpu, white, &slots);
+}
+
+type ColdSlots = HashMap<*const GpuTexture, (usize, usize, Arc<OnceLock<PassTarget>>)>;
+
+fn defer(layer: &mut PreparedLayer, gpu: &GpuContext, white: &Arc<GpuTexture>, slots: &ColdSlots) {
     let stub = |t: &GpuTexture| {
         Arc::new(GpuTexture {
             texture: white.texture.clone(),
@@ -249,5 +316,5 @@ fn park(
         }
         pass.deferred = Some(DeferredInput::new(DeferredSource::Scratch(cold)));
     }
-    tracing::debug!(layer=%layer.name, "Parked private composition scratch");
+    tracing::debug!(layer=%layer.name, "Parked hidden scratch");
 }
