@@ -15,10 +15,10 @@ function current(w) {
     return (!w.desktops.length || w.desktops.some(d => d.id === desktop.id)) &&
         (!w.activities.length || w.activities.includes(workspace.currentActivity));
 }
-function covers(frame, area) {
-    return area && area.width > 0 && area.height > 0 && frame.x <= area.x + 1 &&
-        frame.y <= area.y + 1 && frame.x + frame.width >= area.x + area.width - 1 &&
-        frame.y + frame.height >= area.y + area.height - 1;
+function covers(frame, area, tolerance = 1) {
+    return area && area.width > 0 && area.height > 0 && frame.x <= area.x + tolerance &&
+        frame.y <= area.y + tolerance && frame.x + frame.width >= area.x + area.width - tolerance &&
+        frame.y + frame.height >= area.y + area.height - tolerance;
 }
 function publish() {
     const outputs = Object.create(null);
@@ -28,8 +28,13 @@ function publish() {
         const name = w.output.name;
         // Full maximize is horizontal | vertical. Older KWin versions lack
         // maximizeMode; compare the frame (including decorations) to the work area.
-        const maximized = w.maximizeMode === 3 || (!w.fullScreen &&
-            covers(w.frameGeometry, workspace.clientArea(KWin.MaximizeArea, w)));
+        // KWin tiling and client-side borders can leave a narrow rim on all
+        // four sides without setting maximizeMode. Use logical units and keep
+        // the tighter test for dialogs, partial maximization and fullscreen.
+        const area = !w.fullScreen && workspace.clientArea(KWin.MaximizeArea, w);
+        const rim = area && w.normalWindow && !w.dialog && !w.maximizeMode
+            ? Math.max(1, Math.min(16, Math.min(area.width, area.height) / 64)) : 1;
+        const maximized = w.maximizeMode === 3 || covers(w.frameGeometry, area, rim);
         const full = w.fullScreen || (!maximized && covers(w.frameGeometry, w.output.geometry));
         if (full || maximized) {
             const state = outputs[name] || (outputs[name] = [name, false, false]);
@@ -51,9 +56,9 @@ function listen(obj, keys, slot) {
     }
 }
 function watch(w) {
-    listen(w, ['minimizedChanged', 'fullScreenChanged', 'maximizedChanged', 'hiddenChanged',
+    listen(w, ['minimizedChanged', 'fullScreenChanged', 'maximizedChanged', 'maximizeModeChanged', 'hiddenChanged',
         'hiddenByShowDesktopChanged', 'desktopsChanged', 'activitiesChanged', 'outputChanged',
-        'frameGeometryChanged'], publish);
+        'frameGeometryChanged', 'windowShown', 'windowHidden'], publish);
 }
 workspace.windowList().forEach(watch);
 workspace.windowAdded.connect(function(w) {
@@ -67,5 +72,5 @@ workspace.windowAdded.connect(function(w) {
         });
 });
 listen(workspace, ['windowRemoved', 'windowActivated', 'currentDesktopChanged',
-    'currentActivityChanged', 'clientAreasChanged', 'screensChanged', 'virtualScreenGeometryChanged'], publish);
+    'currentActivityChanged', 'showingDesktopChanged', 'clientAreasChanged', 'screensChanged', 'virtualScreenGeometryChanged'], publish);
 publish();

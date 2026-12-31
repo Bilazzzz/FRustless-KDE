@@ -470,6 +470,7 @@ pub struct UiApp {
     monitors_shown: bool,
     pending_auto_resume: Option<(u8, Instant)>,
     auto_resume_retries_used: u8,
+    last_disconnect: Option<Instant>,
     running: bool,
 }
 
@@ -631,6 +632,7 @@ impl UiApp {
             monitors_shown: false,
             pending_auto_resume: None,
             auto_resume_retries_used: 0,
+            last_disconnect: None,
             running: true,
         };
         app.sync_global_hotkeys();
@@ -1113,16 +1115,32 @@ impl UiApp {
                 let ready_titles = self.supervisor.take_ready_titles();
                 let status = self.supervisor.status(&self.settings);
                 // A failed change or a missing extension is reported at once, not retried.
-                let retry = !self.handle_failed_worker(status.last_error.is_some());
+                let disconnected = self.supervisor.plasma_disconnected();
+                let retry = disconnected || !self.handle_failed_worker(status.last_error.is_some());
 
-                // If an auto-resumed worker fails right after Windows logon (e.g. Explorer
-                // `Progman` not ready yet or transient WebKitGTK lock), schedule a quiet retry.
+                // Plasma can restart hours into a session. A worker that lost
+                // its confirmed host is distinct from an invalid assignment.
+                // Reuse the bounded startup retries, never restart on stop.
+                if disconnected
+                    && self
+                        .last_disconnect
+                        .replace(Instant::now())
+                        .is_none_or(|last| last.elapsed() >= Duration::from_secs(90))
+                {
+                    self.auto_resume_retries_used = 0;
+                }
                 if retry
                     && !self.trying()
-                    && status.last_error.is_some()
+                    && (disconnected || status.last_error.is_some())
                     && self.config.auto_resume
+                    && !self.settings.wallpapers_stopped
+                    && !self.supervisor.is_paused()
                     && !self.settings.monitors.is_empty()
-                    && started.elapsed() < Duration::from_secs(90)
+                    && (disconnected
+                        || started.elapsed() < Duration::from_secs(90)
+                        || self
+                            .last_disconnect
+                            .is_some_and(|last| last.elapsed() < Duration::from_secs(90)))
                     && self.pending_auto_resume.is_none()
                     && self.auto_resume_retries_used < 8
                     && status.worker_count == 0
@@ -1138,7 +1156,8 @@ impl UiApp {
                     tracing::info!(
                         attempt,
                         delay_ms,
-                        "scheduling startup auto-resume retry after early worker exit"
+                        disconnected,
+                        "scheduling wallpaper recovery"
                     );
                     self.pending_auto_resume =
                         Some((attempt, Instant::now() + Duration::from_millis(delay_ms)));
@@ -1169,7 +1188,11 @@ impl UiApp {
                 && !self.trying()
                 && Instant::now() >= due
             {
-                if self.supervisor.status(&self.settings).worker_count > 0 {
+                if self.supervisor.status(&self.settings).worker_count > 0
+                    || self.settings.wallpapers_stopped
+                    || self.supervisor.is_paused()
+                    || self.supervisor.worker_keys().is_none()
+                {
                     self.pending_auto_resume = None;
                 } else if self.try_auto_resume() {
                     tracing::info!(attempt, "startup auto-resume succeeded on retry");

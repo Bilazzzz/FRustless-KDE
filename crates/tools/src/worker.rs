@@ -25,11 +25,11 @@ pub(crate) fn install_panic_hook() {
 pub(crate) fn finish(result: Result<(), String>) -> ExitCode {
     // The host turns a dead compositor into a quit request, and renderers fail in various ways;
     // report either as the one real cause.
-    let result = if frame_desktop_host::compositor_connection_lost() {
-        Err("lost connection to the compositor".to_owned())
-    } else {
-        result
-    };
+    if frame_desktop_host::compositor_connection_lost() {
+        linux::mute_log();
+        eprintln!("Error: lost connection to the compositor");
+        return ExitCode::from(frame_desktop_host::PLASMA_DISCONNECTED);
+    }
 
     match result {
         Ok(()) => ExitCode::SUCCESS,

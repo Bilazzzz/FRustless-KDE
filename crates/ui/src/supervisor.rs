@@ -104,6 +104,7 @@ pub struct WallpaperSupervisor {
 
     /// [`Self::stop`] was the last word, so a monitor change must not start anything.
     halted: bool,
+    plasma_disconnected: bool,
     /// Displaced workers by PID.
     displaced: BTreeMap<u32, Displaced>,
 }
@@ -125,6 +126,7 @@ impl WallpaperSupervisor {
             last_error: None,
 
             halted: false,
+            plasma_disconnected: false,
             displaced: BTreeMap::new(),
         }
     }
@@ -593,9 +595,16 @@ impl WallpaperSupervisor {
         Vec::new()
     }
 
+    /// True only for a compositor disconnect in the most recent poll. Never
+    /// infer the reason from a log shared with other monitors or wallpaper JS.
+    pub(crate) fn plasma_disconnected(&self) -> bool {
+        self.plasma_disconnected
+    }
+
     /// Polls liveness of all active worker children and retires overlap-hotswap workers once the
     /// replacement signals readiness; returns `true` if any active worker exited.
     pub fn poll(&mut self) -> bool {
+        self.plasma_disconnected = false;
         let mut changed = false;
         for slot in self.workers.values_mut() {
             let Some(child) = slot.child.as_mut() else {
@@ -607,7 +616,10 @@ impl WallpaperSupervisor {
                     self.completed_network_bytes = self
                         .completed_network_bytes
                         .saturating_add(take_slot_bytes(&slot.telemetry));
-                    if exit.success() {
+                    if exit.code() == Some(i32::from(frame_desktop_host::PLASMA_DISCONNECTED)) {
+                        self.plasma_disconnected = true;
+                        tracing::warn!(monitor = %slot.monitor_key, "Plasma wallpaper host disconnected");
+                    } else if exit.success() {
                         tracing::info!(monitor = %slot.monitor_key, "wallpaper worker exited");
                     } else {
                         let detail = read_last_worker_error_line();
@@ -1381,6 +1393,27 @@ mod tests {
         frame_desktop_host::signal_named_event(&name);
         sup.poll_retiring();
         assert_eq!(retiring_keys(&sup), ["D2"]);
+    }
+
+    #[test]
+    fn only_a_lost_plasma_host_signals_reconnect_and_only_once() {
+        for status in [0, 1, frame_desktop_host::PLASMA_DISCONNECTED] {
+            let mut sup = supervisor_mid_handoff(&["D1"]);
+            let mut child = Command::new("sh")
+                .args(["-c", &format!("exit {status}")])
+                .spawn()
+                .unwrap();
+            child.wait().unwrap();
+            sup.workers.get_mut("D1").unwrap().child = Some(child);
+            assert!(sup.poll());
+            assert_eq!(
+                sup.plasma_disconnected(),
+                status == frame_desktop_host::PLASMA_DISCONNECTED
+            );
+            sup.poll();
+            assert!(!sup.plasma_disconnected());
+            sup.stop();
+        }
     }
 
     #[test]

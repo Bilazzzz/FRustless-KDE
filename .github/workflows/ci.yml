@@ -40,6 +40,9 @@ jobs:
           printf 'pcm.!default { type null }\n' > "$RUNNER_TEMP/frustless-kde-alsa.conf"
           echo "ALSA_CONFIG_PATH=$RUNNER_TEMP/frustless-kde-alsa.conf" >> "$GITHUB_ENV"
 
+      - name: Check KWin coverage and panel gaps
+        run: node linux/plasma/tests/coverage.mjs
+
       - name: Verify AVX2 NV12 scaling against the scalar reference
         run: |
           cc -O2 -Wall -Wextra -Werror -fsanitize=address,undefined crates/render/tests/half_nv12.c -lm -o "$RUNNER_TEMP/test-half"
