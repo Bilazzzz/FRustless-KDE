@@ -39,6 +39,10 @@ From [frame-rust 3.6.0](https://github.com/aliumutidiz/frame-rust/releases/tag/v
 
 **Monitor resolution.** The scene renderer follows Plasma’s physical output size at 100% render scale. On a resolution change it rebuilds the internal targets. For eligible still layers, the original filter runs once at load time and only its result stays in memory. This is not a 1080p cap: 4K output, animated filters and video keep their normal rendering paths. [Measurements and limits](docs/BENCHMARKS.md).
 
+**Plasma pause and compatibility.** A maximized window with borders can leave a narrow gap below a panel. The KWin observer checks the usable area of that screen, not just fullscreen mode. Enable pause on maximized windows as well as fullscreen windows. The regular pause keeps GPU resources for a fast return.
+
+Selected changes from [frame-rust 3.8.0](https://github.com/aliumutidiz/frame-rust/releases/tag/v3.8.0): zero-width downward fades, releasing paused scene audio output after about five seconds, and a Settings switch to hide Wallpaper Engine’s built-in collection from the library and playlists. It does not delete projects or cancel the current wallpaper. [Measurements on Plasma](docs/BENCHMARKS.md).
+
 From [frame-rust 3.7.0](https://github.com/aliumutidiz/frame-rust/releases/tag/v3.7.0) we adapted camera parallax control, SceneScript colors for newly emitted particles, and single-pass light rays that extend beyond the original rectangle. We kept the existing rain physics. On Plasma, the worker can now re-register its KWin observer if the script is unloaded. [Tests and limits](COMPATIBILITY.md).
 
 > **Why might KDE show a recording icon?** The visualizer reads a PipeWire/PulseAudio output monitor. KDE may represent this as a microphone. The stream closes when playback is idle. To disable spectrum capture, turn off **Settings → Audio → Wallpapers react to sound** and save. Playback and the separate other-app sound detector for auto-mute are unaffected.
