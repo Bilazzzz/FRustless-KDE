@@ -1,5 +1,11 @@
-//! Windows desktop wallpaper window hosting (Progman/WorkerW embedding,
-//! multi-monitor lifecycle, DPI handling, fullscreen/battery pause, and input forwarding).
+//! Plasma wallpaper surfaces, monitor lifecycle, pause policy and input forwarding.
+
+mod egl;
+pub use egl::{prepare_egl_process, prepare_webkit_process};
+
+/// A worker lost the Plasma wallpaper socket after a successful connection.
+/// Only this status permits the manager to retry outside its startup window.
+pub const PLASMA_DISCONNECTED: u8 = 75;
 
 pub mod error;
 

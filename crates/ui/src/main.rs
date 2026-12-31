@@ -48,6 +48,8 @@ fn install_panic_logging() {
 }
 
 fn main() {
+    // SAFETY: process entry, before GTK, logging or worker threads.
+    unsafe { frame_desktop_host::prepare_webkit_process() };
     // First of all: the helper must not touch the window, the tray or the running instance.
 
     let args: Vec<String> = std::env::args().skip(1).collect();

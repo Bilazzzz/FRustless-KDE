@@ -31,6 +31,7 @@ use crate::{has_flag, install_ctrlc_flag, parse_opt_u64_flag, parse_str_flag, pa
 pub fn cmd_run_web(args: &[String]) -> Result<(), String> {
     // SAFETY: a worker runs one command and has started no thread yet.
     unsafe {
+        frame_desktop_host::prepare_webkit_process();
         frame_web::isolate_audio_streams();
     }
     let input = args
@@ -219,6 +220,7 @@ pub fn cmd_run_web(args: &[String]) -> Result<(), String> {
 pub fn cmd_test_web_shim(args: &[String]) -> Result<(), String> {
     // SAFETY: a worker runs one command and has started no thread yet.
     unsafe {
+        frame_desktop_host::prepare_webkit_process();
         frame_web::isolate_audio_streams();
     }
     let seconds = parse_u64_flag(args, "--seconds", 3);

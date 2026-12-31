@@ -64,9 +64,9 @@ fn attach_video(
 }
 
 fn main() -> ExitCode {
+    // SAFETY: before logging or any worker threads, including standalone EGL playback.
+    unsafe { frame_desktop_host::prepare_egl_process() };
     install_panic_hook();
-
-    // A video library that cannot load must end in our own message, not in a Windows box (#167).
 
     worker::linux::init_logging();
 
