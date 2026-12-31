@@ -12720,6 +12720,45 @@ fn take_feedback_copy(
     display.pre_copies.pop()
 }
 
+/// Fingerprint the original source, not a layer name, filename or Workshop ID.
+fn effect_revision(source: &str) -> u64 {
+    source
+        .bytes()
+        .filter(|&b| b != b'\r')
+        .fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+            (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+        })
+}
+
+/// Adjacent finite-difference samples often share all four simplex corners.
+/// Cache just their deterministic gradients in fragment-private storage. The
+/// offsets, weights, time and the final difference still use each sample's own
+/// coordinates. A changed simplex (including a tie on an axis) recomputes all four.
+fn reuse_simplex_gradients(source: &mut String) {
+    let Some(start) = source.find("float tetraNoise(") else {
+        return;
+    };
+    if effect_revision(source) != 0xfb4a_0ca1_1ae4_96da {
+        return;
+    }
+    let Some(dot) = source.find("vec4 d = vec4(dot(") else {
+        return;
+    };
+    let Some(end) = source[dot..].find(';') else {
+        return;
+    };
+    source.replace_range(dot..=dot+end, r#"if (!frReady || any(notEqual(i,frCell)) || any(notEqual(i1,frOne)) || any(notEqual(i2,frTwo))) {
+        frReady=true; frCell=i; frOne=i1; frTwo=i2;
+        frA=hash33(i); frB=hash33(i+i1); frC=hash33(i+i2); frD=hash33(i+1.0);
+    }
+    vec4 d = vec4(dot(p, frA), dot(p1, frB), dot(p2, frC), dot(p3, frD));"#);
+    source.insert_str(
+        start,
+        "bool frReady = false;\nvec3 frCell, frOne, frTwo, frA, frB, frC, frD;\n",
+    );
+    tracing::debug!("enabled fragment-local simplex gradients");
+}
+
 /// Specialize a square-grid dot kernel, not an effect name or scene ID. Only
 /// match the audited source revision (FNV-1a ignoring CRLF); any edit to grid,
 /// noise sampling or accumulation must keep the author's full neighbourhood.
@@ -12745,13 +12784,7 @@ fn bound_square_grid(source: &mut String, noise: Option<wgpu::TextureFormat>) {
     let Some(start) = source.find(RADIUS) else {
         return;
     };
-    let fingerprint = source
-        .bytes()
-        .filter(|&b| b != b'\r')
-        .fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
-            (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
-        });
-    if fingerprint != 0x2d29_6a9f_46a5_b79b {
+    if effect_revision(source) != 0x2d29_6a9f_46a5_b79b {
         return;
     }
     // Local coordinates are fract(uv)-0.5. Every noncentral integer offset
@@ -13286,6 +13319,7 @@ fn build_layer_effect_passes(
                 }
             }
 
+            reuse_simplex_gradients(&mut frag_src);
             bound_square_grid(&mut frag_src, resolved_textures.get(1).map(|t| t.format));
             let combos_used = combos.clone();
             // Translate the effect shader pair via `naga`.
@@ -17518,6 +17552,18 @@ fn dynamic_to_vec3(dv: &DynamicValue, user_props: &BTreeMap<String, Value>) -> O
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn custom_noise_sources_are_not_specialized() {
+        let src = "float tetraNoise(vec2 x) { vec4 d = vec4(dot(x,x)); return d.x; }";
+        let mut fragment = src.to_owned();
+        super::reuse_simplex_gradients(&mut fragment);
+        assert_eq!(fragment, src);
+        assert_eq!(
+            super::effect_revision("a\nb"),
+            super::effect_revision("a\r\nb")
+        );
+    }
+
     use super::*;
 
     #[test]
