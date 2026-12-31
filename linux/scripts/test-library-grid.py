@@ -16,9 +16,10 @@ TEST = r'''
     const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
     const grid = document.getElementById('grid-scroll');
     const search = document.getElementById('search-input');
-    window.ipc = {postMessage() {}};
-    const populate = n => window.__frameReceiveState({
-        settings: {platform:'linux', language:'en', targetFps:30, extraLibraryDirs:[], masterVolume:100},
+    const messages = [];
+    window.ipc = {postMessage(raw) {messages.push(JSON.parse(raw));}};
+    const populate = (n, hideWePresets = false) => window.__frameReceiveState({
+        settings: {hideWePresets, platform:'linux', language:'en', targetFps:30, extraLibraryDirs:[], masterVolume:100},
         library: Array.from({length:n}, (_, i) => ({
             title:'Tile '+String(i).padStart(3,'0'), key:'t'+i, id:String(i), wallpaperType:'Scene',
             previewThumbUrl: new URL(i+'.jpg', 'FIXTURE_ROOT/').href,
@@ -85,8 +86,15 @@ TEST = r'''
     await check(512);
     filter('Tile 501'); await check(1);
     filter(''); await check(512);
-    populate(12); await check(12);
+    const builtins = document.getElementById('set-hide-we-presets');
+    if (builtins.checked) throw Error('unexpected hidden built-ins');
+    builtins.click();
+    if (!messages.some(m => m.cmd === 'hideWePresets' && m.hide === true))
+        throw Error('no hideWePresets request');
+    populate(12, true); await check(12);
+    if (!builtins.checked) throw Error('lost built-in selection');
     populate(512); await check(512);
+    if (builtins.checked) throw Error('failed to restore built-ins');
     document.title = 'GRID_OK';
 })().catch(error => document.title='GRID_ERROR '+error.message);
 '''

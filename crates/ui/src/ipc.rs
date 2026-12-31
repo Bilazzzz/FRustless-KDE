@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 use frame_desktop_host::MonitorInfo;
 use frame_scene::{
     AppRule, AppSettings, ComboOption, LibraryScanResult, MonitorPlaylistConfig,
-    MusicWallpaperConfig, NamedPlaylist, ProjectProperty, WallpaperLibraryEntry, WallpaperType,
-    is_inside_relative, normalize_wallpaper_key,
+    MusicWallpaperConfig, NamedPlaylist, ProjectProperty, WallpaperLibraryEntry, WallpaperSource,
+    WallpaperType, is_inside_relative, normalize_wallpaper_key,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -218,6 +218,11 @@ pub enum UiRequest {
     },
     /// Restore all user-hidden library wallpapers (#77).
     RestoreHiddenWallpapers,
+    /// Toggle the built-in Wallpaper Engine collection.
+    HideWePresets {
+        /// Hide built-ins when true.
+        hide: bool,
+    },
     /// Add the folders and screen playlists of Wallpaper Engine to the library (#224).
     ImportWallpaperEngine,
     /// Import one or more files or folders dropped onto the `frame-ui` window via Drag & Drop.
@@ -921,6 +926,8 @@ pub struct UiSettingsDto {
     pub shortcuts: Vec<frame_scene::Shortcut>,
     /// Whether "All" leaves out the wallpapers that are in a folder.
     pub hide_foldered_in_all: bool,
+    /// Omit built-in Wallpaper Engine projects from the library and rotation.
+    pub hide_we_presets: bool,
     /// Active named playlist ID (if selected).
     pub active_playlist_id: Option<String>,
     /// Optional per-display playlist and interval overrides (#78).
@@ -999,6 +1006,7 @@ impl From<&AppSettings> for UiSettingsDto {
             library_folders: s.library_folders.clone(),
             shortcuts: s.shortcuts.clone(),
             hide_foldered_in_all: s.hide_foldered_in_all,
+            hide_we_presets: s.hide_we_presets,
             active_playlist_id: s.active_playlist_id.clone(),
             monitor_playlists: s.monitor_playlists.clone(),
             hidden_count: s.hidden_wallpapers.len(),
@@ -1046,7 +1054,9 @@ pub fn build_library_items(
 
     // Each item asks the file system a few things; a large library does that on a few threads.
     let built = frame_scene::parallel_map(&scan.entries, |entry| {
-        if settings.is_hidden(&entry.dir) {
+        if (settings.hide_we_presets && entry.source == WallpaperSource::WeDefaultProject)
+            || settings.is_hidden(&entry.dir)
+        {
             return None;
         }
         let norm_key = normalize_wallpaper_key(&entry.dir);
@@ -1863,6 +1873,37 @@ mod tests {
             assert!(previews.is_empty(), "{previews:?}");
         }
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_wallpapers_that_come_with_wallpaper_engine_can_be_left_out() {
+        let entry = |name: &str, source| {
+            WallpaperLibraryEntry::from_media_file(Path::new(name), source).unwrap()
+        };
+        let scan = LibraryScanResult {
+            entries: vec![
+                entry("/we/preset.png", WallpaperSource::WeDefaultProject),
+                entry("/we/own.png", WallpaperSource::WeMyProject),
+                entry("/workshop/1.png", WallpaperSource::SteamWorkshop),
+            ],
+            ..LibraryScanResult::default()
+        };
+        let titles = |settings: &AppSettings| -> Vec<String> {
+            let (items, _) = build_library_items(&scan, settings);
+            items.into_iter().map(|item| item.title).collect()
+        };
+        let mut settings = AppSettings::default();
+        assert_eq!(titles(&settings), ["preset", "own", "1"]);
+        let request: UiRequest =
+            serde_json::from_str(r#"{"cmd":"hideWePresets","hide":true}"#).unwrap();
+        let UiRequest::HideWePresets { hide } = request else {
+            panic!()
+        };
+        settings.hide_we_presets = hide;
+        let settings: AppSettings =
+            serde_json::from_value(serde_json::to_value(settings).unwrap()).unwrap();
+        assert!(UiSettingsDto::from(&settings).hide_we_presets);
+        assert_eq!(titles(&settings), ["own", "1"]);
     }
 
     #[test]

@@ -2314,6 +2314,12 @@ impl UiApp {
                 let toast = self.import_wallpaper_engine();
                 self.push_state_to_ui(Some(toast));
             }
+            UiRequest::HideWePresets { hide } => {
+                self.settings.hide_we_presets = hide;
+                self.save_settings();
+                self.rescan_library();
+                self.push_state_to_ui(None);
+            }
             UiRequest::RestoreHiddenWallpapers => {
                 let restored = self.settings.clear_hidden_wallpapers();
                 self.save_settings();

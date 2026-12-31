@@ -662,6 +662,9 @@ pub struct AppSettings {
     /// Leave wallpapers that are in a folder out of the "All" view, as Wallpaper Engine does.
     #[serde(default)]
     pub hide_foldered_in_all: bool,
+    /// Hide the built-in Wallpaper Engine collection without changing saved assignments.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hide_we_presets: bool,
     /// Currently selected named playlist ID used for rotation and Next Wallpaper (if any).
     #[serde(default)]
     pub active_playlist_id: Option<String>,
@@ -737,6 +740,7 @@ impl Default for AppSettings {
             youtube_proxy: String::new(),
             playlist_change_on_start: false,
             hide_foldered_in_all: false,
+            hide_we_presets: false,
             active_playlist_id: None,
             monitor_playlists: BTreeMap::new(),
             music: MusicWallpaperConfig::default(),
