@@ -748,6 +748,8 @@
   "tray.nextWallpaper": "Следующие обои",
   "tray.openUi": "Открыть FRustless-KDE",
   "tray.pause": "Пауза",
+  "tray.previousWallpaper": "Предыдущие обои",
+  "tray.recents": "Недавние обои",
   "tray.reload": "Перезагрузить",
   "tray.resume": "Продолжить",
   "tray.tooltip": "FRustless-KDE — {title}",

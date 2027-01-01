@@ -734,6 +734,8 @@
   "tray.nextWallpaper": "تصویر زمینه بعدی",
   "tray.openUi": "باز کردن FRustless-KDE",
   "tray.pause": "توقف موقت",
+  "tray.previousWallpaper": "تصویر زمینه قبلی",
+  "tray.recents": "تصاویر زمینه اخیر",
   "tray.reload": "بارگذاری مجدد",
   "tray.resume": "ادامه",
   "tray.tooltip": "FRustless-KDE — {title}",

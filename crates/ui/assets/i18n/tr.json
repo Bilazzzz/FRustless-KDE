@@ -597,6 +597,8 @@
   "tray.nextWallpaper": "Sonraki Duvar Kağıdı",
   "tray.openUi": "FRustless-KDE'ı Aç",
   "tray.pause": "Duraklat",
+  "tray.previousWallpaper": "Önceki Duvar Kağıdı",
+  "tray.recents": "Son Duvar Kağıtları",
   "tray.reload": "Yeniden Yükle",
   "tray.resume": "Devam Et",
   "tray.tooltip": "FRustless-KDE — {title}",

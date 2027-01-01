@@ -625,6 +625,8 @@
   "tray.nextWallpaper": "Siguiente fondo",
   "tray.openUi": "Abrir FRustless-KDE",
   "tray.pause": "Pausar",
+  "tray.previousWallpaper": "Fondo anterior",
+  "tray.recents": "Fondos recientes",
   "tray.reload": "Recargar",
   "tray.resume": "Reanudar",
   "tray.tooltip": "FRustless-KDE — {title}",

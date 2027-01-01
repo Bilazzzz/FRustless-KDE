@@ -432,6 +432,8 @@ pub(crate) fn cmd_run_live2d(args: &[String]) -> Result<(), String> {
                     match cmd {
                         TrayCommand::OpenUi
                         | TrayCommand::NextWallpaper
+                        | TrayCommand::OpenRecent(_)
+                        | TrayCommand::PreviousWallpaper
                         | TrayCommand::NextPlaylist => {}
                         TrayCommand::TogglePause => {
                             manual_paused = !manual_paused;

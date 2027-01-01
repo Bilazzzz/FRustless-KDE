@@ -78,7 +78,7 @@ pub struct DesktopHostConfig {
 }
 
 /// User action triggered from the Plasma system tray icon menu.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TrayCommand {
     /// User clicked "Open FRustless-KDE" or double-clicked the tray icon in UI mode.
     OpenUi,
@@ -86,6 +86,10 @@ pub enum TrayCommand {
     NextWallpaper,
     /// User clicked "Next Playlist" (offered once a playlist has wallpapers).
     NextPlaylist,
+    /// Return to the preceding wallpaper on the rotation display.
+    PreviousWallpaper,
+    /// A path resolved by the tray from a stable submenu ID.
+    OpenRecent(std::path::PathBuf),
     /// User clicked "Pause Wallpaper" / "Resume Wallpaper".
     TogglePause,
     /// User clicked "Mute Audio" / "Unmute Audio".
@@ -113,6 +117,10 @@ pub struct TrayLabels {
     pub next_wallpaper: String,
     /// Switch the rotation to the next playlist.
     pub next_playlist: String,
+    /// Go back to the preceding wallpaper.
+    pub previous_wallpaper: String,
+    /// Recent wallpaper submenu title.
+    pub recents: String,
     /// Reload the active wallpaper.
     pub reload: String,
     /// Exit the application.
@@ -129,6 +137,8 @@ impl Default for TrayLabels {
             unmute: "Unmute".to_string(),
             next_wallpaper: "Next Wallpaper".to_string(),
             next_playlist: "Next Playlist".to_string(),
+            previous_wallpaper: "Previous Wallpaper".into(),
+            recents: "Recent Wallpapers".into(),
             reload: "Reload".to_string(),
             exit: "Exit".to_string(),
         }

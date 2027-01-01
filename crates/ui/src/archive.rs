@@ -2,7 +2,7 @@
 //!
 //! Extracts user-selected or drag-and-dropped `.zip` / `.7z` archives (such as
 //! Live2D `.model3.json` packs, Scene folders, Web wallpapers, or video bundles)
-//! into `%LOCALAPPDATA%\frustless-kde\downloads\<slug>\` with strict Zip-Slip path
+//! into `$XDG_DATA_HOME/frustless-kde/downloads/<slug>/` with strict Zip-Slip path
 //! traversal protection and total-size limits, then writes a `project.json`
 //! manifest if the archive did not already contain one.
 
@@ -22,6 +22,8 @@ pub struct ExtractedArchive {
     pub wallpaper_dir: PathBuf,
     /// Human-readable display title derived from the archive or model name.
     pub title: String,
+    /// Number of independent wallpapers in a media-only collection.
+    pub wallpapers: usize,
     /// Detected wallpaper type label (`Live2D`, `Scene`, `Web`, `Video`, `Application`).
     pub kind_label: &'static str,
 }
@@ -34,7 +36,7 @@ pub fn is_supported_archive(path: &Path) -> bool {
         .is_some_and(|e| e.eq_ignore_ascii_case("zip") || e.eq_ignore_ascii_case("7z"))
 }
 
-/// Extracts `archive_path` (`.zip` or `.7z`) into `%LOCALAPPDATA%\frustless-kde\downloads\`
+/// Extracts `archive_path` (`.zip` or `.7z`) into `$XDG_DATA_HOME/frustless-kde/downloads/`
 /// and prepares a ready-to-load wallpaper directory.
 pub fn extract_wallpaper_archive(archive_path: &Path) -> Result<ExtractedArchive, String> {
     let base_dir = downloads_root_dir();
@@ -108,7 +110,15 @@ pub fn extract_wallpaper_archive_into(
     // Keep the archive's own `project.json`; otherwise write one so `scan_wallpaper_library`
     // discovers the folder under `downloads/`.
     let title = project_title(&dest_dir).unwrap_or_else(|| derive_title(stem, &found.rel_entry));
-    if !dest_dir.join("project.json").is_file() {
+    let bare = !dest_dir.join("project.json").is_file();
+    let collection = (bare && found.we_type == "video")
+        .then(|| lay_out_collection(&dest_dir))
+        .transpose()
+        .inspect_err(|_| {
+            let _ = fs::remove_dir_all(&dest_dir);
+        })?
+        .flatten();
+    if bare && collection.is_none() {
         let mut preview_rel = find_preview_image(&dest_dir);
         if preview_rel.is_none()
             && found.we_type == "live2d"
@@ -118,6 +128,9 @@ pub fn extract_wallpaper_archive_into(
             )
         {
             preview_rel = Some("preview.png".to_string());
+        }
+        if preview_rel.is_none() && has_extension(&found.rel_entry, PICTURES) {
+            preview_rel = Some(found.rel_entry.clone());
         }
         write_wrapper_project_json(
             &dest_dir,
@@ -141,6 +154,7 @@ pub fn extract_wallpaper_archive_into(
 
     Ok(ExtractedArchive {
         wallpaper_dir: final_dir,
+        wallpapers: collection.unwrap_or(1),
         title,
         kind_label: found.kind_label,
     })
@@ -405,6 +419,61 @@ fn detect_extracted_entry(root: &Path) -> Option<DetectedEntry> {
         });
     }
     None
+}
+
+const PICTURES: &[&str] = &["gif", "png", "jpg", "jpeg", "webp", "bmp"];
+
+fn has_extension(name: &str, extensions: &[&str]) -> bool {
+    Path::new(name)
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| extensions.iter().any(|x| x.eq_ignore_ascii_case(e)))
+}
+
+/// An archive that is no wallpaper by itself but holds several pictures or videos: puts them all
+/// into `root`, where the library finds each one as it does in any folder, and returns how many.
+/// `None` for a single one, which may have a picture beside it.
+fn lay_out_collection(root: &Path) -> Result<Option<usize>, String> {
+    let mut files = Vec::new();
+    collect_files(root, root, 0, 5, &mut files);
+    files.sort();
+    let stem = |name: &str| {
+        Path::new(name)
+            .file_stem()
+            .map(|s| s.to_string_lossy().to_ascii_lowercase())
+            .unwrap_or_default()
+    };
+    files.retain(|f| has_extension(f, frame_scene::VIDEO_EXTENSIONS) || has_extension(f, PICTURES));
+    // The library leaves these out too.
+    let shown = || {
+        files
+            .iter()
+            .filter(|f| !matches!(stem(f).as_str(), "preview"))
+    };
+    let count = shown().count();
+    let videos = shown()
+        .filter(|f| has_extension(f, frame_scene::VIDEO_EXTENSIONS))
+        .count();
+    if count < 2 || (count, videos) == (2, 1) {
+        return Ok(None);
+    }
+    for name in files.iter().filter(|name| name.contains('/')) {
+        let from = root.join(name);
+        let (base, extension) = (
+            from.file_stem().unwrap_or_default().to_string_lossy(),
+            from.extension().unwrap_or_default().to_string_lossy(),
+        );
+        // Two folders can have a file of the same name.
+        let to = (1..)
+            .map(|n| match n {
+                1 => root.join(format!("{base}.{extension}")),
+                _ => root.join(format!("{base} ({n}).{extension}")),
+            })
+            .find(|to| !to.exists())
+            .unwrap_or_else(|| from.clone());
+        fs::rename(&from, &to).map_err(|e| format!("Failed to move `{name}`: {e}"))?;
+    }
+    Ok(Some(count))
 }
 
 fn find_preview_image(root: &Path) -> Option<String> {
@@ -753,5 +822,52 @@ mod tests {
             assert_eq!(dialog.matches(&format!("*.{ext};")).count(), 2, "{ext}");
         }
         let _ = fs::remove_dir_all(&tmp);
+    }
+    #[test]
+    fn an_archive_of_pictures_brings_them_all() {
+        use std::io::Write as _;
+        let root =
+            std::env::temp_dir().join(format!("frustless-archive-many-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let make = |name: &str, files: &[&str]| {
+            let path = root.join(name);
+            let mut zip = zip::ZipWriter::new(File::create(&path).unwrap());
+            for file in files {
+                zip.start_file(*file, zip::write::SimpleFileOptions::default())
+                    .unwrap();
+                zip.write_all(file.as_bytes()).unwrap();
+            }
+            zip.finish().unwrap();
+            extract_wallpaper_archive_into(&path, &root.join("downloads")).unwrap()
+        };
+        let many = make(
+            "many.zip",
+            &[
+                "a.jpg",
+                "day/b.PNG",
+                "day/preview.png",
+                "night/b.PNG",
+                "notes.txt",
+            ],
+        );
+        assert_eq!(many.wallpapers, 3);
+        let found =
+            frame_scene::scan_wallpaper_library(std::slice::from_ref(&many.wallpaper_dir), None);
+        let titles: Vec<_> = found
+            .entries
+            .iter()
+            .filter(|e| e.dir.starts_with(&many.wallpaper_dir))
+            .map(|e| e.title.as_str())
+            .collect();
+        assert_eq!(titles, ["a", "b", "b (2)"]);
+
+        // One picture, and a video with its poster, are one wallpaper.
+        let one = make("one.zip", &["sea/only.jpg"]);
+        assert_eq!(one.wallpapers, 1);
+        let project = frame_scene::WallpaperProject::load_from_dir(&one.wallpaper_dir).unwrap();
+        assert_eq!(project.preview.as_deref(), Some("sea/only.jpg"));
+        assert_eq!(make("film.zip", &["film.mp4", "film.jpg"]).wallpapers, 1);
+        let _ = fs::remove_dir_all(&root);
     }
 }

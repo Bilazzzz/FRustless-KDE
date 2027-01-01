@@ -18,6 +18,8 @@ pub mod ipc;
 mod linux;
 mod paste;
 pub mod protocol;
+mod recents;
+mod shuffle;
 pub mod sources;
 pub mod supervisor;
 pub mod trial;

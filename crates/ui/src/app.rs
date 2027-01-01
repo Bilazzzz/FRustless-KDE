@@ -30,6 +30,7 @@ use crate::ipc::{
 };
 
 use crate::protocol::{PreviewRegistry, TRAY_LOGO_PNG};
+use crate::shuffle::{ShuffleRounds, WHOLE_LIBRARY};
 use crate::sources::{
     ExternalDownloadProgress, ExternalSourcePageResult, download_external_wallpaper_with_progress,
     fetch_external_source_page,
@@ -54,6 +55,8 @@ use crate::youtube::{
 
 #[path = "app_browse.rs"]
 mod picker;
+#[path = "app_recents.rs"]
+mod recent;
 #[path = "app_trial.rs"]
 mod trying;
 #[path = "app_upkeep.rs"]
@@ -218,6 +221,7 @@ pub struct UiApp {
     previews: PreviewRegistry,
     supervisor: WallpaperSupervisor,
     tray: Option<SystemTrayIcon>,
+    recents: crate::recents::Recents,
 
     hotkeys: Option<GlobalHotkeys>,
     playlist_cursors: BTreeMap<String, usize>,
@@ -225,6 +229,7 @@ pub struct UiApp {
     /// interval change, or when it started rotating.
     playlist_last_cycles: BTreeMap<String, Instant>,
     shuffle_nonce: u64,
+    shuffle_rounds: ShuffleRounds,
     session: Option<UiSession>,
     ipc_inbox: Arc<Mutex<Vec<UiRequest>>>,
     picker: picker::PickerState,
@@ -319,6 +324,13 @@ fn tray_labels_for_language(language: &str) -> TrayLabels {
         unmute: tr_or(language, "tray.unmute", &defaults.unmute).to_string(),
         next_wallpaper: tr_or(language, "tray.nextWallpaper", &defaults.next_wallpaper).to_string(),
         next_playlist: tr_or(language, "tray.nextPlaylist", &defaults.next_playlist).to_string(),
+        previous_wallpaper: tr_or(
+            language,
+            "tray.previousWallpaper",
+            &defaults.previous_wallpaper,
+        )
+        .into(),
+        recents: tr_or(language, "tray.recents", &defaults.recents).into(),
         reload: tr_or(language, "tray.reload", &defaults.reload).to_string(),
         exit: tr_or(language, "tray.exit", &defaults.exit).to_string(),
     }
@@ -372,6 +384,8 @@ impl UiApp {
         let check_updates_online = config.max_seconds.is_none();
         let accent = read_accent_palette();
 
+        let recents = crate::recents::Recents::load(config_path.with_file_name("recents.json"));
+        let shuffle_rounds = ShuffleRounds::load(config_path.with_file_name("shuffle.json"));
         let mut app = Self {
             config,
             config_path,
@@ -390,6 +404,8 @@ impl UiApp {
             playlist_cursors: BTreeMap::new(),
             playlist_last_cycles: BTreeMap::new(),
             shuffle_nonce: 0,
+            shuffle_rounds,
+            recents,
             session: None,
             ipc_inbox,
             picker: Default::default(),
@@ -1236,6 +1252,7 @@ impl UiApp {
         let (items, preview_map) = build_library_items(&scan, &self.settings);
         self.previews.replace_all(preview_map);
         self.library = items;
+        self.sync_tray_recents();
     }
 
     /// Adds the folders and screen playlists of Wallpaper Engine to the ones here, and says what
@@ -1364,6 +1381,8 @@ impl UiApp {
         if let Some(ref mut tray) = self.tray {
             tray.update_status(paused, muted, &tip);
         }
+        self.note_recent();
+        self.sync_tray_recents();
     }
 
     /// Saves the settings; the next [`Self::push_state_to_ui`] says so if that failed.
@@ -1443,6 +1462,8 @@ impl UiApp {
             TrayCommand::NextWallpaper => {
                 self.advance_playlist();
             }
+            TrayCommand::PreviousWallpaper => self.open_previous(),
+            TrayCommand::OpenRecent(path) => self.open_recent(Some(&path)),
             TrayCommand::NextPlaylist => {
                 self.next_playlist();
             }
@@ -2216,7 +2237,7 @@ impl UiApp {
                         match crate::archive::extract_wallpaper_archive(&chosen) {
                             Ok(extracted) => {
                                 last_name = extracted.title;
-                                added += 1;
+                                added += extracted.wallpapers;
                                 continue;
                             }
                             Err(err) => {
@@ -3633,16 +3654,28 @@ impl UiApp {
                 .filter_map(|(pos, k)| other_keys.contains(k).then_some(pos))
                 .collect();
 
-            let start = if self.settings.playlist_shuffle {
+            let pos = if self.settings.playlist_shuffle {
+                let list = match source {
+                    EffectivePlaylistSource::Named(id) => id,
+                    _ if self.settings.playlist_favorites_only => "::favorites",
+                    _ => WHOLE_LIBRARY,
+                };
                 self.shuffle_nonce = self.shuffle_nonce.wrapping_add(1);
                 let ticks_100ns = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .map_or(1u64, |d| (d.as_nanos() / 100) as u64);
-                shuffle_start_index(ticks_100ns, self.shuffle_nonce)
+                let random = shuffle_start_index(ticks_100ns, self.shuffle_nonce);
+                self.shuffle_rounds
+                    .pick(list, &keys, random, &current, &used)
             } else {
-                ordered_start_index(self.playlist_cursors.get(target).copied(), &keys, &current)
+                let start = ordered_start_index(
+                    self.playlist_cursors.get(target).copied(),
+                    &keys,
+                    &current,
+                );
+                pick_next(&keys, start, &current, &used)
             };
-            let Some(pos) = pick_next(&keys, start, &current, &used) else {
+            let Some(pos) = pos else {
                 continue;
             };
             if !self.settings.playlist_shuffle {
@@ -3659,6 +3692,11 @@ impl UiApp {
         if !picks.is_empty() {
             for (target, path, _) in &picks {
                 self.assign_wallpaper(target, path.clone());
+            }
+            if self.settings.playlist_shuffle {
+                self.shuffle_rounds.save(|id| {
+                    id == "::favorites" || self.settings.playlists.iter().any(|l| l.id == id)
+                });
             }
             self.save_settings();
         }
@@ -3890,7 +3928,12 @@ fn ordered_start_index(cursor: Option<usize>, keys: &[&str], current: &str) -> u
 
 /// First pool index from `start` (wrapping) that is neither `current` nor already `used` by another
 /// display in this rotation, relaxing those rules in turn when the pool is too small.
-fn pick_next(keys: &[&str], start: usize, current: &str, used: &[usize]) -> Option<usize> {
+pub(crate) fn pick_next(
+    keys: &[&str],
+    start: usize,
+    current: &str,
+    used: &[usize],
+) -> Option<usize> {
     let order = || (0..keys.len()).map(|i| (start % keys.len() + i) % keys.len());
     order()
         .find(|i| keys[*i] != current && !used.contains(i))
