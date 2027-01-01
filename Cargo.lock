@@ -819,6 +819,7 @@ dependencies = [
 name = "frame-desktop-host"
 version = "1.0.0"
 dependencies = [
+ "async-io",
  "libc",
  "png",
  "raw-window-handle",

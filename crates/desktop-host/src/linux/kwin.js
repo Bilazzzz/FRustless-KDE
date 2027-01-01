@@ -24,25 +24,27 @@ function publish() {
     const outputs = Object.create(null);
     let focus = null;
     for (const w of workspace.windowList()) {
-        if (!current(w)) continue;
-        const name = w.output.name;
-        // Full maximize is horizontal | vertical. Older KWin versions lack
-        // maximizeMode; compare the frame (including decorations) to the work area.
-        // KWin tiling and client-side borders can leave a narrow rim on all
-        // four sides without setting maximizeMode. Use logical units and keep
-        // the tighter test for dialogs, partial maximization and fullscreen.
-        const area = !w.fullScreen && workspace.clientArea(KWin.MaximizeArea, w);
-        const rim = area && w.normalWindow && !w.dialog && !w.maximizeMode
-            ? Math.max(1, Math.min(16, Math.min(area.width, area.height) / 64)) : 1;
-        const maximized = w.maximizeMode === 3 || covers(w.frameGeometry, area, rim);
-        const full = w.fullScreen || (!maximized && covers(w.frameGeometry, w.output.geometry));
-        if (full || maximized) {
-            const state = outputs[name] || (outputs[name] = [name, false, false]);
-            state[1] = state[1] || full;
-            state[2] = state[2] || maximized;
-        }
-        if (w.active && (reportFocus || full || maximized))
-            focus = [name, full, maximized, reportFocus ? Math.max(0, w.pid) : 0];
+        try {
+            if (!current(w)) continue;
+            const name = w.output.name;
+            // Full maximize is horizontal | vertical. Older KWin versions lack
+            // maximizeMode; compare the frame (including decorations) to the work area.
+            // KWin tiling and client-side borders can leave a narrow rim on all
+            // four sides without setting maximizeMode. Use logical units and keep
+            // the tighter test for dialogs, partial maximization and fullscreen.
+            const area = !w.fullScreen && workspace.clientArea(KWin.MaximizeArea, w);
+            const rim = area && w.normalWindow && !w.dialog && !w.maximizeMode
+                ? Math.max(1, Math.min(16, Math.min(area.width, area.height) / 64)) : 1;
+            const maximized = w.maximizeMode === 3 || covers(w.frameGeometry, area, rim);
+            const full = w.fullScreen || (!maximized && covers(w.frameGeometry, w.output.geometry));
+            if (full || maximized) {
+                const state = outputs[name] || (outputs[name] = [name, false, false]);
+                state[1] = state[1] || full;
+                state[2] = state[2] || maximized;
+            }
+            if (w.active && (reportFocus || full || maximized))
+                focus = [name, full, maximized, reportFocus ? Math.max(0, w.pid) : 0];
+        } catch (_) { /* A just-destroyed window must not hide the rest. */ }
     }
     const payload = JSON.stringify([Object.values(outputs), focus]);
     if (payload === last) return;
@@ -74,3 +76,15 @@ workspace.windowAdded.connect(function(w) {
 listen(workspace, ['windowRemoved', 'windowActivated', 'currentDesktopChanged',
     'currentActivityChanged', 'showingDesktopChanged', 'clientAreasChanged', 'screensChanged', 'virtualScreenGeometryChanged'], publish);
 publish();
+
+// One outstanding request per live script. Retry a full snapshot, including
+// when its payload matches the previous send (e.g. a lost D-Bus message).
+function refresh() {
+    callDBus(destination, '/Coverage', 'io.github.Bilazzzz.FRUSTless.Coverage', 'Refresh', function(alive) {
+        if (alive !== true) return;
+        last = '';
+        publish();
+        refresh();
+    });
+}
+refresh();

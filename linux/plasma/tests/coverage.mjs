@@ -13,8 +13,13 @@ const w = {output, normalWindow: true, desktops: [], activities: [], frameGeomet
     frameGeometryChanged: signal(), minimizedChanged: signal(), maximizeModeChanged: signal()};
 const workspace = {windowList: () => [w], clientArea: () => work, windowAdded: signal(),
     currentDesktop: {id: 'one'}, clientAreasChanged: signal()};
-let covered;
+let covered, refresh, observed = 0;
 runInNewContext(source, {workspace, KWin: {MaximizeArea: 1}, callDBus(...args) {
+    if (args[3] === "Refresh") {refresh = args[4]; return;}
+    if (args[3] === 'NameHasOwner') {args.at(-1)(true); return;}
+    assert.equal(args[3], 'Changed');
+    assert.equal(Number(args[4]), observed + 1);
+    ++observed;
     covered = JSON.parse(args.at(-1))[0];
 }});
 const paused = [['HDMI', false, true]];
@@ -45,3 +50,37 @@ w.maximizeMode = 0;
 w.fullScreen = true;
 w.frameGeometryChanged.emit();
 assert.deepEqual(covered, [['HDMI', true, false]]);
+
+// An omitted KWin event is repaired by the next heartbeat.
+w.fullScreen = false;
+w.frameGeometry = inset(8);
+refresh(true);
+assert.deepEqual(covered, paused);
+const beforeResync = observed;
+refresh(true);
+assert.equal(observed, beforeResync + 1);
+
+// Exercise four hours worth of callbacks without claiming real elapsed time.
+// New windows must still subscribe, even when another client disappears during a scan.
+const stale = {get output() {throw new Error('destroyed');}};
+const windows = [stale];
+workspace.windowList = () => windows;
+for (let i = 0; i < 1440; ++i) {
+    const next = refresh;
+    refresh = null;
+    next(true);
+    assert.equal(typeof refresh, 'function');
+    assert.deepEqual(covered, []);
+}
+const late = {...w, frameGeometryChanged: signal(), minimizedChanged: signal(), frameGeometry: inset(65)};
+windows.push(late);
+workspace.windowAdded.emit(late);
+late.frameGeometry = inset(8);
+late.frameGeometryChanged.emit();
+assert.deepEqual(covered, paused, 'new framed window after prolonged idle');
+late.minimized = true;
+late.minimizedChanged.emit();
+assert.deepEqual(covered, []);
+late.minimized = false; // dropped signal
+refresh(true);
+assert.deepEqual(covered, paused);

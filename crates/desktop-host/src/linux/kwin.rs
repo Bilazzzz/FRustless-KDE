@@ -1,4 +1,4 @@
-//! Observe windows through KWin signals without polling windows or editing KWin settings.
+//! KWin window signals with infrequent snapshots to recover missed changes.
 //! The worker's own `wl_display` is a private server and cannot enumerate desktop windows.
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::signals::{AppIdentity, FocusedWindow, MonitorWindows, ShellState};
 use zbus::blocking::{Connection, connection::Builder, fdo::DBusProxy};
@@ -21,6 +21,7 @@ type Snapshot = (Vec<(String, bool, bool)>, Option<(String, bool, bool, u32)>);
 struct Latest {
     data: Mutex<((u64, u64), Option<ShellState>)>,
     changed: AtomicBool,
+    pulse: Mutex<Option<(u64, Instant)>>,
 }
 
 impl Latest {
@@ -51,6 +52,15 @@ impl Latest {
                 app: AppIdentity::Pid(pid),
             }),
         };
+        *self
+            .pulse
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            Some((sequence.0, Instant::now()));
+        if current.1.as_ref() == Some(&state) {
+            current.0 = sequence;
+            return;
+        }
         *current = (sequence, Some(state));
         self.changed.store(true, Ordering::Release);
     }
@@ -64,6 +74,17 @@ struct Receiver {
 
 #[zbus::interface(name = "io.github.Bilazzzz.FRUSTless.Coverage")]
 impl Receiver {
+    // KWin JS does not expose timers on all supported Plasma versions. Keep one
+    // asynchronous request pending instead of polling from the render thread.
+    // The JS continuation audits actual coverage even after a missed signal.
+    async fn refresh(&self, #[zbus(header)] header: zbus::message::Header<'_>) -> bool {
+        if header.sender().is_none_or(|s| s.as_str() != self.owner) {
+            return false;
+        }
+        async_io::Timer::after(Duration::from_secs(10)).await;
+        true
+    }
+
     fn changed(
         &self,
         sequence: &str,
@@ -99,15 +120,17 @@ impl Watch {
                 let mut generation = 1;
                 let mut retry = 1;
                 loop {
-                    // Check only our own registration. No window enumeration, frame-thread
-                    // IPC or permanent loss of coverage after a KWin restart/script unload.
+                    // Supervise outside of the render thread, including during pause.
                     let interval = if script.is_some() { 4 } else { retry };
                     if rx.recv_timeout(Duration::from_secs(interval))
                         != Err(RecvTimeoutError::Timeout)
                     {
                         break;
                     }
-                    if script.as_ref().is_some_and(Script::loaded) {
+                    if script
+                        .as_ref()
+                        .is_some_and(|s| s.healthy(generation, &shared))
+                    {
                         continue;
                     }
                     drop(script.take());
@@ -158,10 +181,27 @@ impl Drop for Watch {
 struct Script {
     bus: Connection,
     plugin: String,
+    started: Instant,
 }
 
 impl Script {
-    fn loaded(&self) -> bool {
+    fn healthy(&self, generation: u64, latest: &Latest) -> bool {
+        let pulse = *latest
+            .pulse
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let last = pulse
+            .filter(|(g, _)| *g == generation)
+            .map_or(self.started, |(_, t)| t);
+        let grace = if last == self.started { 3 } else { 26 };
+        if last.elapsed() > Duration::from_secs(grace) {
+            tracing::warn!(
+                generation,
+                "KWin pause observer stopped responding; replacing it"
+            );
+            return false;
+        }
+
         self.bus
             .call_method(
                 Some(KWIN),
@@ -205,7 +245,6 @@ impl Script {
         let plugin = format!("frustless-kde-{}-{name}", std::process::id());
         let js = include_str!("kwin.js")
             .replace("@BUS@", &serde_json::to_string(name)?)
-            .replace("@PLUGIN@", &serde_json::to_string(&plugin)?)
             .replace("@FOCUS@", if focus { "true" } else { "false" });
         // loadScript requires a path. Create a private file only for the synchronous
         // load + run, never use a wallpaper-provided path or put code in a package.
@@ -218,21 +257,64 @@ impl Script {
             .mode(0o600)
             .open(&path)?;
         let result = (|| -> Result<Self, Box<dyn std::error::Error>> {
-            file.write_all(js.as_bytes())?;
-            let id: i32 = bus
-                .call_method(
-                    Some(KWIN),
-                    "/Scripting",
-                    Some(SCRIPTING),
-                    "loadScript",
-                    &(path.to_str().ok_or("invalid runtime directory")?, &plugin),
-                )?
-                .body()
-                .deserialize()?;
-            if id < 0 {
-                return Err("KWin rejected window observer".into());
-            }
-            let watch = Self { bus, plugin };
+            // KWin reads the script at run time. Write the final plugin name
+            // before run so the orphan cleanup always targets this instance.
+            // Some KWin versions allocate ScriptN using the number of scripts,
+            // not a free number. After a script is removed, run() on that path
+            // can silently address another live script. Never run an occupied
+            // path. Hold only our unstarted registrations until we find a free
+            // one. Their Drop unloads by unique name on success *and* error.
+            let mut collisions = Vec::new();
+            let (watch, id) = loop {
+                let paths: String = bus
+                    .call_method(
+                        Some(KWIN),
+                        "/Scripting",
+                        Some("org.freedesktop.DBus.Introspectable"),
+                        "Introspect",
+                        &(),
+                    )?
+                    .body()
+                    .deserialize()?;
+                let registration = if collisions.is_empty() {
+                    plugin.clone()
+                } else {
+                    format!("{plugin}-{}", collisions.len())
+                };
+                let id: i32 = bus
+                    .call_method(
+                        Some(KWIN),
+                        "/Scripting",
+                        Some(SCRIPTING),
+                        "loadScript",
+                        &(
+                            path.to_str().ok_or("invalid runtime directory")?,
+                            &registration,
+                        ),
+                    )?
+                    .body()
+                    .deserialize()?;
+                if id < 0 {
+                    return Err("KWin rejected window observer".into());
+                }
+                let watch = Self {
+                    bus: bus.clone(),
+                    plugin: registration,
+                    started: Instant::now(),
+                };
+                if !paths.contains(&format!("name=\"Script{id}\"")) {
+                    break (watch, id);
+                }
+                tracing::debug!(id, "KWin observer path already occupied");
+                collisions.push(watch);
+                if collisions.len() >= 16 {
+                    return Err("Too many occupied KWin observer paths".into());
+                }
+            };
+            file.write_all(
+                js.replace("@PLUGIN@", &serde_json::to_string(&watch.plugin)?)
+                    .as_bytes(),
+            )?;
             watch.bus.call_method(
                 Some(KWIN),
                 format!("/Scripting/Script{id}").as_str(),
@@ -262,6 +344,50 @@ impl Drop for Script {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn periodic_resync_does_not_wake_the_renderer_or_accept_late_events() {
+        let latest = Latest::default();
+        latest.update((1, 1), (vec![], None));
+        assert!(latest.changed.swap(false, Ordering::AcqRel));
+        latest.update((1, 3), (vec![], None));
+        latest.update((1, 2), (vec![("DP-1".into(), true, true)], None));
+        assert!(!latest.changed.load(Ordering::Acquire));
+        assert_eq!(latest.data.lock().unwrap().0, (1, 3));
+    }
+
+    #[test]
+    #[ignore = "requires a real Plasma session with KWin scripting"]
+    fn live_coverage_resynchronizes_without_window_events() {
+        let watch = Watch::start(false).unwrap();
+        let sequence = || watch.latest.data.lock().unwrap().0;
+        let pulse = || *watch.latest.pulse.lock().unwrap();
+        std::thread::sleep(Duration::from_secs(1));
+        let first = sequence();
+        let started = pulse();
+        eprintln!("initial {first:?} pulse={started:?}");
+        assert_eq!(first.0, 1);
+        assert!(started.is_some());
+        std::thread::sleep(Duration::from_secs(12));
+        assert!(pulse() > started);
+        assert!(sequence().1 > first.1);
+        assert_eq!(sequence().0, first.0);
+    }
+
+    #[test]
+    #[ignore = "requires a real Plasma session with KWin scripting"]
+    fn live_coverage_recovers_from_a_silent_registered_script() {
+        let watch = Watch::start(false).unwrap();
+        std::thread::sleep(Duration::from_secs(1));
+        assert_eq!(watch.latest.data.lock().unwrap().0.0, 1);
+        // Model a registered script that has stopped delivering snapshots.
+        // Only this test watch is affected; do not unload the user's observer.
+        let mut pulse = watch.latest.pulse.lock().unwrap();
+        *pulse = Some((1, Instant::now() - Duration::from_secs(40)));
+        drop(pulse);
+        std::thread::sleep(Duration::from_secs(5));
+        assert_eq!(watch.latest.data.lock().unwrap().0.0, 2);
+    }
+
     #[test]
     fn a_late_event_cannot_resume_a_covered_desktop() {
         let latest = Latest::default();
