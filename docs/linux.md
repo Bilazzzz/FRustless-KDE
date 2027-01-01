@@ -12,6 +12,10 @@ system packages; skip it if the distribution dependencies are already present.
 
 ```sh
 cargo build --locked --release -p frame-ui -p frame-tools --features frame-tools/split-web
+linux/qt/build.sh target/release
+# On an authorized Plasma session, with Python Pillow:
+linux/qt/build.sh target/quick-test --live-tests
+python3 linux/scripts/test-native-manager.py target/quick-test/frustless-kde-quick
 cargo fmt --all -- --check
 cargo clippy --workspace --locked --all-targets -- -D warnings
 cargo test --locked --workspace -- --test-threads=1
@@ -20,9 +24,13 @@ linux/scripts/test-install.sh
 ```
 
 The build creates `frame-ui`, `frame-tools` and `frustless-kde-web` in `target/release`.
+Build the adjacent `frustless-kde-quick`, `frustless-kde-qt` and `frustless-kde-text` with the command above
+before launching a Cargo build. The installer and native package scripts do this automatically.
+Qt 6.4+, Qt Quick Controls and Layouts, Qt WebEngine Widgets, CMake and pkg-config are required. Install KF6 KIO and
+KWindowSystem development packages for Plasma file dialogs and Wayland activation tokens.
 `./install.sh install --no-deps` installs the manager, tools, web helper, Qt plugin and
 desktop files. Installed commands: `frustless-kde` and `frustless-kde-tools`.
-The split executables keep WebKit out of native scene and video workers. Never mix
+The split executables keep Qt WebEngine out of the manager, native scene and video workers. Never mix
 an old helper with a new worker; use `linux/packaging/check-workers.sh "$HOME/.local"`
 and `linux/packaging/check-plasma.sh "$HOME/.local"` after a local install.
 
@@ -42,7 +50,7 @@ total values. Reopen normally to stop diagnostics. DRM per-client residency may 
 the same physical allocation on more than one client. DEC is a separate engine.
 
 Run `linux/scripts/test-va-texture.sh` with the appropriate hardware and media libraries.
-`linux/scripts/web-live-test.sh /path/to/test.mp4` requires Plasma, WebKitGTK, HTTPS test
+`linux/scripts/web-live-test.sh /path/to/test.mp4` requires Plasma, Qt WebEngine, HTTPS test
 tools and a local video; it presents temporary surfaces. For live desktop checks obtain
 permission, protect the original profile and never terminate the compositor. Use dedicated
 test buses for mock login and battery services, never the session or system bus in use.
@@ -60,7 +68,7 @@ test buses for mock login and battery services, never the session or system bus 
 | `list-library` | Discover Steam Workshop and local wallpaper projects |
 | `scene-dump`, `show-config` | Inspect scene and application settings |
 
-The Linux **Graphics API** preference (`graphics_api` in the profile) defaults to `vulkan`. When no hardware Vulkan device or initial surface is available it tries hardware OpenGL via EGL. Choosing `opengl` directly skips Vulkan. Use `--backend vulkan` or `--backend opengl` for one invocation of `run-scene`, `run-music`, `run-live2d`, `render-scene` or `render-live2d`. Check the actual `GPU` line; a Vulkan request can fall back. This does not select the video decoder, WebKit or Plasma backend. Software on CPU-only CI hosts requires `--allow-software` for the two off-screen rendering commands; it is not a desktop mode.
+The Linux **Graphics API** preference (`graphics_api` in the profile) defaults to `vulkan`. When no hardware Vulkan device or initial surface is available it tries hardware OpenGL via EGL. Choosing `opengl` directly skips Vulkan. Use `--backend vulkan` or `--backend opengl` for one invocation of `run-scene`, `run-music`, `run-live2d`, `render-scene` or `render-live2d`. Check the actual `GPU` line; a Vulkan request can fall back. This does not select the video decoder, Qt WebEngine or Plasma backend. Software on CPU-only CI hosts requires `--allow-software` for the two off-screen rendering commands; it is not a desktop mode.
 
 Minimal off-screen example (no desktop session or Wallpaper Engine assets needed):
 
@@ -104,7 +112,7 @@ Workshop library. Explicit asset and library directory overrides are retained.
 | `run-wallpaper [id-or-title-or-path]` | Resolve a wallpaper (or the saved one) and run the matching runner; this is what the manager app starts |
 | `run-stream <dir>` | YouTube stream wallpaper (`stream.json`), resolved with an external `yt-dlp` and played by `libmpv.so.2` |
 | `probe-libmpv` | Print the loaded libmpv path and client API version |
-| `probe-desktop` | Print the outputs, the selected backend and whether the GNOME extension answers |
+| `probe-desktop` | Print the outputs, the selected backend and whether the Plasma host answers |
 | `probe-audio [--seconds N]` | Check capture of the computer's audio output |
 | `bench-video <video>` | Play on a real wallpaper window with hardware and software decoding and print statistics |
 
@@ -127,7 +135,7 @@ image file that shows no picture at all (damaged, audio only, or a format
 signalling the event.
 
 Animated WebP is shown through the web view, because `libmpv` cannot decode it.
-It therefore needs WebKitGTK and uses more memory than other media, ignores
+It therefore needs Qt WebEngine and uses more memory than other media, ignores
 `--speed` and `--fps`, and keeps a copy of the file under
 `$XDG_CACHE_HOME/frustless-kde/animated-webp/` that is not removed automatically.
 
@@ -160,7 +168,7 @@ Known limits of stream wallpapers on Linux:
 - `SIGKILL` of a worker also stops `yt-dlp` and its helper processes. A helper
   that moves itself to another process group or session is not covered.
 
-Web wallpapers run in WebKitGTK with separate per-project storage. Real pointer
+Web wallpapers run in Qt WebEngine with separate per-project storage. Real pointer
 forwarding is opt-in. A canvas waiting for its first movement may receive a neutral
 position without a click or a real desktop coordinate. Do not disable the sandbox.
 

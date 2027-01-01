@@ -19,14 +19,14 @@ all of it.
 | Plasma shows only its previous background | Wrong wallpaper type or no private compositor socket | Select **FRustless-KDE** in desktop settings, then check `frustless-kde-tools probe-desktop` and restart the worker. |
 | Worker error that starts `Wayland error` | No Wayland session. X11 is not supported. | Log in to a Wayland session. |
 | Worker error about `libmpv` | The video library is missing. | `sudo apt install libmpv2` |
-| Worker error `web wallpapers need the WebKit sandbox...` | The sandbox for web wallpapers cannot start. | `sudo apt install bubblewrap xdg-dbus-proxy`. Your system must also allow unprivileged user namespaces. |
+| Manager window or web wallpaper closes immediately | Missing or mismatched Qt helpers, Wayland plugin, browser resources or sandbox | Run `linux/packaging/check-workers.sh "$HOME/.local"` in the checkout, check the terminal log, then rebuild with the distro dependencies via `./install.sh`. Do not disable Chromium's sandbox. |
 | Worker error `Application wallpapers are not supported...` | `.exe` wallpapers cannot run on Linux. | Choose another wallpaper. |
 | A wallpaper is gone from the library | Its file or folder was moved or deleted. frustless-kde usually does not copy files. | Put it back, or add it again. |
 | A scene looks wrong or empty | Many Workshop scenes need the Wallpaper Engine assets. | Set **Settings**, **Library & System**, **Wallpaper Engine assets folder**. |
 
-The web sandbox protects your computer from web pages. You can run web wallpapers without it by
-starting the app with `FRAME_ALLOW_UNSANDBOXED_WEB=1`, but only do that with wallpapers you
-wrote or fully trust.
+Web wallpapers use a separate Qt WebEngine profile. Keep Qt and Qt WebEngine up to date.
+Never start the manager as root. A system browser build without a given media codec may
+not play that format in HTML even when ordinary video wallpapers play via libmpv.
 
 ## Display problems
 

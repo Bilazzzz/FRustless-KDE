@@ -22,24 +22,27 @@ We aim to preserve sharpness, animation, shaders and mouse interaction while red
 
 | | FRustless-KDE |
 |---|---|
-| **Plasma integration** | A dedicated wallpaper type. A Qt module observes motion and left-button events without grabbing the keyboard or intercepting Plasma clicks. WebKit clicks require separate permission. |
+| **Plasma integration** | A dedicated wallpaper type. A Qt module observes motion and left-button events without grabbing the keyboard or intercepting Plasma clicks. Web wallpaper clicks require separate permission. |
+| **KDE manager** | Seven Qt Quick tabs, KIO file dialogs and KWindowSystem activation. No browser in the manager. Closing to the tray ends the window process without interrupting wallpapers. |
 | **Camera and audio** | Separate controls for camera parallax and sound reaction. Visualizers analyze speaker output, not microphone input. |
 | **Compatibility** | Steam folder IDs, conditional PNGs inside TEXB0004, legacy effects with `null` values, Fluid Simulation buffer swaps and image, MP4 and GIF imports from presets. |
 | **Auto-pause** | KWin reports windows covering the desktop. Fullscreen apps and maximized windows with borders have separate pause controls. |
 | **Lighting and text** | Point, directional and spot lights, distance fog and bloom in 3D scenes. System CJK font fallback and text blending against the background. |
 | **Scene anti-aliasing** | Off · FXAA · MSAA 2× · 4× · 8×. Falls back to FXAA when necessary to keep effects active. |
-| **Efficiency** | Native workers without WebKit, shared cover textures, partial text updates, compact masks and reused video, effect and particle refraction buffers. [Per-scene measurements](docs/BENCHMARKS.md) at matched resolution and FPS. |
+| **Efficiency** | Native workers without Qt WebEngine, shared cover textures, partial text updates, compact masks and reused video, effect and particle refraction buffers. [Per-scene measurements](docs/BENCHMARKS.md) at matched resolution and FPS. |
 | **Acceleration** | Vulkan by default, automatic fallback to OpenGL via EGL, or select OpenGL manually. Hardware video decoding via libmpv, Qt Wayland buffer import in Plasma. |
 | **Monitoring** | Wallpaper CPU, GPU, RAM and VRAM in the bottom status bar, sampled only while the manager window is active. |
 | **Installation** | Separate manager, workers, settings, caches, sockets, plugin and autostart. Update checks use [this repository](https://github.com/Bilazzzz/FRustless-KDE/releases) only. |
 
 Selected [frame-rust 3.5.0](https://github.com/aliumutidiz/frame-rust/releases/tag/v3.5.0) features include Wallpaper Engine folder and playlist imports, per-wallpaper scaling, custom shortcuts and rendering changes. Plasma global shortcuts use the desktop portal. [See where visuals match and where they still differ →](COMPATIBILITY.md)
 
-From [frame-rust 3.6.0](https://github.com/aliumutidiz/frame-rust/releases/tag/v3.6.0) we adapted multi-clip MDLA0007 animation parsing, 3D material ordering, display format negotiation, the Music disc animation and WebKit sandbox helper discovery. The fork keeps its Plasma host and input handling. The renderer can share depth storage with SSAO and defer private history buffers for hidden effects. [Measured impact and limits →](docs/BENCHMARKS.md)
+From [frame-rust 3.6.0](https://github.com/aliumutidiz/frame-rust/releases/tag/v3.6.0) we adapted multi-clip MDLA0007 animation parsing, 3D material ordering, display format negotiation and the Music disc animation. The fork keeps its Plasma host and input handling. The renderer can share depth storage with SSAO and defer private history buffers for hidden effects. [Measured impact and limits →](docs/BENCHMARKS.md)
 
 **Monitor resolution.** The scene renderer follows Plasma’s physical output size at 100% render scale. On a resolution change it rebuilds the internal targets. For eligible still layers, the original filter runs once at load time and only its result stays in memory. This is not a 1080p cap: 4K output, animated filters and video keep their normal rendering paths. [Measurements and limits](docs/BENCHMARKS.md).
 
 **Plasma pause and compatibility.** A maximized window with borders can leave a narrow gap below a panel. The KWin observer checks the usable area of that screen, not just fullscreen mode. Enable pause on maximized windows as well as fullscreen windows. The regular pause keeps GPU resources for a fast return.
+
+**Native window.** The library uses a virtualized Qt Quick grid. Press Ctrl+V to import a clipboard image. Other selected changes from [frame-rust 3.9.0](https://github.com/aliumutidiz/frame-rust/releases/tag/v3.9.0) cover water effect coordinates, particles following individual parents, web preset files and Workshop folders created after startup. The former HTML interface is no longer installed. Some styling and control behavior differ.
 
 Selected changes from [frame-rust 3.8.0](https://github.com/aliumutidiz/frame-rust/releases/tag/v3.8.0): zero-width downward fades, releasing paused scene audio output after about five seconds, and a Settings switch to hide Wallpaper Engine’s built-in collection from the library and playlists. It does not delete projects or cancel the current wallpaper. [Measurements on Plasma](docs/BENCHMARKS.md).
 
@@ -60,6 +63,8 @@ cd FRustless-KDE
 ```
 
 The installer reads `/etc/os-release`: Arch/CachyOS/Manjaro (`pacman`), Fedora (`dnf`), Ubuntu, Linux Mint and Debian (`apt-get`). Only system dependencies require `sudo`. You'll need current stable Rust and Cargo. If neither `cargo` nor `rustup` is installed, the installer requests `rustup` from your distribution. Update an existing distro Rust toolchain yourself. The installer doesn't choose your GPU driver (e.g. `vulkan-radeon`/`mesa` on Arch), install Steam or download Wallpaper Engine. For video, check VA-API or the equivalent decoder for your driver.
+
+**KDE dependencies.** The installer builds helpers using system Qt 6 (6.4 or later), Qt Quick Controls, Qt WebEngine and CMake. Arch packages include `qt6-declarative`, `qt6-webengine`, `kio` and `kwindowsystem`. If the distribution lacks KF6 development headers, Qt provides platform dialogs and window activation. The desktop still requires Plasma 6. GTK and WebKitGTK are no longer direct dependencies. System Qt libraries may still load GLib, GIO, Pango or GdkPixbuf; do not remove them manually. Upgrading from an older build? Use `./install.sh update` **with dependency installation**.
 
 | From the checkout | Command |
 |---|---|
@@ -113,7 +118,7 @@ Dependency scripts install system packages. **Do not build as root.** Build for 
 | **Vulkan** · default | Tries Vulkan first, then OpenGL if it can't create a hardware device or initial Wayland surface. Retries Vulkan next launch. |
 | **OpenGL** | Opens EGL on the wallpaper's Wayland connection without initializing Vulkan in the engine. OpenGL 4.6 Core (`radeonsi`) on the test Radeon. |
 
-These are native backends of the shared **wgpu** renderer, not an OpenGL-to-Vulkan translation layer. The setting affects scenes, Music and Live2D, not KWin, WebKit or the video decoder. Without either hardware path the engine reports an error instead of running on the CPU. [Older GPUs have partial coverage](COMPATIBILITY.md). Compare [resource use](docs/BENCHMARKS.md) on your own wallpapers.
+These are native backends of the shared **wgpu** renderer, not an OpenGL-to-Vulkan translation layer. The setting affects scenes, Music and Live2D, not KWin, Qt WebEngine or the video decoder. Without either hardware path the engine reports an error instead of running on the CPU. [Older GPUs have partial coverage](COMPATIBILITY.md). Compare [resource use](docs/BENCHMARKS.md) on your own wallpapers.
 
 ### Choosing anti-aliasing
 
@@ -144,7 +149,7 @@ Look for `Backend: Plasma` and your monitor's physical size. For `run-scene`, ch
 
 ### Files and data
 
-The installer places `frustless-kde-web` beside `frustless-kde-tools`. It runs **instead of** the regular worker for web wallpapers only. Don't launch it manually. Move the complete `lib/frustless-kde` directory, not just the CLI. WebKitGTK is required for the library window and web wallpapers.
+The installer places `frustless-kde-web` beside `frustless-kde-tools`. It runs **instead of** the regular worker for web wallpapers only. Don't launch it manually. Move the complete `lib/frustless-kde` directory, not just the CLI. `frustless-kde-quick` is the manager window. Only `frustless-kde-qt` uses Qt WebEngine for web wallpapers. WebGL on the tested AMD system uses hardware ANGLE, not direct OpenGL. `frustless-kde-text` renders Music track labels.
 
 | Purpose | Default location |
 |---|---|
@@ -162,7 +167,7 @@ XDG overrides take precedence. The Steam library is shared, not copied. To switc
 
 **Scene fidelity:** Pointer ribbons interpolate between input samples. Scripted fonts, Cyrillic fallback and width-aware ellipses work on media labels and their shadows. Lit perspective scenes can use local Wallpaper Engine SSAO shaders. This improves contact shading at additional GPU and VRAM cost; see [measurements](docs/BENCHMARKS.md). GE-Proton is a reference for testing, not a runtime dependency.
 
-**Desktop coverage:** All 73 local projects started on Plasma Wayland (52 scenes, 7 presets, 11 VA-API videos and 3 WebKit pages). We repeated the six lit scenes and five controls after adding legacy spotlights. Of 104 scene frame pairs, 101 matched the preceding fork; two changed with restored lighting, one with random weather. A separate GE-Proton comparison confirmed the missing spotlight on `3047405322`. Short runs do not establish visual parity, long-term stability or smooth video startup. See [coverage and limits](COMPATIBILITY.md).
+**Desktop coverage:** 73 projects started on the intermediate build (52 scenes, 7 presets, 11 VA-API videos, 3 web projects). The 512-card fixture exercises the tabs and four settings sections. The new manager uses less RAM and VRAM, but web wallpapers use more RAM. Startup does not establish visual parity. [Compatibility](COMPATIBILITY.md) · [Measurements](docs/BENCHMARKS.md).
 
 **Earlier AA check:** 35 projects × 2 APIs × 2 AA modes produced 140 nonblank frames. Compared with `29ad570`, 117 frames matched exactly in the first run and 120 in the repeated package check. All 140 preserved alpha in both runs. All 47 effect previews matched the previous fork on both APIs; disabling each effect in a test copy changed the image. That doesn't guarantee complete effect accuracy. A separate test covers first-frame refraction for a hidden layer and child emitter. The [compatibility matrix](COMPATIBILITY.md) distinguishes Wallpaper Engine comparisons from known discrepancies.
 
