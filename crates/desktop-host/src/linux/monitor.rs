@@ -159,6 +159,19 @@ pub(crate) fn monitors_from_state(state: &WaylandState) -> Vec<MonitorInfo> {
     monitors
 }
 
+/// Block on Wayland output events without GTK or polling. The manager runs
+/// this on its own thread so hotplug also works before opening the UI.
+pub fn watch_outputs(changed: fn()) -> Result<()> {
+    let (_conn, mut queue, mut state) = wayland::connect()?;
+    state.take_outputs_dirty();
+    while queue.blocking_dispatch(&mut state).is_ok() {
+        if state.take_outputs_dirty() {
+            changed();
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -1,5 +1,4 @@
-//! Custom `https://frameui.localhost/` (Linux: `frameui://localhost/`) protocol serving embedded UI assets and
-//! allow-listed local wallpaper preview images (`preview.gif`, `preview.jpg`, `preview.png`).
+//! Private frameui://localhost/ resources for Qt Quick. No document or scripts.
 
 use std::borrow::Cow;
 use std::cell::Cell;
@@ -21,36 +20,25 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 use image::codecs::jpeg::JpegEncoder;
 use image::{DynamicImage, ImageReader, Rgb, RgbImage};
 
-use wry::http::{Request, Response, StatusCode, header};
+use http::{Request, Response, StatusCode, header};
 
-/// Returns `true` when `url` is a page of the embedded UI, the only origin allowed to send
-/// IPC requests or be navigated to. The trailing slash is part of the comparison, so
-/// `frameui://localhost.example/` does not pass.
+/// Match the private Qt Quick asset namespace, not a hostname with a similar prefix.
 #[must_use]
 pub fn is_trusted_ui_url(url: &str) -> bool {
     url.strip_prefix(UI_ORIGIN)
         .is_some_and(|rest| rest.starts_with('/'))
 }
 
-/// Custom scheme registered with `wry` (`https://frameui.localhost/`).
+/// Custom scheme registered by the manager host.
 pub const UI_PROTOCOL_SCHEME: &str = "frameui";
 
-/// Origin of every UI asset and preview URL, in the form WebKitGTK exposes custom schemes.
+/// Namespace of manager preview URLs.
 pub const UI_ORIGIN: &str = "frameui://localhost";
 
-/// Root URL loaded by the desktop UI WebKitGTK instance.
+/// Manager channel identifier, not a navigable page.
 pub const UI_ENTRY_URL: &str = "frameui://localhost/index.html";
 
-const INDEX_HTML: &str = include_str!("../assets/index.html");
-const PICKER_JS: &str = include_str!("../assets/picker.js");
-const PICKER_CSS: &str = include_str!("../assets/picker.css");
-const STYLES_CSS: &str = include_str!("../assets/styles.css");
-const APP_JS: &str = include_str!("../assets/app.js");
-const PREVIEWS_JS: &str = include_str!("../assets/previews.js");
-const YOUTUBE_JS: &str = include_str!("../assets/youtube.js");
-const MUSIC_JS: &str = include_str!("../assets/music.js");
-
-/// Embedded Simplified Chinese translation catalog (served only when `zh-CN` is selected).
+/// Simplified Chinese translations.
 pub const ZH_CN_JSON: &str = include_str!("../assets/i18n/zh-CN.json");
 
 /// Embedded Turkish translation catalog (served only when `tr` is selected).
@@ -77,7 +65,7 @@ pub const TRAY_LOGO_PNG: &[u8] = include_bytes!("../assets/tray.png");
 /// Thread-safe allow-list mapping wallpaper preview IDs to validated on-disk image paths.
 ///
 /// Serving previews strictly through this ID lookup table eliminates arbitrary filesystem read
-/// or path traversal risks from WebView requests.
+/// or path traversal risks from thumbnail requests.
 #[derive(Debug, Clone, Default)]
 pub struct PreviewRegistry {
     map: Arc<RwLock<HashMap<String, PathBuf>>>,
@@ -100,7 +88,7 @@ impl PreviewRegistry {
     }
 }
 
-/// Handles a WebKitGTK custom-protocol request for `https://frameui.localhost/...`.
+/// Handles a private Qt Quick resource request for `frameui://localhost/...`.
 pub fn serve_ui_request(
     previews: &PreviewRegistry,
     language: &str,
@@ -110,34 +98,6 @@ pub fn serve_ui_request(
     let trimmed = raw_path.trim_start_matches('/');
 
     match trimmed {
-        "" | "index.html" => text_response(StatusCode::OK, "text/html; charset=utf-8", INDEX_HTML),
-        "styles.css" => text_response(StatusCode::OK, "text/css; charset=utf-8", STYLES_CSS),
-        "app.js" => text_response(
-            StatusCode::OK,
-            "application/javascript; charset=utf-8",
-            APP_JS,
-        ),
-        "previews.js" => text_response(
-            StatusCode::OK,
-            "application/javascript; charset=utf-8",
-            PREVIEWS_JS,
-        ),
-        "picker.js" => text_response(
-            StatusCode::OK,
-            "application/javascript; charset=utf-8",
-            PICKER_JS,
-        ),
-        "picker.css" => text_response(StatusCode::OK, "text/css; charset=utf-8", PICKER_CSS),
-        "youtube.js" => text_response(
-            StatusCode::OK,
-            "application/javascript; charset=utf-8",
-            YOUTUBE_JS,
-        ),
-        "music.js" => text_response(
-            StatusCode::OK,
-            "application/javascript; charset=utf-8",
-            MUSIC_JS,
-        ),
         "i18n/zh-CN.json" if language == "zh-CN" => text_response(
             StatusCode::OK,
             "application/json; charset=utf-8",
@@ -792,7 +752,7 @@ mod tests {
                 let registry = registry.clone();
                 scope.spawn(move || {
                     let request = Request::builder()
-                        .uri(format!("{UI_ORIGIN}/app.js"))
+                        .uri(format!("{UI_ORIGIN}/logo.png"))
                         .body(Vec::new())
                         .unwrap();
                     let response = serve_ui_request(&registry, "en", &request);
@@ -804,12 +764,12 @@ mod tests {
     }
 
     #[test]
-    fn serves_requests_addressed_to_the_webkit_origin() {
+    fn serves_requests_addressed_to_the_manager_origin() {
         let registry = PreviewRegistry::default();
         for (path, status) in [
-            ("index.html", StatusCode::OK),
-            ("app.js", StatusCode::OK),
-            ("previews.js", StatusCode::OK),
+            ("index.html", StatusCode::NOT_FOUND),
+            ("app.js", StatusCode::NOT_FOUND),
+            ("previews.js", StatusCode::NOT_FOUND),
             ("preview/..%2F..%2Fetc%2Fpasswd", StatusCode::BAD_REQUEST),
             ("preview/unknown?mode=thumb", StatusCode::NOT_FOUND),
             ("../Cargo.toml", StatusCode::NOT_FOUND),
@@ -824,9 +784,6 @@ mod tests {
                 "{path}"
             );
         }
-        // Root-relative asset references work under both custom-protocol origins.
-        assert!(!INDEX_HTML.contains("frameui.localhost"));
-        assert!(!APP_JS.contains("frameui.localhost"));
     }
 
     #[test]
@@ -872,7 +829,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             serve_ui_request(&registry, "en", &html_req).status(),
-            StatusCode::OK
+            StatusCode::NOT_FOUND
         );
 
         let i18n_req = Request::builder()

@@ -84,6 +84,7 @@ install_tree() {
     date="$(date -u -d "@${SOURCE_DATE_EPOCH:-$(date +%s)}" +%Y-%m-%d)"
     lib="$usr/lib/frustless-kde"
 
+    "$REPO_DIR/linux/qt/build.sh" "$lib"
     install -Dm755 "$UI_BIN" "$lib/frustless-kde"
     install -Dm755 "$TOOLS_BIN" "$lib/frustless-kde-tools"
     local -a bins=("$lib/frustless-kde" "$lib/frustless-kde-tools")

@@ -1,4 +1,4 @@
-//! Live background wallpaper worker supervisor backed by a Win32 RAII Job Object.
+//! Wallpaper worker supervisor for Linux process groups.
 //!
 //! Supports both single all-displays playback (`"default"`) and **independent per-monitor**
 //! workers (`\\.\DISPLAY1`, `\\.\DISPLAY2`, ...) so multi-monitor users can run different
@@ -110,7 +110,7 @@ pub struct WallpaperSupervisor {
 }
 
 impl WallpaperSupervisor {
-    /// Creates a new supervisor resolving the sibling `frame-tools.exe` worker binary.
+    /// Creates a new supervisor resolving the sibling `frustless-kde-tools` worker binary.
     #[must_use]
     pub fn new() -> Self {
         let worker_exe = resolve_worker_executable();
@@ -138,7 +138,7 @@ impl WallpaperSupervisor {
     }
 
     /// Launches (or replaces) the wallpaper on `monitor_key` (`"default"` for all monitors, or a
-    /// specific Windows display device name like `\\.\DISPLAY1`). The other monitors keep
+    /// specific KWin output name like `DP-1`). The other monitors keep
     /// showing what they showed.
     pub fn apply_on_monitor(
         &mut self,
@@ -1190,7 +1190,7 @@ impl WallpaperSupervisor {
     }
 }
 
-/// Connector names (Linux) or device names (Windows) of the attached monitors; empty when they
+/// Connector names of the attached monitors; empty when they
 /// cannot be listed.
 pub(crate) fn connected_monitors() -> BTreeSet<String> {
     frame_desktop_host::enumerate_monitors()

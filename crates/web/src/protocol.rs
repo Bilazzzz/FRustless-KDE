@@ -1,4 +1,4 @@
-//! Secure local custom-protocol asset server for WebKitGTK (`https://frame.localhost/...`),
+//! Secure local custom-protocol asset server for Qt WebEngine (`https://frame.localhost/...`),
 //! avoiding `file://` CORS restrictions while blocking path traversal outside the wallpaper root.
 
 use std::path::{Component, Path, PathBuf};

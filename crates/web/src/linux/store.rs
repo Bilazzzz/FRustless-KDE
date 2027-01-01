@@ -1,6 +1,6 @@
 //! `localStorage` of a web wallpaper, kept by the host in one JSON file per folder.
 //!
-//! Two WebKit processes sharing a data directory lose each other's `localStorage` writes (the
+//! Two Qt WebEngine processes sharing a data directory lose each other's `localStorage` writes (the
 //! `SQLite` database stays locked by one of them), which happens during every worker hand-off and
 //! with one worker per monitor. So [`PRELOAD_JS`] replaces `window.localStorage`: it reads the
 //! file through the asset server and sends changes over IPC, and [`Store::apply`] merges them key
@@ -24,7 +24,7 @@ const QUOTA: usize = 5 * 1024 * 1024;
 const MAX_KEYS: usize = 10_000;
 
 /// Runs before the page: a `Storage` look-alike over the host's file. If the file cannot be
-/// fetched, the page keeps WebKit's own `localStorage`.
+/// fetched, the page keeps Qt WebEngine's own `localStorage`.
 pub(super) const PRELOAD_JS: &str = r#"
 (function() {
   if (window.__frameStorage || !window.ipc) return;

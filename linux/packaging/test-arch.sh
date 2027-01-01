@@ -12,7 +12,7 @@ fail() { echo "FAIL: $*" >&2; exit 1; }
 bsdtar -xf "$package" -C "$root"
 grep -Fxq 'pkgname = frustless-kde-git' "$root/.PKGINFO" || fail 'package name'
 grep -Fxq 'arch = x86_64' "$root/.PKGINFO" || fail 'package architecture'
-for dependency in mpv vulkan-icd-loader libglvnd webkit2gtk-4.1 libpulse ttf-dejavu bubblewrap xdg-dbus-proxy; do
+for dependency in mpv vulkan-icd-loader libglvnd qt6-webengine kio kwindowsystem libpulse ttf-dejavu; do
     grep -Fxq "depend = $dependency" "$root/.PKGINFO" || fail "missing dependency: $dependency"
 done
 

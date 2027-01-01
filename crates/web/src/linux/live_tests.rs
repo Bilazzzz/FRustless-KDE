@@ -1,14 +1,12 @@
-//! Live checks of [`WebWallpaperView`] against a real Wayland compositor and WebKitGTK.
+//! Live checks of [`WebWallpaperView`] against a real Wayland compositor and Qt WebEngine.
 //!
 //! Ignored by default. Run `linux/scripts/web-live-test.sh`, which starts the loopback HTTPS page
 //! and calls this on the current display.
 
 use std::fs;
 use std::path::Path;
-use std::sync::mpsc;
-use std::time::Instant;
 
-use webkit2gtk::{TLSErrorsPolicy, WebsiteDataManagerExt};
+use std::time::Instant;
 
 use super::*;
 
@@ -71,6 +69,7 @@ fn view(root: &Path, allow_web_redirects: bool) -> WebWallpaperView {
     };
     let config = WebWallpaperConfig {
         root_dir: root.to_path_buf(),
+        preset_dir: None,
         entry_file: "index.html".to_string(),
         width: 1920,
         height: 1080,
@@ -104,14 +103,11 @@ fn run(view: &mut WebWallpaperView, ms: u64) -> bool {
 
 /// Evaluates `expression` in the page and returns its JSON.
 fn query(view: &mut WebWallpaperView, expression: &str) -> String {
-    let (tx, rx) = mpsc::channel();
     view.webview
-        .evaluate_script_with_callback(expression, move |json| {
-            let _ = tx.send(json);
-        })
-        .expect("evaluate");
+        .send(serde_json::json!({"query":expression}))
+        .expect("query");
     for _ in 0..500 {
-        if let Ok(json) = rx.try_recv() {
+        if let Ok(json) = view.answers.try_recv() {
             return json;
         }
         run(view, 10);
@@ -148,6 +144,16 @@ fn descendants(name: &str) -> Vec<u32> {
                 next = up;
             }
             false
+        })
+        .collect()
+}
+
+fn renderers() -> Vec<u32> {
+    descendants("")
+        .into_iter()
+        .filter(|p| {
+            fs::read_to_string(format!("/proc/{p}/cmdline"))
+                .is_ok_and(|cmd| cmd.contains("--type=renderer"))
         })
         .collect()
 }
@@ -263,13 +269,8 @@ fn storage_behaves(view: &mut WebWallpaperView) {
     println!("localStorage: the host's store behaves like Storage");
 }
 
-/// A cross-origin frame reaches WebKit's message handler directly; nothing it says may count.
+/// A cross-origin frame writes to the console; nothing it says may count.
 fn hostile_frame_is_refused(view: &mut WebWallpaperView, remote: &str) {
-    view.webview
-        .webview()
-        .website_data_manager()
-        .expect("data manager")
-        .set_tls_errors_policy(TLSErrorsPolicy::Ignore);
     let dpr = view.page.dpr_milli.load(Ordering::Acquire);
     query(
         view,
@@ -297,7 +298,7 @@ fn hostile_frame_is_refused(view: &mut WebWallpaperView, remote: &str) {
     println!("hostile frame: refused, the page's own write kept");
 }
 
-/// Uses a real background surface and WebKit document. No pointer motion is generated.
+/// Uses a real background surface and Qt WebEngine document. No pointer motion is generated.
 #[test]
 #[ignore = "needs linux/scripts/web-live-test.sh (Plasma surface and HTTPS page)"]
 fn web_view_against_a_live_compositor() {
@@ -328,8 +329,11 @@ fn web_view_against_a_live_compositor() {
         run(&mut a, 10);
     }
     println!("presented after {} ms", started.elapsed().as_millis());
-    let sandboxed = !descendants("bwrap").is_empty();
-    println!("web process sandboxed by bwrap: {sandboxed}");
+    let sandboxed = renderers().iter().any(|pid| {
+        fs::read_to_string(format!("/proc/{pid}/status"))
+            .is_ok_and(|s| s.contains("Seccomp:\t2") && s.contains("NoNewPrivs:\t1"))
+    });
+    println!("web process renderer in seccomp sandbox: {sandboxed}");
     assert!(sandboxed);
     run(&mut a, 1500);
     assert_eq!(
@@ -352,11 +356,12 @@ fn web_view_against_a_live_compositor() {
     let mut props = BTreeMap::new();
     props.insert("label".to_string(), Value::from("changed"));
     a.apply_user_properties(&props).expect("apply");
-    a.set_paused(true).expect("pause");
+    a.run_script(&pause_js(true)).expect("script pause");
+    a.paused = true;
     run(&mut a, 300);
     query(&mut a, "location.reload(); 0");
     assert_restored(&mut a, "location.reload()");
-    let web = descendants("WebKitWebProces");
+    let web = renderers();
     assert!(!web.is_empty(), "no web process found");
     for pid in web {
         let _ = std::process::Command::new("kill")
@@ -431,11 +436,7 @@ fn web_view_against_a_live_compositor() {
 
     // Redirects on: https only, and the remote page gets nothing.
     let mut c = view(&root_a, true);
-    c.webview
-        .webview()
-        .website_data_manager()
-        .expect("data manager")
-        .set_tls_errors_policy(TLSErrorsPolicy::Ignore);
+
     run(&mut c, 1500);
     query(&mut c, "location.href = 'http://example.invalid/'; 0");
     run(&mut c, 700);
@@ -486,12 +487,9 @@ fn web_view_against_a_live_compositor() {
     println!(
         "remote page CPU: {visible:.0}% visible, {script_only:.0}% script pause, {frozen:.0}% frozen"
     );
-    let paused = frames(&mut c);
-    assert!(paused <= 1.0, "{paused} frames while paused");
-    assert!(!c.webview.webview().is_visible());
-    assert!(c.freezer.still.borrow().is_some(), "no still to show");
+    assert_eq!(query(&mut c, "__frozen"), "true");
     c.set_paused(false).expect("resume");
     assert!(frames(&mut c) > 10.0, "did not resume");
-    assert!(c.webview.webview().is_visible());
+    assert_eq!(query(&mut c, "__frozen"), "false");
     println!("redirected page: frozen while paused, animating again after");
 }

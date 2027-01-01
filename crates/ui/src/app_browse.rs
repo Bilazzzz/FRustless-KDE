@@ -66,8 +66,7 @@ pub(super) fn drop_request(paths: Vec<String>) -> UiRequest {
 impl UiApp {
     fn push_picker(&self, message: &Value) {
         if let Some(session) = &self.session {
-            let script = format!("window.__framePicker && window.__framePicker({message});");
-            let _ = session.webview.evaluate_script(&script);
+            session.window.event("Picker", message);
         }
     }
 
@@ -79,7 +78,7 @@ impl UiApp {
     pub(super) fn handle_picker(&mut self, action: PickerAction) {
         match action {
             PickerAction::Choose => {
-                let owner = self.session.as_ref().map(|s| s.window.raw_hwnd());
+                let owner = self.session.as_ref().map(|s| &s.window);
                 let language = self.settings.language.clone();
                 let title = tr_or(&language, "picker.dialogTitle", "Choose a folder to browse");
                 if let Some(folder) = pick_folder_dialog(owner, title) {

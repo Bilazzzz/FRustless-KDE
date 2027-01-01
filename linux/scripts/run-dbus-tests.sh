@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Private-bus Linux system service tests (logind and UPower).
 #
-# The private bus also stands in for the system bus, with `dbus-mock-system.py` as logind,
+# The private bus also stands in for the system bus, with `mock-system.cpp` as logind,
 # UPower and power-profiles-daemon.
 #
 # Exits with 1 when any case fails.
@@ -14,6 +14,10 @@ case "${DBUS_SESSION_BUS_ADDRESS:-}" in
     *) echo "refusing: not a dbus-run-session bus" >&2; exit 2 ;;
 esac
 export DBUS_SYSTEM_BUS_ADDRESS="$DBUS_SESSION_BUS_ADDRESS"
+work=$(mktemp -d) || exit 1
+trap 'rm -rf "$work"' EXIT
+mock=$work/mock
+linux/qt/build-mock.sh "$mock" || exit 1
 T=(cargo test -p frame-desktop-host --lib)
 failed=0
 # A case fails when cargo fails or when its filter matches no test.
@@ -30,11 +34,11 @@ stop() { kill "$MOCK" 2>/dev/null; wait "$MOCK" 2>/dev/null; }
 
 
 echo "== no system services"; run absent_services_are_neutral
-python3 "$HERE/dbus-mock-system.py" & MOCK=$!; sleep 1
+"$mock" & MOCK=$!; sleep 1
 echo "== mock logind/UPower"; run follows_lock_and_power_changes_of_the_mock; stop
-python3 "$HERE/dbus-mock-system.py" & MOCK=$!; sleep 1
+"$mock" & MOCK=$!; sleep 1
 echo "== XDG_SESSION_ID names an SSH session"
 XDG_SESSION_ID='tty' run follows_lock_and_power_changes_of_the_mock; stop
-FRAME_MOCK_STUCK=1 python3 "$HERE/dbus-mock-system.py" & MOCK=$!; sleep 1
+FRAME_MOCK_STUCK=1 "$mock" & MOCK=$!; sleep 1
 echo "== UPower never answers"; run a_stuck_service_does_not_delay_the_lock; stop
 exit "$failed"

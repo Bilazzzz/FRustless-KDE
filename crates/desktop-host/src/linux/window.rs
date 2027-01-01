@@ -36,10 +36,7 @@ use wayland_protocols::wp::viewporter::client::wp_viewporter::WpViewporter;
 
 use super::monitor::buffer_size;
 use super::wayland::WaylandState;
-use crate::{
-    DesktopEmbedTarget, DesktopHostError, EmbeddedWindowInspection, MonitorInfo, PixelRect, Result,
-    SurfaceCompositionHint,
-};
+use crate::{DesktopHostError, MonitorInfo, PixelRect, Result};
 
 /// Wayland `app_id` every wallpaper toplevel carries; the shell extension matches on it.
 pub(crate) const WALLPAPER_APP_ID: &str = "io.github.Bilazzzz.frustless_kde.Wallpaper";
@@ -258,34 +255,6 @@ impl WallpaperWindow {
         })
     }
 
-    /// Always returns `Err(Unsupported("wallpaper window"))`: on Linux the desktop host creates
-    /// windows itself.
-    pub fn create_embedded(
-        monitor: MonitorInfo,
-        target: &DesktopEmbedTarget,
-        composition_hint: SurfaceCompositionHint,
-    ) -> Result<Self> {
-        Self::create_embedded_with_visibility(monitor, target, composition_hint, true)
-    }
-
-    /// Always returns `Err(Unsupported("wallpaper window"))`: on Linux the desktop host creates
-    /// windows itself.
-    pub fn create_embedded_with_visibility(
-        monitor: MonitorInfo,
-        target: &DesktopEmbedTarget,
-        composition_hint: SurfaceCompositionHint,
-        visible: bool,
-    ) -> Result<Self> {
-        let _ = (monitor, target, composition_hint, visible);
-        Err(DesktopHostError::Unsupported("wallpaper window"))
-    }
-
-    /// Returns `0`: Wayland windows have no integer handle.
-    #[must_use]
-    pub fn hwnd_isize(&self) -> isize {
-        0
-    }
-
     /// Returns the monitor metadata associated with this window.
     ///
     /// The bounds size is the window's physical size as of the last [`Self::sync`].
@@ -329,23 +298,6 @@ impl WallpaperWindow {
     pub fn local_rect(&self) -> PixelRect {
         let (width, height) = self.physical_size();
         PixelRect::new(0, 0, width as i32, height as i32)
-    }
-
-    /// Always returns `Err(Unsupported("GDI fill"))`: GDI is Windows-only.
-    pub fn fill_solid_gdi(&self, r: u8, g: u8, b: u8) -> Result<()> {
-        let _ = (r, g, b);
-        Err(DesktopHostError::Unsupported("GDI fill"))
-    }
-
-    /// Reports the window's own view of its state; Wayland exposes no parent or Z-order.
-    #[must_use]
-    pub fn inspect_live_state(&self) -> EmbeddedWindowInspection {
-        EmbeddedWindowInspection {
-            hwnd: self.hwnd_isize(),
-            parent: None,
-            prev_in_z_order: None,
-            screen_rect: Some(self.local_rect()),
-        }
     }
 
     /// Returns the scale in 1/120 units the swapchain is sized with.

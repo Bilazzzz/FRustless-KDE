@@ -1,4 +1,4 @@
-//! Don't map the proprietary NVIDIA compiler in GTK and every WebKit process
+//! Don't map the proprietary NVIDIA compiler in Qt and every Qt WebEngine process
 //! just because the distribution preinstalls both GLVND vendor packages.
 
 use std::path::{Path, PathBuf};
@@ -6,7 +6,7 @@ use std::{env, fs};
 
 const VENDORS: &str = "__EGL_VENDOR_LIBRARY_FILENAMES";
 
-/// Automatic THP can back a sparse WebKit allocation with a 2 MiB page.
+/// Automatic THP can back a sparse Qt WebEngine allocation with a 2 MiB page.
 /// Respect a stricter inherited policy. Since Linux 6.18 the kernel can keep
 /// explicit MADV_HUGEPAGE requests; older kernels ignore this optional hint.
 /// No system-wide settings are written.
@@ -33,11 +33,11 @@ fn prefer_small_pages() {
     }
 }
 
-/// Avoid excessive transparent huge pages for WebKit and its children.
+/// Avoid excessive transparent huge pages for Qt WebEngine and its children.
 ///
 /// # Safety
 /// The same process-entry restriction as [`prepare_egl_process`] applies.
-pub unsafe fn prepare_webkit_process() {
+pub unsafe fn prepare_browser_process() {
     prefer_small_pages();
     // SAFETY: required by the caller's contract.
     unsafe { prepare_egl_process() };

@@ -147,7 +147,7 @@ fn thumbnails_from_local_fixtures() {
         .collect();
     registry.replace_all(keys);
     for (i, path) in files.iter().enumerate() {
-        let request = wry::http::Request::builder()
+        let request = http::Request::builder()
             .uri(format!("{UI_ORIGIN}/preview/item_{i}?mode=thumb&v=1"))
             .body(Vec::new())
             .unwrap();

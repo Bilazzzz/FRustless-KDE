@@ -1,12 +1,11 @@
-//! Desktop UI application controller uniting the on-demand WebKitGTK window,
-//! native Windows system tray icon, library scanner, persistent settings, and
+//! Desktop UI application controller uniting the on-demand Qt Quick window,
+//! Plasma system tray icon, library scanner, persistent settings, and
 //! [`WallpaperSupervisor`].
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
-use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, RwLock};
@@ -21,9 +20,6 @@ use frame_scene::{
     scan_wallpaper_library,
 };
 
-use wry::dpi::{PhysicalPosition, PhysicalSize};
-use wry::{DragDropEvent, Rect, WebContext, WebView, WebViewBuilder};
-
 use crate::catalog::{install_catalog_wallpaper, list_free_catalog};
 use crate::hotkeys::{GlobalHotkeys, HotkeyAction};
 use crate::i18n::{tr_fmt, tr_or};
@@ -32,9 +28,8 @@ use crate::ipc::{
     UiRequest, UiSettingsDto, UiStateSnapshot, UiToast, UiTrial, UiWallpaperItem,
     build_library_items, build_monitor_items, is_managed_deletable_path, resolve_existing_dir,
 };
-use crate::protocol::is_trusted_ui_url;
 
-use crate::protocol::{PreviewRegistry, TRAY_LOGO_PNG, UI_ENTRY_URL, UI_PROTOCOL_SCHEME};
+use crate::protocol::{PreviewRegistry, TRAY_LOGO_PNG};
 use crate::sources::{
     ExternalDownloadProgress, ExternalSourcePageResult, download_external_wallpaper_with_progress,
     fetch_external_source_page,
@@ -44,9 +39,8 @@ use crate::supervisor::connected_monitors;
 use crate::updater::{CURRENT_VERSION, UpdateCheckResult, check_for_updates};
 use crate::we_import::{Known, merge, read_lists};
 use crate::window::{
-    UiWindow, WindowSyncEvent, WindowsAccentPalette, pick_folder_dialog, pick_music_file_dialog,
-    pick_wallpaper_file_dialog, pump_thread_messages, read_windows_accent_palette,
-    wait_for_ui_messages_or_event,
+    AccentPalette, UiWindow, pick_folder_dialog, pick_music_file_dialog,
+    pick_wallpaper_file_dialog, read_accent_palette, wait_for_ui_messages_or_event,
 };
 use crate::workshop::{
     WorkshopFolderWatcher, WorkshopPageResult, detect_workshop_dir, fetch_workshop_page,
@@ -71,15 +65,13 @@ const ROTATION_CHECK_INTERVAL: Duration = Duration::from_secs(10);
 /// Startup configuration for [`UiApp`].
 #[derive(Debug, Clone)]
 pub struct UiAppConfig {
-    /// Start hidden in the system tray without creating the WebKitGTK UI window yet.
+    /// Start hidden in the system tray without creating the Qt Quick UI window yet.
     pub start_minimized: bool,
-    /// Enable WebKitGTK DevTools (`F12`) for UI debugging.
-    pub devtools: bool,
     /// Auto-resume the saved default wallpaper from `settings.json` on startup.
     pub auto_resume: bool,
     /// Optional time limit in seconds (useful for automated smoke tests).
     pub max_seconds: Option<u64>,
-    /// Override path for `settings.json` (defaults to `%APPDATA%\frustless-kde\settings.json`).
+    /// Override path for `settings.json` (defaults to `$XDG_CONFIG_HOME/frustless-kde/settings.json`).
     pub config_path: Option<PathBuf>,
 }
 
@@ -87,7 +79,6 @@ impl Default for UiAppConfig {
     fn default() -> Self {
         Self {
             start_minimized: false,
-            devtools: false,
             auto_resume: true,
             max_seconds: None,
             config_path: None,
@@ -95,35 +86,12 @@ impl Default for UiAppConfig {
     }
 }
 
-/// Active WebKitGTK UI window session.
+/// Active Qt Quick UI window session.
 ///
-/// Field drop order is critical: `webview` MUST drop before `_web_context` and `window` so
-/// WebKitGTK detaches cleanly before the parent GTK window is destroyed. Dropping `UiSession`
-/// releases the UI web view while the tray icon and live wallpaper worker remain running.
+/// Closing the window tears down the Qt process, not the supervisor.
 struct UiSession {
-    webview: Rc<WebView>,
-    _web_context: WebContext,
     window: UiWindow,
-    webview_visible: bool,
     resources: crate::linux::resources::Sampler,
-    last_bounds: (u32, u32),
-    drag_active: Arc<AtomicBool>,
-    drag_dirty: Arc<AtomicBool>,
-}
-
-fn ui_webview_data_dir() -> PathBuf {
-    let base = frame_scene::linux_paths::cache_home().unwrap_or_else(|| {
-        tracing::warn!("HOME is not set; keeping web view data under the temporary directory");
-        std::env::temp_dir()
-    });
-    base.join("frustless-kde").join("ui-webview")
-}
-
-impl Drop for UiSession {
-    fn drop(&mut self) {
-        // Release the `Rc<WebView>` clone held by `window` before `self.webview` drops.
-        self.window.clear_live_resize_handler();
-    }
 }
 
 impl UiSession {
@@ -131,220 +99,61 @@ impl UiSession {
         previews: PreviewRegistry,
         language: Arc<RwLock<String>>,
         ipc_inbox: Arc<Mutex<Vec<UiRequest>>>,
-        devtools: bool,
     ) -> Result<Self, String> {
-        let window = UiWindow::new(
-            concat!("FRustless-KDE ", env!("CARGO_PKG_VERSION")),
-            1360,
-            860,
-        )?;
-        let (w, h) = window.client_size();
-        let bounds = Rect {
-            position: PhysicalPosition::new(0, 0).into(),
-            size: PhysicalSize::new(w, h).into(),
-        };
-
-        let data_dir = ui_webview_data_dir();
-        let _ = std::fs::create_dir_all(&data_dir);
-        let mut web_context = WebContext::new(Some(data_dir));
-
-        let drag_active = Arc::new(AtomicBool::new(false));
-        let drag_dirty = Arc::new(AtomicBool::new(false));
-        let drag_active_cb = Arc::clone(&drag_active);
-        let drag_dirty_cb = Arc::clone(&drag_dirty);
-        let ipc_for_drop = Arc::clone(&ipc_inbox);
-
-        let webview = WebViewBuilder::new_with_web_context(&mut web_context)
-            .with_bounds(bounds)
-            .with_background_color((28, 31, 36, 255))
-            .with_devtools(devtools)
-            .with_drag_drop_handler(move |ev| {
-                match ev {
-                    DragDropEvent::Enter { .. } => {
-                        drag_active_cb.store(true, Ordering::Release);
-                        drag_dirty_cb.store(true, Ordering::Release);
-                    }
-                    DragDropEvent::Leave => {
-                        drag_active_cb.store(false, Ordering::Release);
-                        drag_dirty_cb.store(true, Ordering::Release);
-                    }
-                    DragDropEvent::Drop { paths, .. } => {
-                        drag_active_cb.store(false, Ordering::Release);
-                        drag_dirty_cb.store(true, Ordering::Release);
-                        let str_paths: Vec<String> = paths
-                            .into_iter()
-                            .map(|p| p.to_string_lossy().into_owned())
-                            .collect();
-                        if !str_paths.is_empty()
-                            && let Ok(mut guard) = ipc_for_drop.lock()
-                        {
-                            guard.push(picker::drop_request(str_paths));
-                        }
-                    }
-                    _ => {}
-                }
-                true
-            })
-            .with_ipc_handler(
-                move |req| match serde_json::from_str::<UiRequest>(req.body()) {
-                    _ if !is_trusted_ui_url(&req.uri().to_string()) => {
-                        tracing::warn!("ignoring UI IPC from an untrusted page");
-                    }
-                    Ok(parsed) => {
-                        if let Ok(mut guard) = ipc_inbox.lock() {
-                            guard.push(parsed);
-                        }
-                    }
-                    Err(err) => {
-                        tracing::warn!("ignoring malformed UI IPC payload: {err}");
-                    }
-                },
-            )
-            .with_url(UI_ENTRY_URL);
-
-        // Served off the GTK thread: an uncached thumbnail can take seconds.
-        let webview = webview
-            .with_asynchronous_custom_protocol(
-                UI_PROTOCOL_SCHEME.to_string(),
-                move |_id, req, responder| {
-                    let code = language
-                        .read()
-                        .ok()
-                        .map_or_else(|| "en".to_string(), |guard| guard.clone());
-                    crate::window::serve_ui_request_async(previews.clone(), code, req, responder);
-                },
-            )
-            .with_navigation_handler(|url| is_trusted_ui_url(&url))
-            .with_clipboard(true);
-
-        let webview = window.build_webview(webview);
-        let webview = webview.map_err(|e| format!("failed to initialize WebKitGTK UI: {e}"))?;
-
-        let webview = Rc::new(webview);
-        let wv_resize = Rc::clone(&webview);
-        window.set_live_resize_handler(Box::new(move |rw, rh| {
-            let b = Rect {
-                position: PhysicalPosition::new(0, 0).into(),
-                size: PhysicalSize::new(rw.max(1), rh.max(1)).into(),
+        let window = UiWindow::new(previews, language, move |msg| {
+            let request = if let Some(body) = msg["ipc"].as_str() {
+                serde_json::from_str::<UiRequest>(body).ok()
+            } else if let Some(files) = msg["drop"].as_array() {
+                let paths: Vec<_> = files
+                    .iter()
+                    .filter_map(|v| v.as_str().map(str::to_owned))
+                    .collect();
+                (!paths.is_empty()).then(|| picker::drop_request(paths))
+            } else {
+                None
             };
-            let _ = wv_resize.set_bounds(b);
-        }));
-
+            if let Some(req) = request
+                && let Ok(mut q) = ipc_inbox.lock()
+            {
+                q.push(req);
+            }
+        })?;
         Ok(Self {
-            webview,
-            _web_context: web_context,
             window,
-            webview_visible: true,
             resources: Default::default(),
-            last_bounds: (w, h),
-            drag_active,
-            drag_dirty,
         })
     }
 
-    fn reconcile_window_state(&mut self) {
-        match self.window.current_sync_state() {
-            WindowSyncEvent::Minimized => {
-                if self.webview_visible {
-                    let _ = self.webview.set_visible(false);
-                    self.webview_visible = false;
-                }
-            }
-            WindowSyncEvent::VisibleSized(width, height) => {
-                let became_visible = !self.webview_visible;
-                let size_changed = self.last_bounds != (width, height);
-                if became_visible {
-                    let _ = self.webview.set_visible(true);
-                    self.webview_visible = true;
-                }
-                if became_visible || size_changed {
-                    let bounds = Rect {
-                        position: PhysicalPosition::new(0, 0).into(),
-                        size: PhysicalSize::new(width.max(1), height.max(1)).into(),
-                    };
-                    let _ = self.webview.set_bounds(bounds);
-                    self.last_bounds = (width, height);
-                }
-            }
-        }
-    }
-
     fn push_state(&self, snapshot: &UiStateSnapshot) {
-        let Ok(json) = serde_json::to_string(snapshot) else {
-            return;
-        };
-        let script = format!("window.__frameReceiveState && window.__frameReceiveState({json});");
-        let _ = self.webview.evaluate_script(&script);
+        self.window.event("ReceiveState", snapshot);
     }
 
     fn push_trial(&self, trial: Option<&UiTrial>) {
-        let Ok(json) = serde_json::to_string(&trial) else {
-            return;
-        };
-        let script = format!("window.__frameReceiveTrial && window.__frameReceiveTrial({json});");
-        let _ = self.webview.evaluate_script(&script);
+        self.window.event("ReceiveTrial", &trial);
     }
 
     fn push_status_only(&self, status: &crate::supervisor::SupervisorStatus) {
-        let Ok(json) = serde_json::to_string(status) else {
-            return;
-        };
-        let script = format!("window.__frameReceiveStatus && window.__frameReceiveStatus({json});");
-        let _ = self.webview.evaluate_script(&script);
+        self.window.event("ReceiveStatus", status);
     }
 
     fn push_workshop_page(&self, page: &WorkshopPageResult) {
-        let Ok(json) = serde_json::to_string(page) else {
-            return;
-        };
-        let script =
-            format!("window.__frameReceiveWorkshop && window.__frameReceiveWorkshop({json});");
-        let _ = self.webview.evaluate_script(&script);
+        self.window.event("ReceiveWorkshop", page);
     }
 
     fn push_external_page(&self, page: &ExternalSourcePageResult) {
-        let Ok(json) = serde_json::to_string(page) else {
-            return;
-        };
-        let script =
-            format!("window.__frameReceiveExternal && window.__frameReceiveExternal({json});");
-        let _ = self.webview.evaluate_script(&script);
+        self.window.event("ReceiveExternal", page);
     }
 
     fn push_external_download_progress(&self, progress: &ExternalDownloadProgress) {
-        let Ok(json) = serde_json::to_string(progress) else {
-            return;
-        };
-        let script = format!(
-            "window.__frameExternalDownloadProgress && window.__frameExternalDownloadProgress({json});"
-        );
-        let _ = self.webview.evaluate_script(&script);
+        self.window.event("ExternalDownloadProgress", progress);
     }
 
     fn push_external_download_done(&self, id: &str, ok: bool) {
-        let Ok(id_json) = serde_json::to_string(id) else {
-            return;
-        };
-        let script = format!(
-            "window.__frameExternalDownloadDone && window.__frameExternalDownloadDone({id_json}, {ok});"
-        );
-        let _ = self.webview.evaluate_script(&script);
-    }
-
-    fn flush_drag_indicator(&self) {
-        if self.drag_dirty.swap(false, Ordering::AcqRel) {
-            let active = self.drag_active.load(Ordering::Acquire);
-            let script = format!("window.__frameDragState && window.__frameDragState({active});");
-            let _ = self.webview.evaluate_script(&script);
-        }
+        self.window.event("ExternalDownloadDone", &(id, ok));
     }
 
     fn push_youtube_status(&self, status: &YouTubeToolStatus) {
-        let Ok(json) = serde_json::to_string(status) else {
-            return;
-        };
-        let script = format!("window.__frameYouTubeStatus && window.__frameYouTubeStatus({json});");
-        let _ = self.webview.evaluate_script(&script);
+        self.window.event("YouTubeStatus", status);
     }
 
     fn push_youtube_preview(&self, res: &Result<YouTubePreview, String>) {
@@ -352,21 +161,11 @@ impl UiSession {
             Ok(preview) => serde_json::json!({ "ok": true, "preview": preview }),
             Err(err) => serde_json::json!({ "ok": false, "error": err }),
         };
-        let Ok(json) = serde_json::to_string(&payload) else {
-            return;
-        };
-        let script =
-            format!("window.__frameYouTubePreview && window.__frameYouTubePreview({json});");
-        let _ = self.webview.evaluate_script(&script);
+        self.window.event("YouTubePreview", &payload);
     }
 
     fn push_youtube_progress(&self, progress: &YouTubeDownloadProgress) {
-        let Ok(json) = serde_json::to_string(progress) else {
-            return;
-        };
-        let script =
-            format!("window.__frameYouTubeProgress && window.__frameYouTubeProgress({json});");
-        let _ = self.webview.evaluate_script(&script);
+        self.window.event("YouTubeProgress", progress);
     }
 
     fn push_youtube_done(&self, outcome: &YouTubeDownloadOutcome) {
@@ -381,11 +180,7 @@ impl UiSession {
             "audioFallbackUsed": outcome.audio_fallback_used,
             "error": error,
         });
-        let Ok(json) = serde_json::to_string(&payload) else {
-            return;
-        };
-        let script = format!("window.__frameYouTubeDone && window.__frameYouTubeDone({json});");
-        let _ = self.webview.evaluate_script(&script);
+        self.window.event("YouTubeDone", &payload);
     }
 }
 
@@ -461,7 +256,7 @@ pub struct UiApp {
     upkeep: upkeep::Upkeep,
     we_installed: bool,
     watcher: WorkshopFolderWatcher,
-    accent: WindowsAccentPalette,
+    accent: AccentPalette,
     single_instance: Option<SingleInstanceGuard>,
     assignments: crate::linux::setup::AssignmentHistory,
     /// When to match the workers to the monitors again after they changed.
@@ -545,7 +340,7 @@ impl UiApp {
         }
         // Reconcile displayed auto-start toggle with live HKCU Run + StartupApproved state
         // (read-only unless an existing Run entry points to a deleted moved/old `.exe`).
-        settings.start_with_windows = crate::autostart::reconcile_autostart_on_launch();
+        settings.start_at_login = crate::autostart::reconcile_autostart_on_launch();
         crate::youtube::set_proxy(&settings.youtube_proxy);
         let previews = PreviewRegistry::default();
         let language = Arc::new(RwLock::new(settings.language.clone()));
@@ -575,7 +370,7 @@ impl UiApp {
         let watcher = WorkshopFolderWatcher::new(ws_dir);
         // A run that ends by itself is a test run.
         let check_updates_online = config.max_seconds.is_none();
-        let accent = read_windows_accent_palette();
+        let accent = read_accent_palette();
 
         let mut app = Self {
             config,
@@ -710,9 +505,10 @@ impl UiApp {
         }
     }
 
-    /// Runs the main GTK + tray + IPC event loop until the user chooses Exit from the tray
+    /// Runs the main tray + IPC event loop until the user chooses Exit from the tray
     /// (or `max_seconds` expires in smoke-test mode).
     pub fn run(mut self) -> Result<(), String> {
+        crate::linux::monitors::watch();
         // The instance guard is attached after start(). If neither relaunch nor
         // a panel can restore a minimized launch, don't leave the UI unreachable.
         if self.config.start_minimized
@@ -737,12 +533,9 @@ impl UiApp {
 
             // 1. Pump UI window messages, reconcile minimize/restore/resize/Snap cleanly, or close-to-tray.
             if let Some(ref mut session) = self.session {
-                session.window.pump_messages();
-                session.reconcile_window_state();
                 if !session.window.active_for_metrics() {
                     session.resources.reset();
                 }
-                session.flush_drag_indicator();
                 if session.window.take_close_requested() {
                     // Query the panel at most once. A second launch can restore the
                     // window even if registering the tray icon itself failed.
@@ -760,7 +553,7 @@ impl UiApp {
                                 ),
                             );
                         }
-                        tracing::info!("closing UI window to system tray (0 MB UI RAM)");
+                        tracing::info!("closing Qt window to system tray");
                         self.session = None;
                         trim_process_working_set();
                     } else {
@@ -768,13 +561,9 @@ impl UiApp {
                         self.running = false;
                     }
                 }
-            } else {
-                // Keep draining thread messages while closed to tray so stale GTK messages
-                // never mask or starve `SingleInstanceGuard`'s duplicate-launch wake event.
-                pump_thread_messages();
             }
 
-            // 2. Drain IPC messages from WebKitGTK.
+            // 2. Drain IPC messages from Qt.
             let pending_ipc: Vec<UiRequest> = self
                 .ipc_inbox
                 .lock()
@@ -1043,6 +832,9 @@ impl UiApp {
             };
             if last_workshop_watch.elapsed() >= watch_interval {
                 last_workshop_watch = Instant::now();
+                let we_assets = self.settings.we_assets_override.as_deref();
+                self.watcher
+                    .attach_if_missing(|| detect_workshop_dir(we_assets));
                 let newly_sub = self.watcher.poll_newly_subscribed();
                 if !newly_sub.is_empty() && self.session.is_some() {
                     let id = newly_sub[0].clone();
@@ -1223,7 +1015,6 @@ impl UiApp {
             {
                 last_telemetry = Instant::now();
                 if let Some(ref mut session) = self.session
-                    && session.webview_visible
                     && !session.window.is_minimized()
                 {
                     let status = self.supervisor.status(&self.settings);
@@ -1240,7 +1031,7 @@ impl UiApp {
                 }
             }
 
-            // Event-driven GTK wait: 0 ms latency for input/resize/minimize and duplicate-launch
+            // Event-driven wait: 0 ms latency for input/resize/minimize and duplicate-launch
             // single-instance activation, with near-0% idle CPU. Poll faster briefly during overlap
             // wallpaper hotswaps so the retiring worker exits within ~25 ms of frame 1.
             let timeout_ms =
@@ -1276,7 +1067,7 @@ impl UiApp {
         // Without this line a log cannot tell a normal exit from the process being killed.
         tracing::info!("event loop ended; shutting down");
 
-        // Strict teardown order: cancel external subprocesses -> destroy WebKitGTK UI ->
+        // Strict teardown order: cancel external subprocesses -> destroy Qt Quick UI ->
         // unregister hotkeys -> remove tray -> stop workers -> release single-instance mutex.
         self.yt_probe_cancel.store(true, Ordering::Release);
         self.yt_dl_cancel.store(true, Ordering::Release);
@@ -1295,7 +1086,7 @@ impl UiApp {
     /// Refresh the Plasma accent and track recent assignments for rollback.
     fn follow_setup(&mut self) {
         if crate::window::take_accent_update() {
-            self.accent = read_windows_accent_palette();
+            self.accent = read_accent_palette();
             self.push_state_to_ui(None);
         }
         self.assignments.observe(&self.settings.monitors);
@@ -1424,7 +1215,6 @@ impl UiApp {
             self.previews.clone(),
             Arc::clone(&self.language),
             Arc::clone(&self.ipc_inbox),
-            self.config.devtools,
         )?;
         self.session = Some(session);
         Ok(())
@@ -1942,7 +1732,7 @@ impl UiApp {
                 self.push_state_to_ui(toast);
             }
             UiRequest::PickWallpaperMusic { path } => {
-                let owner = self.session.as_ref().map(|s| s.window.raw_hwnd());
+                let owner = self.session.as_ref().map(|s| &s.window);
                 let language = self.settings.language.clone();
                 if let Some(chosen) = pick_music_file_dialog(owner, &language)
                     && chosen.is_file()
@@ -2516,6 +2306,31 @@ impl UiApp {
                     None => toast,
                 }));
             }
+            UiRequest::ImportPastedImage { data, title } => {
+                let root = crate::sources::external_downloads_dir();
+                let toast = match crate::paste::save_pasted_picture(&root, &data, &title) {
+                    Ok(_) => {
+                        self.rescan_library();
+                        UiToast {
+                            kind: "ok".into(),
+                            message: self.tr_ui_fmt(
+                                "toast.imported",
+                                "Imported {name}",
+                                &[("name", title.as_str())],
+                            ),
+                        }
+                    }
+                    Err(err) => UiToast {
+                        kind: "error".into(),
+                        message: self.tr_ui_fmt(
+                            "toast.pasteFailed",
+                            "Could not paste the image: {error}",
+                            &[("error", err.as_str())],
+                        ),
+                    },
+                };
+                self.push_state_to_ui(Some(toast));
+            }
             UiRequest::SaveSettings {
                 quality_preset,
                 target_fps,
@@ -2533,21 +2348,16 @@ impl UiApp {
                 pause_on_maximized,
                 pause_on_battery_saver,
                 pause_on_battery,
-                pause_on_energy_saver,
                 pause_free_memory,
-                wallpaper_cache,
-                smooth_transition,
                 mute_on_other_audio,
                 display_mode,
                 default_monitor,
                 global_hotkeys_enabled,
                 high_perf_gpu,
-                single_decode_clone,
                 close_to_tray,
-                hide_desktop_icons_minutes,
                 parallax_off,
                 sound_reaction_off,
-                start_with_windows,
+                start_at_login,
                 allow_web_redirects,
                 allow_web_pointer_input,
                 check_for_updates,
@@ -2608,17 +2418,8 @@ impl UiApp {
                 if let Some(pb) = pause_on_battery {
                     self.settings.pause_on_battery = pb;
                 }
-                if let Some(energy) = pause_on_energy_saver {
-                    self.settings.pause_on_energy_saver = energy;
-                }
                 if let Some(pfm) = pause_free_memory {
                     self.settings.pause_free_memory = pfm;
-                }
-                if let Some(smooth) = smooth_transition {
-                    self.settings.smooth_transition = smooth;
-                }
-                if let Some(cache) = wallpaper_cache {
-                    self.settings.wallpaper_cache = cache;
                 }
                 if let Some(mo) = mute_on_other_audio {
                     self.settings.mute_on_other_audio = mo;
@@ -2659,12 +2460,6 @@ impl UiApp {
                 if let Some(v) = allow_web_pointer_input {
                     self.settings.allow_web_pointer_input = v;
                 }
-                if let Some(single) = single_decode_clone {
-                    self.settings.single_decode_clone = single;
-                }
-                if let Some(mins) = hide_desktop_icons_minutes {
-                    self.settings.hide_desktop_icons_minutes = mins.min(1440);
-                }
                 if let Some(off) = parallax_off {
                     self.settings.parallax_off = off;
                 }
@@ -2675,11 +2470,11 @@ impl UiApp {
                     self.settings.close_to_tray = ct;
                 }
                 let mut autostart_err: Option<String> = None;
-                if let Some(sw) = start_with_windows
-                    && (sw || sw != self.settings.start_with_windows)
+                if let Some(sw) = start_at_login
+                    && (sw || sw != self.settings.start_at_login)
                 {
                     match crate::autostart::set_autostart_enabled(sw) {
-                        Ok(()) => self.settings.start_with_windows = sw,
+                        Ok(()) => self.settings.start_at_login = sw,
                         Err(err) => autostart_err = Some(err),
                     }
                 }
@@ -2773,7 +2568,7 @@ impl UiApp {
                 pause_on_battery_saver,
                 high_perf_gpu,
                 close_to_tray,
-                start_with_windows,
+                start_at_login,
             } => {
                 if let Some(preset) = quality_preset {
                     self.settings.quality_preset = preset;
@@ -2815,11 +2610,11 @@ impl UiApp {
                     self.settings.close_to_tray = v;
                 }
                 let mut autostart_err: Option<String> = None;
-                if let Some(sw) = start_with_windows
-                    && (sw || sw != self.settings.start_with_windows)
+                if let Some(sw) = start_at_login
+                    && (sw || sw != self.settings.start_at_login)
                 {
                     match crate::autostart::set_autostart_enabled(sw) {
-                        Ok(()) => self.settings.start_with_windows = sw,
+                        Ok(()) => self.settings.start_at_login = sw,
                         Err(err) => autostart_err = Some(err),
                     }
                 }
@@ -2853,33 +2648,15 @@ impl UiApp {
             UiRequest::SetAutostart { enabled } => {
                 let toast = match crate::autostart::set_autostart_enabled(enabled) {
                     Ok(()) => {
-                        let tm_disabled =
-                            enabled && crate::autostart::is_task_manager_startup_disabled();
-                        self.settings.start_with_windows = enabled && !tm_disabled;
+                        self.settings.start_at_login = enabled;
                         self.save_settings();
-                        if tm_disabled {
-                            UiToast {
-                                kind: "info".into(),
-                                message: self.tr_ui(
-                                    "toast.autostartBlockedByTaskManager",
-                                    "FRustless-KDE is disabled in Windows Task Manager → Startup apps — enable it there to start with Windows",
-                                ),
-                            }
-                        } else {
-                            UiToast {
-                                kind: "ok".into(),
-                                message: if enabled {
-                                    self.tr_ui(
-                                        "toast.autostartEnabled",
-                                        "Start with Windows enabled",
-                                    )
-                                } else {
-                                    self.tr_ui(
-                                        "toast.autostartDisabled",
-                                        "Start with Windows disabled",
-                                    )
-                                },
-                            }
+                        UiToast {
+                            kind: "ok".into(),
+                            message: if enabled {
+                                self.tr_ui("toast.autostartEnabled", "Start at login enabled")
+                            } else {
+                                self.tr_ui("toast.autostartDisabled", "Start at login disabled")
+                            },
                         }
                     }
                     Err(err) => UiToast {
@@ -3024,7 +2801,7 @@ impl UiApp {
                 }
             }
             UiRequest::PickMusicBackground { mut music } => {
-                let owner = self.session.as_ref().map(|s| s.window.raw_hwnd());
+                let owner = self.session.as_ref().map(|s| &s.window);
                 let language = self.settings.language.clone();
                 if let Some(path) = pick_wallpaper_file_dialog(owner, &language) {
                     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
@@ -3146,7 +2923,7 @@ impl UiApp {
                 }));
             }
             UiRequest::BrowseFolder { target } => {
-                let owner = self.session.as_ref().map(|s| s.window.raw_hwnd());
+                let owner = self.session.as_ref().map(|s| &s.window);
                 let language = self.settings.language.clone();
                 let title = if target == "weAssets" {
                     tr_or(
@@ -3183,10 +2960,10 @@ impl UiApp {
                 }
             }
             UiRequest::ImportWallpaperFile => {
-                let owner = self.session.as_ref().map(|s| s.window.raw_hwnd());
+                let owner = self.session.as_ref().map(|s| &s.window);
                 let language = self.settings.language.clone();
                 if let Some(chosen) = pick_wallpaper_file_dialog(owner, &language) {
-                    // GTK hands back whatever was typed, even if there is no such file.
+                    // Re-check existence after the dialog closes.
                     if !chosen.is_file() {
                         let path = chosen.display().to_string();
                         let message = self.tr_ui_fmt(
@@ -3284,7 +3061,7 @@ impl UiApp {
                 }
             }
             UiRequest::ImportWallpaperFolder => {
-                let owner = self.session.as_ref().map(|s| s.window.raw_hwnd());
+                let owner = self.session.as_ref().map(|s| &s.window);
                 let language = self.settings.language.clone();
                 let title = tr_or(&language, "dialog.importFolder", "Import Wallpaper Folder");
                 if let Some(chosen) = pick_folder_dialog(owner, title)

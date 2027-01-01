@@ -58,7 +58,7 @@ action() {
     qdbus6 org.kde.KWin /Scripting org.kde.kwin.Scripting.unloadScript test-action >/dev/null
 }
 if [[ -n ${METRICS_MANAGER:-} ]]; then
-    export HOME=$tmp/home GDK_BACKEND=wayland
+    export HOME=$tmp/home QT_QPA_PLATFORM=wayland
     mkdir -p "$HOME"
     python3 linux/plasma/tests/metrics.py "$METRICS_MANAGER" 2>"$tmp/manager.log"
     exit

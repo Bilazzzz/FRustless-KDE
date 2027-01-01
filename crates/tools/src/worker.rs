@@ -1,4 +1,4 @@
-//! Common entry points for the native and WebKit wallpaper executables.
+//! Common entry points for the native and web wallpaper executables.
 use frame_desktop_host::{AppPauseRule, AppRuleBehavior, FullscreenPauseScope, PausePolicy};
 use std::process::ExitCode;
 use std::sync::{
@@ -136,7 +136,6 @@ pub(crate) fn build_pause_policy(
         pause_on_fullscreen: settings.pause_on_fullscreen,
         pause_on_maximized: settings.pause_on_maximized,
         pause_on_battery_saver: settings.pause_on_battery_saver,
-        pause_on_energy_saver: settings.pause_on_energy_saver,
         pause_on_battery: settings.pause_on_battery,
         fullscreen_scope,
         app_rules,

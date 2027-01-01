@@ -1,4 +1,4 @@
-//! Web wallpaper host (WebKitGTK on Plasma) and Wallpaper Engine
+//! Web wallpaper host (Qt WebEngine on Plasma) and Wallpaper Engine
 //! Web API compatibility layer.
 
 pub mod error;

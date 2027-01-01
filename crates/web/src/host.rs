@@ -1,4 +1,4 @@
-//! Per-monitor WebKitGTK host: configuration, IPC and project resolution.
+//! Per-monitor Qt WebEngine host: configuration, IPC and project resolution.
 
 use std::path::{Path, PathBuf};
 
@@ -34,6 +34,8 @@ pub enum WebIpcMessage {
 pub struct WebWallpaperConfig {
     /// Root folder of the web wallpaper on disk.
     pub root_dir: PathBuf,
+    /// Optional Workshop preset, not a second document root.
+    pub preset_dir: Option<PathBuf>,
     /// Relative entry HTML path (e.g. `"index.html"`).
     pub entry_file: String,
     /// Initial physical viewport width.
@@ -46,9 +48,9 @@ pub struct WebWallpaperConfig {
     pub language: String,
     /// Optional parsed `project.json` for initial `applyUserProperties`.
     pub project: Option<WallpaperProject>,
-    /// Enable WebKitGTK DevTools (default `false` for lower memory/overhead).
+    /// Enable Qt WebEngine DevTools (default `false` for lower memory/overhead).
     pub devtools: bool,
-    /// Mute WebKitGTK audio playback for this web wallpaper.
+    /// Mute Qt WebEngine audio playback for this web wallpaper.
     pub muted: bool,
     /// Quality render resolution scale percentage (`50..=100`, default `100`).
     pub render_scale_percent: u8,

@@ -7,8 +7,8 @@ use std::time::Duration;
 use std::time::Instant;
 
 use frame_desktop_host::{
-    DesktopHost, DesktopHostConfig, FullscreenPauseScope, PausePolicy, SurfaceCompositionHint,
-    SystemTrayIcon, TrayCommand, trim_process_working_set,
+    DesktopHost, DesktopHostConfig, FullscreenPauseScope, PausePolicy, SystemTrayIcon, TrayCommand,
+    trim_process_working_set,
 };
 use frame_render::{
     GpuContext, GpuContextConfig, GpuPowerProfile, Live2DRenderer, parse_live2d_bg_color,
@@ -325,13 +325,10 @@ pub(crate) fn cmd_run_live2d(args: &[String]) -> Result<(), String> {
     let backend_flag = parse_str_flag(args, "--backend");
     let backend =
         crate::phase4b::resolve_graphics_backend(backend_flag, saved_settings.graphics_api)?;
-    let composition_hint = SurfaceCompositionHint::LayeredChild;
 
     let mut host = DesktopHost::new(DesktopHostConfig {
-        composition_hint,
         pause_policy,
         enable_raw_mouse_input: true,
-        synthetic_host: synthetic,
         target_monitor: parse_str_flag(args, "--monitor").map(str::to_string),
         span_all_monitors: has_flag(args, "--span"),
         start_hidden: true,

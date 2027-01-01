@@ -1,6 +1,6 @@
 //! Loopback HTTP/1.1 server for one wallpaper folder.
 //!
-//! WebKitGTK's media pipeline cannot play `<video>`/`<audio>` from a custom URI scheme, so Linux
+//! Qt WebEngine's media pipeline cannot play `<video>`/`<audio>` from a custom URI scheme, so Linux
 //! serves assets over `http://w<id>.localhost:<port>/` with byte-range support, where `<id>` is
 //! derived from the folder so that wallpapers never share an origin. Requests need the session
 //! cookie set by an unguessable entry URL, and the `Host` header must be exactly that origin's
@@ -64,6 +64,7 @@ pub(crate) struct AssetServer {
 }
 
 struct Site {
+    images: Option<PresetImages>,
     root: PathBuf,
     /// Expected `Host` header.
     authority: String,
@@ -75,6 +76,41 @@ struct Site {
     peers: Option<PathBuf>,
     /// The page's `localStorage`, when it has one.
     store: Option<Store>,
+}
+
+// A preset must not become another web root. Only the active raster file
+// properties can supply missing assets, never scripts, SVG or other files.
+struct PresetImages {
+    dir: PathBuf,
+    names: std::collections::HashSet<String>,
+}
+
+impl PresetImages {
+    fn new<'a>(dir: &Path, values: impl Iterator<Item = &'a str>) -> Option<Self> {
+        let dir = dir.canonicalize().ok()?;
+        let names: std::collections::HashSet<_> = values
+            .map(|v| v.replace('\\', "/"))
+            .filter(|v| !v.starts_with('/') && !v.contains(':') && !v.split('/').any(|p| p == ".."))
+            .filter(|v| {
+                matches!(
+                    guess_mime_type(Path::new(v)),
+                    "image/png" | "image/jpeg" | "image/gif" | "image/webp"
+                )
+            })
+            .collect();
+        (!names.is_empty()).then_some(Self { dir, names })
+    }
+    fn asset(&self, url: &str) -> std::result::Result<PathBuf, &'static str> {
+        let decoded = percent_decode(url);
+        if !self.names.contains(decoded.trim_start_matches('/')) {
+            return Err("404 Not Found");
+        }
+        let path = resolve_asset(&self.dir, url)?;
+        if guess_mime_type(&path) != guess_mime_type(Path::new(&decoded)) {
+            return Err("403 Forbidden");
+        }
+        Ok(path)
+    }
 }
 
 impl AssetServer {
@@ -96,8 +132,40 @@ impl AssetServer {
         Ok(server)
     }
 
+    // Distinct servers keep the permissions of different presets separate,
+    // even if the same base is running on two displays.
+    pub(super) fn with_images<'a>(
+        root: &Path,
+        dir: &Path,
+        values: impl Iterator<Item = &'a str>,
+    ) -> Result<Arc<Self>> {
+        let Some(images) = PresetImages::new(dir, values) else {
+            return Self::shared(root);
+        };
+        let root = fs::canonicalize(root).map_err(|_| WebError::EntryNotFound(root.into()))?;
+        let runtime = std::env::var_os("XDG_RUNTIME_DIR")
+            .map(PathBuf::from)
+            .filter(|d| d.is_absolute());
+        let store = Store::new(data_dir(&wallpaper_id(&root)));
+        Ok(Arc::new(Self::serve_site(
+            root,
+            runtime.as_deref(),
+            Some(store),
+            Some(images),
+        )?))
+    }
+
     /// Serves `root`, sharing the port with other workers that use the same `runtime` directory.
     fn start(root: PathBuf, runtime: Option<&Path>, store: Option<Store>) -> Result<Self> {
+        Self::serve_site(root, runtime, store, None)
+    }
+
+    fn serve_site(
+        root: PathBuf,
+        runtime: Option<&Path>,
+        store: Option<Store>,
+        images: Option<PresetImages>,
+    ) -> Result<Self> {
         static STARTED: AtomicUsize = AtomicUsize::new(0);
         let err = |e: io::Error| WebError::WebView(format!("cannot start the asset server: {e}"));
         let id = wallpaper_id(&root);
@@ -132,6 +200,7 @@ impl AssetServer {
         let token = random_token().map_err(err)?;
         let site_store = store.clone();
         let site = Arc::new(Site {
+            images,
             root,
             authority: format!("{host}:{port}"),
             port,
@@ -597,7 +666,11 @@ fn respond_to(mut stream: TcpStream, head: &[u8], site: &Site) -> io::Result<()>
         return stream.write_all(json.as_bytes());
     }
 
-    let path = match resolve_asset(&site.root, request.path) {
+    let resolved = match (resolve_asset(&site.root, request.path), &site.images) {
+        (Err("404 Not Found"), Some(images)) => images.asset(request.path),
+        (path, _) => path,
+    };
+    let path = match resolved {
         Ok(path) => path,
         Err(status) => return respond(&mut stream, status, "", 0),
     };
@@ -607,6 +680,32 @@ fn respond_to(mut stream: TcpStream, head: &[u8], site: &Site) -> io::Result<()>
         "Content-Type: {}\r\nAccept-Ranges: bytes\r\nCache-Control: no-cache\r\n",
         guess_mime_type(&path)
     );
+    // WE authors build image paths as "file:///" + value. Route that prefix
+    // through our authenticated origin, never enable file access in Chromium.
+    // Only rewrite small page resources; videos stay seekable and streamed.
+    let mime = guess_mime_type(&path);
+    let code = if site.images.is_some()
+        && len <= 8 * 1024 * 1024
+        && (mime.starts_with("text/html") || mime.starts_with("application/javascript"))
+    {
+        let mut bytes = Vec::with_capacity(len as usize);
+        (&mut file).take(len).read_to_end(&mut bytes)?;
+        let mut dst = 0;
+        let mut src = 0;
+        while src < bytes.len() {
+            if bytes[src..].starts_with(b"file:///") {
+                src += 7;
+            }
+            bytes[dst] = bytes[src];
+            dst += 1;
+            src += 1;
+        }
+        bytes.truncate(dst);
+        Some(bytes)
+    } else {
+        None
+    };
+    let len = code.as_ref().map_or(len, |bytes| bytes.len() as u64);
     let (status, start, length) = match byte_range(request.range, len) {
         ByteRange::Whole => ("200 OK", 0, len),
         ByteRange::Part(start, end) => {
@@ -620,6 +719,9 @@ fn respond_to(mut stream: TcpStream, head: &[u8], site: &Site) -> io::Result<()>
     };
     respond(&mut stream, status, &headers, length)?;
     if request.method == "GET" {
+        if let Some(code) = code {
+            return stream.write_all(&code[start as usize..(start + length) as usize]);
+        }
         file.seek(SeekFrom::Start(start))?;
         io::copy(&mut file.take(length), &mut stream)?;
     }
@@ -641,6 +743,44 @@ mod tests {
         let mut out = String::new();
         stream.read_to_string(&mut out).expect("read");
         out
+    }
+
+    #[test]
+    fn preset_serves_only_selected_raster_files_and_never_overrides_code() {
+        let base = std::env::temp_dir().join(format!("frame_web_preset_{}", std::process::id()));
+        let root = base.join("root");
+        let preset = base.join("preset");
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir_all(&preset).unwrap();
+        fs::write(root.join("main.js"), "img.src='file:///'+value;").unwrap();
+        fs::write(preset.join("main.js"), "other code").unwrap();
+        fs::write(preset.join("a b.png"), "image").unwrap();
+        fs::write(preset.join("other.png"), "not selected").unwrap();
+        fs::write(base.join("secret.png"), "secret").unwrap();
+        std::os::unix::fs::symlink(base.join("secret.png"), preset.join("link.png")).unwrap();
+        let server = AssetServer::with_images(
+            &root,
+            &preset,
+            ["main.js", "a b.png", "link.png", "../secret.png"].into_iter(),
+        )
+        .unwrap();
+        let fetch = |path: &str| send(&server, &server.host, path, &cookie_of(&server));
+        assert!(fetch("/main.js").ends_with("img.src='/'+value;"));
+        assert!(fetch("/a%20b.png").ends_with("\r\n\r\nimage"));
+        assert!(fetch("/other.png").starts_with("HTTP/1.1 404"));
+        assert!(fetch("/link.png").starts_with("HTTP/1.1 403"));
+        assert!(fetch("/%2e%2e/secret.png").starts_with("HTTP/1.1 403"));
+        let standalone = AssetServer::shared(&root).unwrap();
+        assert!(
+            send(
+                &standalone,
+                &standalone.host,
+                "/a%20b.png",
+                &cookie_of(&standalone)
+            )
+            .starts_with("HTTP/1.1 404")
+        );
+        fs::remove_dir_all(base).unwrap();
     }
 
     #[test]

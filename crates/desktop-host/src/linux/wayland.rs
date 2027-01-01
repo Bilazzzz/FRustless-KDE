@@ -154,7 +154,7 @@ pub(crate) fn connect_plasma(
                 target.is_none_or(|t| info.model.eq_ignore_ascii_case(t))
             });
         if matches {
-            // GTK must open the same nested display for web wallpapers.
+            // Qt must open the same nested display for web wallpapers.
             if !state.gpu_buffers {
                 tracing::warn!(
                     "Plasma does not advertise DMA-BUF. Check Qt Wayland Compositor and QT_WAYLAND_HARDWARE_INTEGRATION in the plasmashell session; shared memory can require software rendering"

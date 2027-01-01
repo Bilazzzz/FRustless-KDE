@@ -1,43 +1,26 @@
-//! GTK3 top-level window for the `frame-ui` manager: the Linux counterpart of the Win32
-//! `UiWindow`, hosting a WebKitGTK `WebView` (`wry` `build_gtk`), sleeping on the GLib main
-//! context, `GtkFileChooserNative` dialogs, the portal accent colour and the worker threads that
-//! serve the `frameui` protocol off the GTK thread.
-
-use std::cell::Cell;
-use std::io::Cursor;
-use std::path::PathBuf;
-use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Sender};
-use std::sync::{Arc, Mutex, Once, OnceLock, PoisonError};
-use std::time::Duration;
-
-use gtk::gdk_pixbuf::Pixbuf;
-use gtk::glib;
-use gtk::prelude::*;
-use serde::Serialize;
-use webkit2gtk::{CacheModel, SettingsExt, WebContextExt, WebViewExt};
-use wry::http::Request;
-use wry::{RequestAsyncResponder, WebView, WebViewBuilder, WebViewBuilderExtUnix, WebViewExtUnix};
-
+//! Qt Quick runs outside the supervisor. Only the manager pipe carries UI commands.
 use crate::i18n::tr_or;
 use crate::instance::ActivateEvent;
-use crate::protocol::{APP_LOGO_PNG, PreviewRegistry, serve_ui_request};
+use crate::protocol::{PreviewRegistry, UI_ENTRY_URL, is_trusted_ui_url, serve_ui_request};
+use serde::Serialize;
+use serde_json::{Value, json};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Sender};
+use std::sync::{Arc, Mutex, Once, OnceLock, PoisonError, RwLock};
+use std::time::Duration;
 
 /// Wayland `app_id` of the manager window. It matches the packaged desktop file and deliberately
 /// differs from the wallpaper surfaces' id, so KWin can distinguish the manager.
 pub const APP_ID: &str = "io.github.Bilazzzz.frustless_kde.Manager";
 
-const MIN_WINDOW_WIDTH: i32 = 960;
-const MIN_WINDOW_HEIGHT: i32 = 640;
-const PUMP_LIMIT: usize = 256;
 /// Protocol requests served at once; an uncached video thumbnail can take seconds.
 const PROTOCOL_THREADS: usize = 6;
 
-/// Accent color palette for the dark UI (same JSON shape as on Windows).
+/// Accent color palette for the dark UI.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct WindowsAccentPalette {
+pub struct AccentPalette {
     /// Primary dark-mode accent hex (e.g. `#60cdff`).
     pub base: String,
     /// Hover / pressed accent hex.
@@ -48,211 +31,159 @@ pub struct WindowsAccentPalette {
     pub text_on_accent: String,
 }
 
-/// Lifecycle sync event emitted by [`UiWindow`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum WindowSyncEvent {
-    /// Window was minimized (only reported by compositors that tell GTK 3 about it).
-    Minimized,
-    /// Window is visible and sized to `(width, height)` logical pixels.
-    VisibleSized(u32, u32),
-}
-
-/// Interrupts a main-loop wait from any thread.
+static MAIN: OnceLock<std::thread::Thread> = OnceLock::new();
 pub(crate) fn wake_main_loop() {
-    glib::MainContext::default().wakeup();
-}
-
-#[derive(Default)]
-struct UiWindowState {
-    close_requested: Cell<bool>,
-    minimized: Cell<bool>,
-}
-
-/// Top-level GTK window hosting the `frame-ui` WebKitGTK interface.
-pub struct UiWindow {
-    window: gtk::Window,
-    container: gtk::Box,
-    state: Rc<UiWindowState>,
-}
-
-impl UiWindow {
-    /// Creates and shows a dark-themed desktop window.
-    pub fn new(title: &str, width: i32, height: i32) -> Result<Self, String> {
-        glib::set_prgname(Some(APP_ID));
-        gtk::init().map_err(|e| format!("GTK could not open a display: {e}"))?;
-        crate::linux::monitors::watch();
-        gtk::gdk::set_program_class(APP_ID);
-        if let Some(settings) = gtk::Settings::default() {
-            settings.set_gtk_application_prefer_dark_theme(true);
-        }
-
-        let window = gtk::Window::new(gtk::WindowType::Toplevel);
-        window.set_title(title);
-        window.set_default_size(width.max(MIN_WINDOW_WIDTH), height.max(MIN_WINDOW_HEIGHT));
-        window.set_size_request(MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT);
-        match Pixbuf::from_read(Cursor::new(APP_LOGO_PNG)) {
-            Ok(icon) => window.set_icon(Some(&icon)),
-            Err(err) => tracing::debug!("window icon not loaded: {err}"),
-        }
-
-        let container = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        window.add(&container);
-
-        let state = Rc::new(UiWindowState::default());
-        let close = Rc::clone(&state);
-        window.connect_delete_event(move |_, _| {
-            close.close_requested.set(true);
-            glib::Propagation::Stop
-        });
-        let minimized = Rc::clone(&state);
-        window.connect_window_state_event(move |_, event| {
-            minimized.minimized.set(
-                event
-                    .new_window_state()
-                    .contains(gtk::gdk::WindowState::ICONIFIED),
-            );
-            glib::Propagation::Proceed
-        });
-
-        let win = Self {
-            window,
-            container,
-            state,
-        };
-        win.window.show_all();
-        win.focus();
-        Ok(win)
-    }
-
-    /// Builds the web view inside this window's GTK container, which also sizes it.
-    pub fn build_webview(&self, builder: WebViewBuilder<'_>) -> wry::Result<WebView> {
-        let webview = builder.build_gtk(&self.container)?;
-        let inner = webview.webview();
-        if let Some(context) = inner.context() {
-            context.set_cache_model(CacheModel::DocumentViewer);
-        }
-        let devtools = WebViewExt::settings(&inner).is_some_and(|s| s.enables_developer_extras());
-        if !devtools {
-            inner.connect_context_menu(|_, _, _, _| true);
-        }
-        Ok(webview)
-    }
-
-    /// No-op: the GTK container resizes the web view by itself.
-    pub fn set_live_resize_handler(&self, cb: Box<dyn Fn(u32, u32)>) {
-        drop(cb);
-    }
-
-    /// No-op counterpart of [`UiWindow::set_live_resize_handler`].
-    pub fn clear_live_resize_handler(&self) {}
-
-    /// Returns the GTK window for use as a dialog parent.
-    #[must_use]
-    pub fn raw_hwnd(&self) -> gtk::Window {
-        self.window.clone()
-    }
-
-    /// Returns the window size `(width, height)` in logical pixels.
-    #[must_use]
-    pub fn client_size(&self) -> (u32, u32) {
-        let (w, h) = self.window.size();
-        (w.max(1).unsigned_abs(), h.max(1).unsigned_abs())
-    }
-
-    /// Wayland compositors do not always send GTK 3 ICONIFIED; also require focus.
-    pub fn active_for_metrics(&self) -> bool {
-        self.window.is_mapped() && self.window.is_active() && !self.is_minimized()
-    }
-
-    /// Returns `true` if the compositor reported the window as minimized.
-    #[must_use]
-    pub fn is_minimized(&self) -> bool {
-        self.state.minimized.get()
-    }
-
-    /// Presents the window, using the activation token of the launch or tray click that asked
-    /// for it (Wayland only raises a window on request when such a token is given).
-    pub fn focus(&self) {
-        let token = crate::instance::take_activation_token()
-            .or_else(frame_desktop_host::take_tray_activation_token);
-        if let Some(token) = token {
-            self.window.set_startup_id(&token);
-        }
-        self.window.deiconify();
-        self.window.present();
-        self.state.minimized.set(false);
-    }
-
-    /// Dispatches all pending GLib events (non-blocking).
-    pub fn pump_messages(&self) {
-        pump_thread_messages();
-    }
-
-    /// Returns `true` once after the user asked to close the window.
-    #[must_use]
-    pub fn take_close_requested(&self) -> bool {
-        self.state.close_requested.replace(false)
-    }
-
-    /// Returns the current [`WindowSyncEvent`].
-    #[must_use]
-    pub fn current_sync_state(&self) -> WindowSyncEvent {
-        if self.is_minimized() {
-            WindowSyncEvent::Minimized
-        } else {
-            let (w, h) = self.client_size();
-            WindowSyncEvent::VisibleSized(w, h)
-        }
+    if let Some(t) = MAIN.get() {
+        t.unpark();
     }
 }
 
-impl Drop for UiWindow {
-    fn drop(&mut self) {
-        // SAFETY: the window is a top level owned by `self`; the web view inside it was
-        // dropped first (field order in the UI session), and nothing uses the widget afterwards.
-        unsafe { self.window.destroy() };
-        pump_thread_messages();
-    }
-}
-
-/// Dispatches pending GLib events, also while no window is open.
-pub fn pump_thread_messages() {
-    let context = glib::MainContext::default();
-    for _ in 0..PUMP_LIMIT {
-        if !context.iteration(false) {
-            break;
-        }
-    }
-}
-
-/// Sleeps on the GLib main context until an event arrives or `timeout_ms` elapses.
-pub fn wait_for_ui_messages(timeout_ms: u32) {
-    let _ = wait_for_ui_messages_or_event(timeout_ms, None);
-}
-
-/// Like [`wait_for_ui_messages`], returning `true` when `wake_event` (a duplicate launch) was
-/// signaled. The flag is cleared by the call that reports it.
 pub fn wait_for_ui_messages_or_event(timeout_ms: u32, wake_event: Option<ActivateEvent>) -> bool {
     let signaled = || {
         wake_event
             .as_ref()
-            .is_some_and(|flag| flag.swap(false, Ordering::AcqRel))
+            .is_some_and(|f| f.swap(false, Ordering::AcqRel))
     };
+    MAIN.get_or_init(std::thread::current);
     if signaled() {
         return true;
     }
-    let fired = Rc::new(Cell::new(false));
-    let fired_in_timeout = Rc::clone(&fired);
-    let timeout =
-        glib::timeout_add_local_once(Duration::from_millis(u64::from(timeout_ms)), move || {
-            fired_in_timeout.set(true)
-        });
-    // Returns after any event or an explicit `wakeup()` from another thread.
-    glib::MainContext::default().iteration(true);
-    if !fired.get() {
-        timeout.remove();
-    }
+    std::thread::park_timeout(Duration::from_millis(u64::from(timeout_ms)));
     signaled()
+}
+
+#[derive(Default)]
+struct State {
+    closed: AtomicBool,
+    active: AtomicBool,
+    minimized: AtomicBool,
+    dialog: Mutex<Option<Sender<Option<PathBuf>>>>,
+}
+fn token() -> Option<String> {
+    crate::instance::take_activation_token().or_else(frame_desktop_host::take_tray_activation_token)
+}
+
+pub struct UiWindow {
+    host: frame_qt::Host,
+    state: Arc<State>,
+}
+impl UiWindow {
+    pub(crate) fn new(
+        previews: PreviewRegistry,
+        language: Arc<RwLock<String>>,
+        receive: impl Fn(Value) + Send + 'static,
+    ) -> Result<Self, String> {
+        let state = Arc::new(State::default());
+        let incoming = Arc::clone(&state);
+        let end = Arc::clone(&state);
+        let config = json!({
+            "manager": true,
+            "title": concat!("FRustless-KDE ",env!("CARGO_PKG_VERSION")),
+            "storage": frame_scene::linux_paths::cache_home().map(|dir| dir.join("frustless-kde/ui-qt")),
+        });
+        let incoming_event = move |msg: Value, reply: &frame_qt::Sender| {
+            if let (Some(id), Some(url)) = (msg["resource"].as_u64(), msg["url"].as_str()) {
+                let code = language
+                    .read()
+                    .map_or_else(|_| "en".to_string(), |g| g.clone());
+                let registry = previews.clone();
+                let out = reply.clone();
+                let url = url.to_owned();
+                let _ = protocol_pool().send(Box::new(move || {
+                    let Ok(request) = http::Request::get(&url).body(Vec::new()) else {
+                        return out.answer(id, "", false, vec![]);
+                    };
+                    if !is_trusted_ui_url(&url) {
+                        return out.answer(id, "", false, vec![]);
+                    }
+                    let r = serve_ui_request(&registry, &code, &request);
+                    let mime = r
+                        .headers()
+                        .get(http::header::CONTENT_TYPE)
+                        .and_then(|h| h.to_str().ok())
+                        .unwrap_or("application/octet-stream")
+                        .to_owned();
+                    out.answer(
+                        id,
+                        &mime,
+                        r.status().is_success(),
+                        r.into_body().into_owned(),
+                    );
+                }));
+                return;
+            }
+            if let Some(active) = msg["active"].as_bool() {
+                incoming.active.store(active, Ordering::Release);
+                incoming.minimized.store(
+                    msg["minimized"].as_bool().unwrap_or(false),
+                    Ordering::Release,
+                );
+            } else if msg.get("picked").is_some() {
+                if let Some(tx) = incoming
+                    .dialog
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .take()
+                {
+                    let _ = tx.send(
+                        msg["picked"]
+                            .as_str()
+                            .filter(|s| !s.is_empty())
+                            .map(PathBuf::from),
+                    );
+                }
+            } else if msg["drop"].is_array() || msg["origin"].as_str() == Some(UI_ENTRY_URL) {
+                receive(msg);
+            }
+            wake_main_loop();
+        };
+        let host = frame_qt::Host::launch(
+            None,
+            token().as_deref(),
+            config,
+            incoming_event,
+            move || {
+                end.closed.store(true, Ordering::Release);
+                end.dialog
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .take();
+                wake_main_loop();
+            },
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(Self { host, state })
+    }
+    /// Qt Quick receives data, never source code.
+    pub(crate) fn event(&self, name: &str, value: &impl Serialize) {
+        let Ok(data) = serde_json::to_string(value) else {
+            return;
+        };
+        let _ = self.host.send(json!({"event":name,"data":data}));
+    }
+    pub fn focus(&self) {
+        let _ = self.host.send(json!({"focus":true,"token":token()}));
+    }
+    pub fn active_for_metrics(&self) -> bool {
+        self.state.active.load(Ordering::Acquire) && !self.is_minimized()
+    }
+    pub fn is_minimized(&self) -> bool {
+        self.state.minimized.load(Ordering::Acquire)
+    }
+    pub fn take_close_requested(&self) -> bool {
+        self.state.closed.swap(false, Ordering::AcqRel)
+    }
+    fn pick(&self, title: &str, filters: Vec<String>) -> Option<PathBuf> {
+        let (tx, rx) = mpsc::channel();
+        *self.state.dialog.lock().ok()? = Some(tx);
+        if self.state.closed.load(Ordering::Acquire) {
+            return None;
+        }
+        self.host
+            .send(json!({"dialog":title,"filters":filters}))
+            .ok()?;
+        rx.recv().ok().flatten()
+    }
 }
 
 type Job = Box<dyn FnOnce() + Send>;
@@ -286,58 +217,16 @@ fn protocol_pool() -> &'static Sender<Job> {
     })
 }
 
-/// Answers a `frameui://` request from a worker thread, keeping the GTK thread responsive.
-pub fn serve_ui_request_async(
-    previews: PreviewRegistry,
-    language: String,
-    request: Request<Vec<u8>>,
-    responder: RequestAsyncResponder,
-) {
-    let job: Job = Box::new(move || {
-        responder.respond(serve_ui_request(&previews, &language, &request));
-    });
-    if protocol_pool().send(job).is_err() {
-        tracing::warn!("no protocol thread left to serve a UI request");
-    }
+fn filter(name: &str, patterns: &str) -> String {
+    format!(
+        "{} ({})",
+        name.split(" (*").next().unwrap_or(name),
+        patterns.replace(';', " ")
+    )
 }
 
-fn filter(name: &str, patterns: &str) -> gtk::FileFilter {
-    let filter = gtk::FileFilter::new();
-    filter.set_name(Some(name));
-    for pattern in patterns.split(';') {
-        filter.add_pattern(pattern);
-        // GTK 3 patterns are case sensitive.
-        let upper = pattern.to_ascii_uppercase();
-        if upper != pattern {
-            filter.add_pattern(&upper);
-        }
-    }
-    filter
-}
-
-fn run_dialog(dialog: &gtk::FileChooserNative) -> Option<PathBuf> {
-    let response = dialog.run();
-    let path = (response == gtk::ResponseType::Accept)
-        .then(|| dialog.filename())
-        .flatten();
-    dialog.destroy();
-    path
-}
-
-/// Opens the desktop's file chooser filtered to wallpaper files.
-#[must_use]
-pub fn pick_wallpaper_file_dialog(owner: Option<gtk::Window>, language: &str) -> Option<PathBuf> {
-    let dialog = gtk::FileChooserNative::new(
-        Some(tr_or(
-            language,
-            "dialog.importFileTitle",
-            "Import Wallpaper File",
-        )),
-        owner.as_ref(),
-        gtk::FileChooserAction::Open,
-        None,
-        None,
-    );
+pub fn pick_wallpaper_file_dialog(owner: Option<&UiWindow>, language: &str) -> Option<PathBuf> {
+    let mut filters = Vec::new();
     for (key, fallback, patterns) in [
         (
             "dialog.filter.all",
@@ -370,43 +259,25 @@ pub fn pick_wallpaper_file_dialog(owner: Option<gtk::Window>, language: &str) ->
             "*.zip;*.7z",
         ),
     ] {
-        dialog.add_filter(filter(tr_or(language, key, fallback), patterns));
+        filters.push(filter(tr_or(language, key, fallback), patterns));
     }
-    run_dialog(&dialog)
+    owner?.pick(
+        tr_or(language, "dialog.importFileTitle", "Import Wallpaper File"),
+        filters,
+    )
 }
 
-/// Opens the desktop's file chooser for music to play with a wallpaper.
-#[must_use]
-pub fn pick_music_file_dialog(owner: Option<gtk::Window>, language: &str) -> Option<PathBuf> {
-    let dialog = gtk::FileChooserNative::new(
-        Some(tr_or(language, "dialog.musicTitle", "Choose Music")),
-        owner.as_ref(),
-        gtk::FileChooserAction::Open,
-        None,
-        None,
-    );
-    dialog.add_filter(filter(
-        tr_or(
-            language,
-            "dialog.filter.music",
-            "Music (*.mp3, *.ogg, *.wav, *.flac)",
-        ),
-        "*.mp3;*.ogg;*.wav;*.flac",
-    ));
-    run_dialog(&dialog)
+pub fn pick_music_file_dialog(owner: Option<&UiWindow>, language: &str) -> Option<PathBuf> {
+    owner?.pick(
+        tr_or(language, "dialog.musicTitle", "Choose Music"),
+        vec![filter(
+            tr_or(language, "dialog.filter.music", "Music"),
+            "*.mp3;*.ogg;*.wav;*.flac",
+        )],
+    )
 }
-
-/// Opens the desktop's folder chooser.
-#[must_use]
-pub fn pick_folder_dialog(owner: Option<gtk::Window>, title: &str) -> Option<PathBuf> {
-    let dialog = gtk::FileChooserNative::new(
-        Some(title),
-        owner.as_ref(),
-        gtk::FileChooserAction::SelectFolder,
-        None,
-        None,
-    );
-    run_dialog(&dialog)
+pub fn pick_folder_dialog(owner: Option<&UiWindow>, title: &str) -> Option<PathBuf> {
+    owner?.pick(title, Vec::new())
 }
 
 /// Reads `org.freedesktop.appearance accent-color` from the settings portal, as 0-255 RGB.
@@ -440,14 +311,14 @@ fn accent_from_unit_rgb(r: f64, g: f64, b: f64) -> Option<(f32, f32, f32)> {
     ))
 }
 
-static PORTAL_ACCENT: Mutex<Option<WindowsAccentPalette>> = Mutex::new(None);
+static PORTAL_ACCENT: Mutex<Option<AccentPalette>> = Mutex::new(None);
 static ACCENT_CHANGED: AtomicBool = AtomicBool::new(false);
 static ACCENT_QUERY: Once = Once::new();
 
 /// The dark-mode palette of the desktop accent colour, `#60cdff` until the portal has answered.
 /// The portal is asked on its own thread, so this never blocks.
 #[must_use]
-pub fn read_windows_accent_palette() -> WindowsAccentPalette {
+pub fn read_accent_palette() -> AccentPalette {
     ACCENT_QUERY.call_once(|| {
         let spawned = std::thread::Builder::new()
             .name("frame-accent".into())
@@ -467,7 +338,7 @@ pub fn read_windows_accent_palette() -> WindowsAccentPalette {
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .clone()
-        .unwrap_or_else(|| WindowsAccentPalette {
+        .unwrap_or_else(|| AccentPalette {
             base: "#60cdff".to_string(),
             hover: "#7ad6ff".to_string(),
             subtle: "rgba(96, 205, 255, 0.14)".to_string(),
@@ -481,13 +352,13 @@ pub(crate) fn take_accent_update() -> bool {
 }
 
 /// Skips muddy near-gray or near-black accents so the dark UI remains crisp.
-fn palette_for((r, g, b): (f32, f32, f32)) -> Option<WindowsAccentPalette> {
+fn palette_for((r, g, b): (f32, f32, f32)) -> Option<AccentPalette> {
     let max_c = r.max(g).max(b);
     let min_c = r.min(g).min(b);
     (max_c - min_c >= 24.0 && max_c >= 48.0).then(|| build_dark_mode_accent(r, g, b))
 }
 
-fn build_dark_mode_accent(r: f32, g: f32, b: f32) -> WindowsAccentPalette {
+fn build_dark_mode_accent(r: f32, g: f32, b: f32) -> AccentPalette {
     let luma = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255.0;
     let lift = if luma < 0.58 {
         ((0.64 - luma) / (1.0 - luma).max(0.05)).clamp(0.0, 0.55)
@@ -513,7 +384,7 @@ fn build_dark_mode_accent(r: f32, g: f32, b: f32) -> WindowsAccentPalette {
         "#ffffff"
     };
 
-    WindowsAccentPalette {
+    AccentPalette {
         base: format!("#{lr:02x}{lg:02x}{lb:02x}"),
         hover: format!("#{hr:02x}{hg:02x}{hb:02x}"),
         subtle: format!("rgba({lr}, {lg}, {lb}, 0.15)"),

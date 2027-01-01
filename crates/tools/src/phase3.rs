@@ -1,7 +1,7 @@
-//! Phase 3 CLI subcommands: `run-web` (multi-monitor WebKitGTK wallpaper host)
-//! and `test-web-shim` (live WebKitGTK + WE JS API verification on a test surface).
+//! Phase 3 CLI subcommands: `run-web` (multi-monitor Qt WebEngine wallpaper host)
+//! and `test-web-shim` (live Qt WebEngine + WE JS API verification on a test surface).
 //!
-//! On Linux the views are WebKitGTK windows (see `frame_web`), and waiting runs the GLib loop.
+//! On Linux the views are Qt WebEngine windows (see `frame_web`) with independent event loops.
 
 use std::collections::HashMap;
 use std::fs;
@@ -15,8 +15,7 @@ use frame_audio::{
     SmtcMediaMonitor, WasapiLoopbackCapture,
 };
 use frame_desktop_host::{
-    DesktopHost, DesktopHostConfig, FullscreenPauseScope, PausePolicy, SurfaceCompositionHint,
-    WallpaperWindow,
+    DesktopHost, DesktopHostConfig, FullscreenPauseScope, PausePolicy, WallpaperWindow,
 };
 use frame_scene::WallpaperType;
 use frame_web::{
@@ -31,7 +30,7 @@ use crate::{has_flag, install_ctrlc_flag, parse_opt_u64_flag, parse_str_flag, pa
 pub fn cmd_run_web(args: &[String]) -> Result<(), String> {
     // SAFETY: a worker runs one command and has started no thread yet.
     unsafe {
-        frame_desktop_host::prepare_webkit_process();
+        frame_desktop_host::prepare_browser_process();
         frame_web::isolate_audio_streams();
     }
     let input = args
@@ -57,15 +56,6 @@ pub fn cmd_run_web(args: &[String]) -> Result<(), String> {
     let synthetic = has_flag(flag_args, "--synthetic");
     let devtools = has_flag(flag_args, "--devtools");
 
-    let composition_hint = match parse_str_flag(flag_args, "--child-style").unwrap_or("dcomp") {
-        "dcomp" => SurfaceCompositionHint::DirectCompositionChild,
-        "layered" => SurfaceCompositionHint::LayeredChild,
-        other => {
-            return Err(format!(
-                "invalid --child-style `{other}` (use dcomp|layered)"
-            ));
-        }
-    };
     let fullscreen_scope = match parse_str_flag(flag_args, "--pause-mode").unwrap_or("per-monitor")
     {
         "per-monitor" => FullscreenPauseScope::PerMonitor,
@@ -121,10 +111,8 @@ pub fn cmd_run_web(args: &[String]) -> Result<(), String> {
     let ready_event = parse_str_flag(flag_args, "--ready-event").map(str::to_string);
     let span_all = has_flag(flag_args, "--span");
     let mut host = DesktopHost::new(DesktopHostConfig {
-        composition_hint,
         pause_policy,
         enable_raw_mouse_input: false,
-        synthetic_host: synthetic,
         target_monitor: parse_str_flag(flag_args, "--monitor").map(str::to_string),
         start_hidden: ready_event.is_some(),
         span_all_monitors: span_all,
@@ -152,6 +140,7 @@ pub fn cmd_run_web(args: &[String]) -> Result<(), String> {
             height: win.monitor().bounds.height(),
             target_fps,
             language: "en-us".to_string(),
+            preset_dir: preset_dir.clone(),
             project: project.clone(),
             devtools,
             muted: muted || audible.as_deref() != Some(&win.monitor().device_name),
@@ -193,6 +182,7 @@ pub fn cmd_run_web(args: &[String]) -> Result<(), String> {
         &root_dir,
         &entry_file,
         project.as_ref(),
+        preset_dir.as_deref(),
         target_fps,
         devtools,
         interactive,
@@ -208,19 +198,19 @@ pub fn cmd_run_web(args: &[String]) -> Result<(), String> {
         transition,
     )?;
 
-    // Strict drop order: release the WebKit views before the parent surfaces.
+    // Strict drop order: release the Qt WebEngine views before the parent surfaces.
     drop(views);
     drop(host);
     println!("Stopped web wallpaper cleanly. Desktop surface restored.");
     Ok(())
 }
 
-/// Live WebKitGTK smoke test verifying local page loading,
+/// Live Qt WebEngine smoke test verifying local page loading,
 /// preload shim injection, `domReady` IPC, audio/media/property dispatch, and clean teardown.
 pub fn cmd_test_web_shim(args: &[String]) -> Result<(), String> {
     // SAFETY: a worker runs one command and has started no thread yet.
     unsafe {
-        frame_desktop_host::prepare_webkit_process();
+        frame_desktop_host::prepare_browser_process();
         frame_web::isolate_audio_streams();
     }
     let seconds = parse_u64_flag(args, "--seconds", 3);
@@ -277,11 +267,9 @@ body { margin: 0; background: #101828; color: #e2e8f0; font-family: sans-serif; 
         resolve_web_wallpaper_input(&tmp).map_err(|e| e.to_string())?;
 
     let mut host = DesktopHost::new(DesktopHostConfig {
-        composition_hint: SurfaceCompositionHint::LayeredChild,
         pause_policy: PausePolicy::disabled(),
         enable_raw_mouse_input: false,
         // Linux has no synthetic host; its ordinary windows stay unmapped.
-        synthetic_host: false,
         target_monitor: None,
         ..DesktopHostConfig::default()
     })
@@ -301,6 +289,7 @@ body { margin: 0; background: #101828; color: #e2e8f0; font-family: sans-serif; 
             height: win.monitor().bounds.height(),
             target_fps: 30,
             language: "en-us".to_string(),
+            preset_dir: None,
             project,
             devtools: false,
             muted: true,
@@ -349,7 +338,7 @@ body { margin: 0; background: #101828; color: #e2e8f0; font-family: sans-serif; 
     drop(host);
     let _ = fs::remove_dir_all(&tmp);
 
-    let engine = "WebKitGTK";
+    let engine = "Qt WebEngine";
     println!(
         "{engine} live shim smoke test completed in {:.2}s: dom_ready={saw_dom_ready}, random_file_ipc={saw_random_req}, pushed_audio_and_media={pushed_live_events}",
         start.elapsed().as_secs_f32()
@@ -449,7 +438,7 @@ fn wait_for_tick(host: &DesktopHost, timeout: Duration) {
     );
 }
 
-/// Runs GTK and WebKit for `timeout_ms`; the host reads its events on the next poll.
+/// Waits between polls. Qt processes Wayland input independently.
 fn wait_for_events(_host: &DesktopHost, timeout_ms: u32) {
     frame_web::pump_events_for(Duration::from_millis(u64::from(timeout_ms)));
 }
@@ -485,6 +474,7 @@ fn run_web_event_loop(
     root_dir: &Path,
     entry_file: &str,
     project: Option<&frame_scene::WallpaperProject>,
+    preset_dir: Option<&Path>,
     target_fps: u32,
     devtools: bool,
     interactive: bool,
@@ -502,9 +492,7 @@ fn run_web_event_loop(
     let start = Instant::now();
     let pause_poll_interval = Duration::from_millis(500);
     let mut last_pause_check = Instant::now();
-    // Cap JS IPC ticks (cursor/audio/media) to <= 30 Hz regardless of how frequently WebKitGTK's
-    // internal Chromium COM messages wake the Win32 message queue — prevents IPC feedback storms
-    // while letting Chromium's own `requestAnimationFrame` run natively at display refresh.
+    // Bound JS IPC (cursor/audio/media) independently of the browser event loop.
     let ipc_hz = target_fps.clamp(1, 30);
     let tick_interval = Duration::from_secs_f64(1.0 / f64::from(ipc_hz));
     let mut next_tick = Instant::now();
@@ -530,7 +518,7 @@ fn run_web_event_loop(
             break;
         }
 
-        // Pump GLib and WebKit messages until `next_tick` without firing JS IPC early.
+        // Reconcile host events until `next_tick` without firing JS IPC early.
         let events = loop {
             if stop.load(Ordering::Acquire) {
                 break 'web_loop;
@@ -575,6 +563,7 @@ fn run_web_event_loop(
                             height: added.bounds.height(),
                             target_fps,
                             language: "en-us".to_string(),
+                            preset_dir: preset_dir.map(Path::to_path_buf),
                             project: project.cloned(),
                             devtools,
                             muted: true,
@@ -609,6 +598,11 @@ fn run_web_event_loop(
                 |name| ev.pause_states.get(name).is_some_and(|r| r.is_paused()),
             );
             for (name, view) in views.iter_mut() {
+                if view.is_closed() {
+                    return Err(format!(
+                        "Qt WebEngine wallpaper window on {name} closed unexpectedly"
+                    ));
+                }
                 let _ = view.pump_ipc();
                 let should_pause = ev.pause_states.get(name).is_some_and(|r| r.is_paused());
                 if let Err(err) = view.set_paused(should_pause) {
@@ -621,7 +615,7 @@ fn run_web_event_loop(
                 music.update(ev.all_monitors_paused(), eff_muted);
             }
 
-            // Lazily start WASAPI loopback / SMTC even if `project.json` omitted
+            // Lazily start the output monitor / MPRIS even if `project.json` omitted
             // `supportsaudioprocessing` / `supportsmultimedia` as soon as the page registers a listener.
             if sound_reaction
                 && !ev.all_monitors_paused()

@@ -19,8 +19,8 @@ use frame_audio::{
     MediaSourceFilter, OtherAudioMonitor, SceneSoundPlayer, SmtcMediaMonitor, WasapiLoopbackCapture,
 };
 use frame_desktop_host::{
-    DesktopHost, DesktopHostConfig, FullscreenPauseScope, PausePolicy, SurfaceCompositionHint,
-    SystemTrayIcon, TrayCommand, trim_process_working_set,
+    DesktopHost, DesktopHostConfig, FullscreenPauseScope, PausePolicy, SystemTrayIcon, TrayCommand,
+    trim_process_working_set,
 };
 use frame_render::ScriptSoundOp;
 
@@ -661,7 +661,6 @@ pub(crate) fn cmd_run_scene(args: &[String]) -> Result<(), String> {
 
     let backend_flag = parse_str_flag(args, "--backend");
     let backend = resolve_graphics_backend(backend_flag, saved_settings.graphics_api)?;
-    let composition_hint = SurfaceCompositionHint::LayeredChild;
 
     // Use lightweight per-frame `GetCursorPos` sampling instead of 1000 Hz `WM_INPUT`
     // interrupts so moving the mouse or dragging windows never wakes the host thread early
@@ -669,10 +668,8 @@ pub(crate) fn cmd_run_scene(args: &[String]) -> Result<(), String> {
     let mut ready_event = parse_str_flag(args, "--ready-event").map(str::to_string);
     let span_all = has_flag(args, "--span");
     let host_cfg = DesktopHostConfig {
-        composition_hint,
         pause_policy,
         enable_raw_mouse_input: false,
-        synthetic_host: synthetic,
         target_monitor: parse_str_flag(args, "--monitor").map(str::to_string),
         start_hidden: ready_event.is_some(),
         span_all_monitors: span_all,
@@ -831,7 +828,7 @@ pub(crate) fn cmd_run_scene(args: &[String]) -> Result<(), String> {
             break;
         }
 
-        // Wait cleanly until `next_frame` arrives, draining Win32 messages WITHOUT
+        // Wait cleanly until `next_frame` arrives, processing Wayland events WITHOUT
         // rendering early on spurious window/input messages (strictly enforces `--fps`).
         let events = loop {
             if stop_flag.load(Ordering::Acquire) {
@@ -926,7 +923,7 @@ pub(crate) fn cmd_run_scene(args: &[String]) -> Result<(), String> {
             if ev.quit_requested {
                 break 'run_loop;
             }
-            if !ev.topology_diff.is_empty() || ev.explorer_reattached {
+            if !ev.topology_diff.is_empty() {
                 if let Some(ref mut b) = bundle_opt {
                     for lost in &ev.topology_diff.removed {
                         b.surfaces.remove(lost);
@@ -1333,7 +1330,7 @@ pub(crate) fn cmd_run_scene(args: &[String]) -> Result<(), String> {
     if let Some(ref mut audio) = audio_capture {
         audio.stop();
     }
-    // Explicit teardown ordering: drop tray & wgpu surfaces/renderer/gpu BEFORE DesktopHost HWNDs.
+    // Explicit teardown ordering: drop tray & wgpu surfaces/renderer/gpu BEFORE DesktopHost Wayland windows.
 
     drop(tray);
     drop(bundle_opt);

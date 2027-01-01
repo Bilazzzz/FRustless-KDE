@@ -3,12 +3,12 @@
 use std::fmt;
 use std::path::PathBuf;
 
-/// Errors returned by WebKitGTK hosting and Wallpaper Engine Web API operations.
+/// Errors returned by Qt WebEngine hosting and Wallpaper Engine Web API operations.
 #[derive(Debug)]
 pub enum WebError {
     /// Entry HTML file or wallpaper root directory does not exist.
     EntryNotFound(PathBuf),
-    /// WebKitGTK initialization or runtime error.
+    /// Qt WebEngine initialization or runtime error.
     WebView(String),
     /// Failed to serialize a JS API payload.
     Serialization(String),
@@ -21,7 +21,7 @@ impl fmt::Display for WebError {
         match self {
             Self::EntryNotFound(p) => write!(f, "Web wallpaper entry not found: `{}`", p.display()),
 
-            Self::WebView(msg) => write!(f, "WebKitGTK error: {msg}"),
+            Self::WebView(msg) => write!(f, "Qt WebEngine error: {msg}"),
             Self::Unsupported(what) => write!(f, "unsupported on Linux: {what}"),
             Self::Serialization(msg) => write!(f, "JS payload serialization error: {msg}"),
         }

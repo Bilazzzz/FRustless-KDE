@@ -35,8 +35,7 @@ use std::time::{Duration, Instant};
 
 use frame_audio::OtherAudioMonitor;
 use frame_desktop_host::{
-    DesktopHost, DesktopHostConfig, FullscreenPauseScope, PausePolicy, SurfaceCompositionHint,
-    WallpaperWindow,
+    DesktopHost, DesktopHostConfig, FullscreenPauseScope, PausePolicy, WallpaperWindow,
 };
 
 use frame_render::{
@@ -106,14 +105,6 @@ fn main() -> ExitCode {
 
         "run-wallpaper" => phase5::cmd_run_wallpaper(&args[1..]),
 
-        "test-gdi-embed" => Err(format!(
-            "{cmd} is unsupported on this platform: GDI is Windows-only (use `run-color` to test \
-             wallpaper placement)"
-        )),
-        "bench-wgpu-24h2" => Err(format!(
-            "{cmd} is unsupported on this platform: it compares Windows 11 24H2 swapchain styles; \
-             Linux always renders with Vulkan on Wayland"
-        )),
         "run-app" => Err(format!(
             "{cmd} is unsupported on this platform. {}",
             linux::APP_UNSUPPORTED
@@ -242,15 +233,6 @@ fn cmd_run_color(args: &[String]) -> Result<(), String> {
     let max_seconds = parse_opt_u64_flag(args, "--seconds");
     let synthetic = has_flag(args, "--synthetic");
 
-    let composition_hint = match parse_str_flag(args, "--child-style").unwrap_or("dcomp") {
-        "dcomp" => SurfaceCompositionHint::DirectCompositionChild,
-        "layered" => SurfaceCompositionHint::LayeredChild,
-        other => {
-            return Err(format!(
-                "invalid --child-style `{other}` (use dcomp|layered)"
-            ));
-        }
-    };
     let fullscreen_scope = match parse_str_flag(args, "--pause-mode").unwrap_or("per-monitor") {
         "per-monitor" => FullscreenPauseScope::PerMonitor,
         "all" => FullscreenPauseScope::AllMonitors,
@@ -273,10 +255,8 @@ fn cmd_run_color(args: &[String]) -> Result<(), String> {
     let stop = install_ctrlc_flag()?;
 
     let host_cfg = DesktopHostConfig {
-        composition_hint,
         pause_policy,
         enable_raw_mouse_input: false,
-        synthetic_host: synthetic,
         target_monitor: parse_str_flag(args, "--monitor").map(str::to_string),
         ..DesktopHostConfig::default()
     };
@@ -326,7 +306,7 @@ fn cmd_run_color(args: &[String]) -> Result<(), String> {
             break;
         }
 
-        if !events.topology_diff.is_empty() || events.explorer_reattached {
+        if !events.topology_diff.is_empty() {
             for lost in &events.topology_diff.removed {
                 bundle.surfaces.remove(lost);
             }
@@ -396,7 +376,7 @@ fn cmd_run_color(args: &[String]) -> Result<(), String> {
         }
     }
 
-    // Strict drop ordering: GPU surfaces MUST drop before DesktopHost destroys HWNDs!
+    // Strict drop ordering: GPU surfaces MUST drop before DesktopHost destroys Wayland windows!
     drop(bundle);
     drop(host);
     println!(
@@ -570,15 +550,6 @@ fn cmd_run_video(args: &[String]) -> Result<(), String> {
     let max_seconds = parse_opt_u64_flag(flag_args, "--seconds");
     let synthetic = has_flag(flag_args, "--synthetic");
 
-    let composition_hint = match parse_str_flag(flag_args, "--child-style").unwrap_or("dcomp") {
-        "dcomp" => SurfaceCompositionHint::DirectCompositionChild,
-        "layered" => SurfaceCompositionHint::LayeredChild,
-        other => {
-            return Err(format!(
-                "invalid --child-style `{other}` (use dcomp|layered)"
-            ));
-        }
-    };
     let fullscreen_scope = match parse_str_flag(flag_args, "--pause-mode").unwrap_or("per-monitor")
     {
         "per-monitor" => FullscreenPauseScope::PerMonitor,
@@ -595,7 +566,7 @@ fn cmd_run_video(args: &[String]) -> Result<(), String> {
     let display_ov = saved_settings.display_override_for_path(Path::new(input));
     // Without a pin libmpv takes the default adapter, often the discrete GPU (#114).
 
-    // Only WebKitGTK takes a CSS filter / transform. libmpv gets the same settings as its own properties.
+    // Only Qt WebEngine takes a CSS filter / transform. libmpv gets the same settings as its own properties.
 
     let pause_policy = if has_flag(flag_args, "--no-pause") || synthetic {
         PausePolicy::disabled()
@@ -611,13 +582,11 @@ fn cmd_run_video(args: &[String]) -> Result<(), String> {
 
     // Keep `libmpv` windows visible from creation (`start_hidden: false`): `vo=gpu-next` +
     // `d3d11-flip=yes` can stall/freeze on NVIDIA drivers when attached to an initially hidden
-    // embedded HWND and revealed later (#91). The UI supervisor terminates any displaced worker
+    // embedded Wayland surface and revealed later (#91). The UI supervisor terminates any displaced worker
     // before spawning a new `libmpv` worker so there is no overlap flash.
     let mut host = DesktopHost::new(DesktopHostConfig {
-        composition_hint,
         pause_policy,
         enable_raw_mouse_input: false,
-        synthetic_host: synthetic,
         target_monitor: parse_str_flag(flag_args, "--monitor").map(str::to_string),
         start_hidden: false,
         span_all_monitors: span_all,
@@ -678,13 +647,8 @@ fn cmd_run_video(args: &[String]) -> Result<(), String> {
     let mpv_lib = MpvLibrary::load(mpv_dll).map_err(|e| e.to_string())?;
 
     let mut players: HashMap<String, VideoPlayer> = HashMap::new();
-    // Single-decoder sharing across compatible displays (#85) — active in both Clone mode and
-    // `--all-displays` per-monitor workers so 4K video only uses one NVDEC decoder.
-
-    let single_decode = false;
-
-    // One player per display otherwise.
-    for win in host.windows().iter().filter(|_| !single_decode) {
+    // Plasma surfaces own independent players and can pause separately.
+    for win in host.windows() {
         let player =
             crate::attach_video(&mpv_lib, win, player_cfg.clone()).map_err(|e| e.to_string())?;
 
@@ -749,7 +713,7 @@ fn cmd_run_video(args: &[String]) -> Result<(), String> {
             break;
         }
 
-        if !events.topology_diff.is_empty() && !single_decode {
+        if !events.topology_diff.is_empty() {
             for removed in &events.topology_diff.removed {
                 players.remove(removed);
             }
@@ -783,13 +747,7 @@ fn cmd_run_video(args: &[String]) -> Result<(), String> {
             .is_some_and(OtherAudioMonitor::is_other_app_playing);
         let eff_muted = muted || events.app_rule_mute || other_audio_active;
         first_frame.poll(&players)?;
-        let is_paused = |name: &str| {
-            if single_decode {
-                events.all_monitors_paused()
-            } else {
-                events.pause_states.get(name).is_some_and(|r| r.is_paused())
-            }
-        };
+        let is_paused = |name: &str| events.pause_states.get(name).is_some_and(|r| r.is_paused());
         let audible = audio_owner.update(
             host.windows(),
             |name| players.contains_key(name),
@@ -1088,7 +1046,7 @@ fn print_help() {
         Diagnostics:
           probe-audio [--seconds N]
         Unsupported commands:
-          test-gdi-embed, bench-wgpu-24h2, run-app"
+          run-app"
     );
 }
 
@@ -1138,14 +1096,14 @@ mod tests {
         let args = vec![
             "--seconds".to_string(),
             "5".to_string(),
-            "--presentation".to_string(),
-            "hwnd".to_string(),
+            "--backend".to_string(),
+            "vulkan".to_string(),
             "--synthetic".to_string(),
         ];
         assert_eq!(parse_u64_flag(&args, "--seconds", 2), 5);
         assert_eq!(parse_opt_u64_flag(&args, "--seconds"), Some(5));
         assert_eq!(parse_opt_u64_flag(&args, "--fps"), None);
-        assert_eq!(parse_str_flag(&args, "--presentation"), Some("hwnd"));
+        assert_eq!(parse_str_flag(&args, "--backend"), Some("vulkan"));
         assert!(has_flag(&args, "--synthetic"));
         assert!(!has_flag(&args, "--missing"));
     }

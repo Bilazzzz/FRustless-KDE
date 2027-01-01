@@ -245,14 +245,13 @@ fn extract_single_v_param(query: &str) -> Result<String, String> {
 ///
 /// Lookup order:
 /// 1. `FRAME_YTDLP_PATH` (must be absolute, non-UNC, and exist as a file)
-/// 2. `<exe_dir>\bin\yt-dlp.exe` and `<exe_dir>\yt-dlp.exe`
+/// 2. `<exe_dir>/bin/yt-dlp` and `<exe_dir>/yt-dlp`
 /// 3. Absolute directories listed in `PATH` (skipping empty, `.`, relative, and CWD entries)
 #[must_use]
 pub fn find_external_ytdlp() -> Option<PathBuf> {
     find_external_tool(
         Some("FRAME_YTDLP_PATH"),
-        &["yt-dlp.exe", "yt-dlp"],
-        &["yt-dlp.yt-dlp_"],
+        &["yt-dlp"],
         env::current_exe().ok().as_deref(),
         env::var_os("PATH").as_deref(),
     )
@@ -263,8 +262,7 @@ pub fn find_external_ytdlp() -> Option<PathBuf> {
 pub fn find_external_ffmpeg() -> Option<PathBuf> {
     find_external_tool(
         None,
-        &["ffmpeg.exe", "ffmpeg"],
-        &["Gyan.FFmpeg_"],
+        &["ffmpeg"],
         env::current_exe().ok().as_deref(),
         env::var_os("PATH").as_deref(),
     )
@@ -274,29 +272,12 @@ fn is_safe_absolute_local_path(path: &Path) -> bool {
     if !path.is_absolute() {
         return false;
     }
-    let s = path.to_string_lossy();
-    // Reject UNC network paths (`\\server\share`) and extended device paths other than local
-    // drive-letter verbatim paths (`\\?\C:\...`).
-    if s.starts_with(r"\\") {
-        let Some(rest) = s.strip_prefix(r"\\?\") else {
-            return false;
-        };
-        let bytes = rest.as_bytes();
-        let is_drive_verbatim = bytes.len() >= 3
-            && bytes[0].is_ascii_alphabetic()
-            && bytes[1] == b':'
-            && bytes[2] == b'\\';
-        if !is_drive_verbatim {
-            return false;
-        }
-    }
     !path.components().any(|c| matches!(c, Component::ParentDir))
 }
 
 fn find_external_tool(
     env_override: Option<&str>,
     names: &[&str],
-    winget_prefixes: &[&str],
     exe_path: Option<&Path>,
     path_var: Option<&std::ffi::OsStr>,
 ) -> Option<PathBuf> {
@@ -363,40 +344,6 @@ fn find_external_tool(
         }
     }
 
-    // Fallback for freshly WinGet-installed tools before the parent process inherits the new PATH.
-    if let Some(local_appdata) = env::var_os("LOCALAPPDATA") {
-        let winget_root = PathBuf::from(local_appdata)
-            .join("Microsoft")
-            .join("WinGet");
-        let links_dir = winget_root.join("Links");
-        for name in names {
-            let link = links_dir.join(name);
-            if link.is_file() {
-                return Some(link);
-            }
-        }
-        let pkgs_dir = winget_root.join("Packages");
-        if let Ok(entries) = std::fs::read_dir(&pkgs_dir) {
-            for entry in entries.flatten() {
-                let dir_name = entry.file_name();
-                let dir_name = dir_name.to_string_lossy();
-                if !winget_prefixes.iter().any(|p| dir_name.starts_with(p)) {
-                    continue;
-                }
-                let pkg_path = entry.path();
-                for name in names {
-                    let direct = pkg_path.join(name);
-                    if direct.is_file() {
-                        return Some(direct);
-                    }
-                    let bin_sub = pkg_path.join("bin").join(name);
-                    if bin_sub.is_file() {
-                        return Some(bin_sub);
-                    }
-                }
-            }
-        }
-    }
     None
 }
 

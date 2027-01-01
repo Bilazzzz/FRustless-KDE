@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = [
+    "crates/qt",
     "crates/desktop-host",
     "crates/pkg",
     "crates/scene",

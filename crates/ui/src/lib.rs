@@ -1,4 +1,4 @@
-//! Desktop GUI application (`frame-ui`) with an on-demand GTK / WebKitGTK window, Wallpaper Engine–inspired library browser, dynamic `project.json`
+//! Desktop GUI application (`frame-ui`) with an on-demand Qt Quick window, Wallpaper Engine–inspired library browser, dynamic `project.json`
 //! property inspector, multi-monitor display map, system tray integration, and an
 //! isolated background wallpaper worker supervisor.
 
@@ -16,6 +16,7 @@ pub mod i18n;
 pub mod instance;
 pub mod ipc;
 mod linux;
+mod paste;
 pub mod protocol;
 pub mod sources;
 pub mod supervisor;

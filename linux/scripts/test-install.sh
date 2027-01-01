@@ -27,9 +27,9 @@ for name in manager worker web; do printf 'stub' >"$tmp/$name"; done
 export FRAME_UI_BIN=$tmp/manager FRAME_TOOLS_BIN=$tmp/worker FRAME_WEB_BIN=$tmp/web
 mkdir -p "$tmp/src/linux"
 cp install.sh Cargo.toml THIRD_PARTY_NOTICES.txt "$tmp/src/"
-cp -R linux/{packaging,plasma,*.desktop,install-local.sh} "$tmp/src/linux/"
 mkdir -p "$tmp/src/crates/ui/assets"
-cp crates/ui/assets/logo.png "$tmp/src/crates/ui/assets/"
+cp -R crates/ui/assets/{logo.png,i18n} "$tmp/src/crates/ui/assets/"
+cp -R linux/{packaging,plasma,qt,*.desktop,install-local.sh} "$tmp/src/linux/"
 cd "$tmp/src"
 git init -q -b main
 git config user.name test
@@ -39,6 +39,7 @@ git clone --bare -q . "$tmp/origin.git"
 ./install.sh install --no-deps
 [[ -x $PREFIX/bin/frustless-kde && -L $PREFIX/bin/frustless-kde-tools ]]
 lib=$PREFIX/lib/frustless-kde
+[[ -x $lib/frustless-kde-qt && -x $lib/frustless-kde-quick && -x $lib/frustless-kde-text ]]
 printf 'keep' >"$lib/extra-file"
 mv "$lib" "$tmp/moved"
 ln -s "$tmp/moved" "$lib"

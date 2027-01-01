@@ -1,6 +1,4 @@
-//! Map saved outputs onto connected Plasma displays. Listen to GTK Wayland events
-//! rather than starting a thread for a foreign desktop bus.
-
+//! Reconcile saved assignments on native Wayland output events.
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -72,15 +70,18 @@ fn changed() {
     crate::window::wake_main_loop();
 }
 
-/// GDK dispatches these on the manager's GTK thread, including when in the tray.
 pub(crate) fn watch() {
-    static WATCH: std::sync::Once = std::sync::Once::new();
-    WATCH.call_once(|| {
-        if let Some(display) = gtk::gdk::Display::default() {
-            display.connect_monitor_added(|_, _| changed());
-            display.connect_monitor_removed(|_, _| changed());
-        }
-    });
+    let _ = std::thread::Builder::new()
+        .name("wayland-outputs".into())
+        .spawn(|| {
+            loop {
+                if let Err(err) = frame_desktop_host::watch_outputs(changed) {
+                    tracing::debug!(%err, "monitor watcher unavailable");
+                }
+                std::thread::sleep(std::time::Duration::from_secs(5));
+                changed();
+            }
+        });
 }
 
 /// Returns `true` once after a change was reported.

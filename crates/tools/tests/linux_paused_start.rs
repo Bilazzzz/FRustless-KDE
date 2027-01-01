@@ -19,9 +19,9 @@ impl Drop for Owned {
 }
 
 fn set_mock(name: &str, on: bool) -> bool {
-    Command::new("gdbus")
-        .args(["call", "--system", "--dest", "local.FRustlessKDEMockSystem"])
-        .args(["--object-path", "/mock", "--method"])
+    Command::new("qdbus6")
+        .args(["--system", "local.FRustlessKDEMockSystem"])
+        .args(["/mock"])
         .args(["local.FRustlessKDEMockSystem.Set", name, &on.to_string()])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -54,11 +54,15 @@ fn a_scene_started_on_battery_paints_every_monitor() {
         "refusing to run outside the isolated shell"
     );
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let _mock = Owned(
-        Command::new(root.join("linux/scripts/dbus-mock-system.py"))
-            .spawn()
-            .unwrap(),
+    let mock = Path::new(&runtime).join("test-mock");
+    assert!(
+        Command::new(root.join("linux/qt/build-mock.sh"))
+            .arg(&mock)
+            .status()
+            .unwrap()
+            .success()
     );
+    let _mock = Owned(Command::new(mock).spawn().unwrap());
     assert!(
         (0..100).any(|_| {
             thread::sleep(Duration::from_millis(50));

@@ -29,7 +29,7 @@ use super::signals::{self, AppIdentity, ShellState};
 use super::system::SystemWatch;
 use super::wayland::{self, WaylandState};
 use super::window::WallpaperWindow;
-use super::{DesktopEmbedTarget, DesktopHierarchySnapshot, EmbeddingMode, NativeWindowHandle};
+use super::{DesktopEmbedTarget, DesktopHierarchySnapshot, EmbeddingMode};
 use crate::pause::evaluate_pause_states_with_fullscreen;
 use crate::{
     CursorSnapshot, DesktopHostConfig, DesktopHostError, HostFrameEvents, MonitorInfo,
@@ -128,8 +128,6 @@ impl DesktopHost {
         let target = DesktopEmbedTarget {
             mode: EmbeddingMode::Plasma,
             private_display: state.private_display.clone(),
-            parent_hwnd: NativeWindowHandle(std::ptr::null_mut()),
-            insert_after_hwnd: None,
             snapshot: DesktopHierarchySnapshot::new("KDE Plasma wallpaper plugin"),
         };
         let mut host = Self {

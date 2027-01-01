@@ -14,8 +14,8 @@ use frame_audio::{
     MediaSourceFilter, MediaTransportCommand, SmtcMediaMonitor, WasapiLoopbackCapture,
 };
 use frame_desktop_host::{
-    DesktopHost, DesktopHostConfig, FullscreenPauseScope, PausePolicy, SurfaceCompositionHint,
-    SystemTrayIcon, TrayCommand, trim_process_working_set,
+    DesktopHost, DesktopHostConfig, FullscreenPauseScope, PausePolicy, SystemTrayIcon, TrayCommand,
+    trim_process_working_set,
 };
 use frame_render::{
     GpuContext, GpuContextConfig, GpuPowerProfile, MusicBackdropStyle, MusicControlButton,
@@ -200,13 +200,8 @@ fn resolve_music_config(
     };
 
     // Buttons that cannot be clicked are not drawn.
-    let show_controls = if cfg!(target_os = "linux") || has_flag(args, "--no-controls") {
-        false
-    } else if has_flag(args, "--controls") {
-        true
-    } else {
-        saved.show_controls
-    };
+    // Plasma forwards pointer events to scenes, not to the transport overlay.
+    let show_controls = false;
 
     (
         source_filter,
@@ -255,13 +250,10 @@ pub(crate) fn cmd_run_music(args: &[String]) -> Result<(), String> {
 
     let backend_flag = parse_str_flag(args, "--backend");
     let backend = crate::phase4b::resolve_graphics_backend(backend_flag, settings.graphics_api)?;
-    let composition_hint = SurfaceCompositionHint::LayeredChild;
 
     let mut host = DesktopHost::new(DesktopHostConfig {
-        composition_hint,
         pause_policy,
         enable_raw_mouse_input: render_cfg.show_controls && !synthetic,
-        synthetic_host: synthetic,
         target_monitor: parse_str_flag(args, "--monitor").map(str::to_string),
         span_all_monitors: has_flag(args, "--span"),
         start_hidden: true,
@@ -394,7 +386,7 @@ pub(crate) fn cmd_run_music(args: &[String]) -> Result<(), String> {
                             );
                         }
                         TrayCommand::Reload => {
-                            // Drop old surfaces BEFORE creating new swapchains on the same HWND.
+                            // Drop old surfaces BEFORE creating new swapchains on the same Wayland surface.
                             drop(bundle_opt.take());
                             let mut fresh = MusicRenderBundle::build(
                                 &host,
@@ -634,7 +626,7 @@ pub(crate) fn cmd_run_music(args: &[String]) -> Result<(), String> {
             }
         }
         if need_rebuild && !host.windows().is_empty() {
-            // Drop old surfaces BEFORE creating new swapchains on the same HWND.
+            // Drop old surfaces BEFORE creating new swapchains on the same Wayland surface.
             drop(bundle_opt.take());
             let mut fresh = MusicRenderBundle::build(&host, gpu_cfg, render_cfg, &settings.music)?;
             fresh

@@ -1,5 +1,5 @@
-//! The Linux package links WebKitGTK here instead of loading the browser,
-//! GTK, GStreamer and their dependencies into every native scene worker.
+//! Isolate web project handling from native scene and video workers. Each
+//! browser surface runs in a separate Qt process on the Plasma connection.
 mod audio_owner;
 mod own_music;
 mod phase3;

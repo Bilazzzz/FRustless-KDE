@@ -14,17 +14,17 @@ use frame_scene::{
     AppSettings, VIDEO_EXTENSIONS, WallpaperLibraryEntry, WallpaperProject, WallpaperSource,
     WallpaperType, is_single_wallpaper_project_dir, normalize_wallpaper_key,
 };
+use http::{Response, StatusCode, header};
 use serde::{Deserialize, Serialize};
-use wry::http::{Response, StatusCode, header};
 
-/// Largest video the preview pane loads. The page fetches it whole (WebKitGTK cannot stream
-/// media from a custom protocol), so bigger files show only their still.
+/// Largest video the preview pane loads. The picker reads a whole blob from its
+/// custom protocol, so bigger files show only their still.
 pub const MAX_MEDIA_BYTES: u64 = 256 * 1024 * 1024;
 
 /// Image extensions the picker lists and serves.
 const IMAGE_EXTENSIONS: [&str; 6] = ["gif", "png", "jpg", "jpeg", "webp", "bmp"];
 
-/// Commands of the picker sent by `picker.js`.
+/// Commands of the picker sent by `Picker.qml`.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "op", rename_all = "camelCase")]
 pub enum PickerAction {

@@ -82,7 +82,7 @@ pub struct YouTubePreview {
     pub has_existing: bool,
 }
 
-/// Live progress update pushed to the WebKitGTK UI during a YouTube download.
+/// Live progress update pushed to the Qt WebEngine UI during a YouTube download.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct YouTubeDownloadProgress {

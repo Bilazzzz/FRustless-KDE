@@ -6,8 +6,7 @@
 # appimagetool is never downloaded: install it yourself or point APPIMAGETOOL at it.
 #
 # NOT bundled, so the host system must provide them:
-#   - WebKitGTK 4.1 and GTK 3 (libwebkit2gtk-4.1-0): WebKit runs helper processes from a path
-#     fixed at its build time, so it does not survive relocation into an image.
+#   - System Qt WebEngine and KDE Frameworks (KIO and KWindowSystem).
 #   - GPU drivers, the Vulkan loader and EGL (they must match the host's kernel and hardware).
 #   - libmpv.so.2, PipeWire/ALSA and the Wayland client libraries.
 #   - yt-dlp (optional, for stream wallpapers).

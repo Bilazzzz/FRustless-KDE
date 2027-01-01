@@ -303,10 +303,14 @@ fn linux_headless_reports_unsupported_and_invalid_commands() {
         assert!(help.contains(command), "{command} absent from help");
     }
     let unsupported_help = help.split_once("Unsupported commands:").unwrap().1;
-    for unsupported in ["test-gdi-embed", "bench-wgpu-24h2", "run-app"] {
-        assert!(unsupported_help.contains(unsupported));
-        let error = dir.failure(&[unsupported]);
-        assert!(error.contains("unsupported on this platform"), "{error}");
+    assert!(unsupported_help.contains("run-app"));
+    assert!(
+        dir.failure(&["run-app"])
+            .contains("unsupported on this platform")
+    );
+    for obsolete in ["test-gdi-embed", "bench-wgpu-24h2"] {
+        assert!(!help.contains(obsolete));
+        assert!(dir.failure(&[obsolete]).contains("Unknown subcommand"));
     }
 
     assert!(

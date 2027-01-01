@@ -24,7 +24,7 @@ const PEAK_RATE: u32 = 25;
 const OWN_NAMES: [&str; 3] = ["frustless-kde", "frame-tools", "frame-ui"];
 /// Executable names of sound servers (`pipewire`, `pipewire-pulse`, `pulseaudio`).
 const SOUND_SERVERS: [&str; 2] = ["pipewire", "pulseaudio"];
-/// Application ids of frustless-kde's GTK processes; WebKit names its audio streams after them.
+/// Application ids set on our browser audio streams.
 const OWN_APP_ID_PREFIX: &str = "io.github.Bilazzzz.frustless_kde.";
 
 /// Lightweight background monitor that detects whether any other application is actively
@@ -229,7 +229,7 @@ fn is_candidate(input: &SinkInput) -> bool {
 /// Returns `true` when `input`, owned by `client`, is played by frustless-kde itself.
 ///
 /// Native PipeWire streams (rodio through `pipewire-alsa`, libmpv `ao=pipewire`) name their
-/// process only on the client object. WebKit's sandboxed web process reports a namespaced pid,
+/// process only on the client object. Qt WebEngine's sandboxed web process reports a namespaced pid,
 /// but carries the application id that `frame-web` gives the web host.
 fn is_own_stream(
     input: &SinkInput,
@@ -313,7 +313,7 @@ fn process_names(pid: u32) -> Vec<String> {
 }
 
 /// Walks `pid` and its ancestors looking for this process or any frustless-kde executable (which
-/// covers WebKit helper processes). `stat` maps a pid to its name and parent pid.
+/// covers Qt WebEngine helper processes). `stat` maps a pid to its name and parent pid.
 ///
 /// A sound server on the way ends the walk: PipeWire records `pipewire-pulse` as the peer of
 /// every PulseAudio client, so it must not look like us even if this process started it.
@@ -419,7 +419,7 @@ mod tests {
 
     #[test]
     fn sandboxed_streams_are_judged_by_application_id_not_namespaced_pid() {
-        let webkit = |app_id: &str| Identity {
+        let browser = |app_id: &str| Identity {
             pid: Some(500),
             app_name: app_id.into(),
             portal_app_id: app_id.into(),
@@ -427,9 +427,9 @@ mod tests {
             ..Identity::default()
         };
         let own = |pid| pid == 500;
-        let ours = webkit("io.github.Bilazzzz.frustless_kde.Wallpaper");
+        let ours = browser("io.github.Bilazzzz.frustless_kde.Wallpaper");
         assert!(is_own_stream(&input(), Some(&ours), |_| false));
-        let other = webkit("org.example.Player");
+        let other = browser("org.example.Player");
         let stream = SinkInput {
             identity: other.clone(),
             ..input()
@@ -440,7 +440,7 @@ mod tests {
     #[test]
     fn ancestry_finds_own_process_and_frustless_kde_parents() {
         let table = |pid: u32| match pid {
-            30 => Some(("WebKitWebProces".to_string(), 20)),
+            30 => Some(("QtWebEngineProc".to_string(), 20)),
             20 => Some(("frame-tools".to_string(), 10)),
             10 => Some(("bash".to_string(), 1)),
             40 => Some(("mpv".to_string(), 10)),

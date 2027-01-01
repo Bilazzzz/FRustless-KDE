@@ -44,7 +44,7 @@ remove_local() {
     local ui="share/plasma/wallpapers/$wp/contents/ui" file dir
     # Also covers checkouts installed before install.sh. Never delete a whole directory
     # of user files or follow a changed parent symlink outside the staging prefix.
-    local files=(bin/frustless-kde{,-tools} lib/frustless-kde/frustless-kde{,-tools,-web}
+    local files=(bin/frustless-kde{,-tools} lib/frustless-kde/frustless-kde{,-tools,-web,-qt,-quick,-text}
         "share/applications/$app.desktop" share/applications/io.github.Bilazzzz.frustless_kde.Wallpaper.desktop
         "share/metainfo/$app.metainfo.xml" share/icons/hicolor/{32x32,48x48,64x64,128x128,256x256}/apps/"$app.png"
         share/doc/frustless-kde/{copyright,THIRD_PARTY_NOTICES.txt.gz}
@@ -92,23 +92,28 @@ install_deps() {
     case " $id $like " in
         *' arch '*|*' cachyos '*|*' manjaro '*)
             installer=(pacman -S --needed)
-            packages=(base-devel git python imagemagick qt6-declarative qt6-wayland gtk3
-                webkit2gtk-4.1 ffmpeg mpv alsa-lib libpulse wayland vulkan-icd-loader libglvnd ttf-dejavu) ;;
+            packages=(base-devel git python imagemagick qt6-declarative qt6-wayland cmake
+                qt6-webengine kio kwindowsystem ffmpeg mpv alsa-lib libpulse wayland vulkan-icd-loader libglvnd ttf-dejavu) ;;
         *' ubuntu '*|*' linuxmint '*|*' debian '*)
             installer=(apt-get install --no-install-recommends)
             packages=(build-essential git python3 pkg-config imagemagick qt6-wayland-dev qt6-declarative-dev
-                qml6-module-qtwayland-compositor qml6-module-qtquick qt6-wayland libasound2-dev libwayland-dev
-                libwebkit2gtk-4.1-dev libgtk-3-dev libavformat-dev libavcodec-dev libavutil-dev libmpv2 libvulkan1 libegl1 libpulse0 fonts-dejavu-core)
-            run sudo apt-get update ;;
+                qml6-module-qtwayland-compositor qml6-module-qtquick qml6-module-qtquick-controls qml6-module-qtquick-layouts qml6-module-qtquick-window qml6-module-qtquick-templates qml6-module-qtqml-workerscript qt6-wayland libasound2-dev libwayland-dev
+                cmake qt6-base-dev libqt6sql6-sqlite qt6-webengine-dev libavformat-dev libavcodec-dev libavutil-dev libmpv2 libvulkan1 libegl1 libpulse0 fonts-dejavu-core)
+            run sudo apt-get update
+            # Noble / Mint 22 lack KF6 in the base archive. Use Qt platform
+            # dialogs there; the actual wallpaper plugin still needs Plasma 6.
+            if ((dry)) || apt-cache show libkf6kio-dev >/dev/null 2>&1; then
+                packages+=(libkf6kio-dev libkf6windowsystem-dev)
+            fi ;;
         *' fedora '*)
             installer=(dnf install)
             packages=(gcc gcc-c++ make git python3 pkgconf-pkg-config ImageMagick binutils findutils gzip
-                qt6-qtwayland-devel qt6-qtdeclarative-devel alsa-lib-devel wayland-devel webkit2gtk4.1-devel
+                qt6-qtwayland-devel qt6-qtdeclarative-devel alsa-lib-devel wayland-devel cmake qt6-qtwebengine-devel kf6-kio-devel kf6-kwindowsystem-devel
                 'pkgconfig(libavformat)' 'pkgconfig(libavcodec)' 'pkgconfig(libavutil)'
-                gtk3-devel mpv-libs vulkan-loader libglvnd-egl pulseaudio-libs dejavu-sans-fonts) ;;
+                mpv-libs vulkan-loader libglvnd-egl pulseaudio-libs dejavu-sans-fonts) ;;
         *) fail "No tested package mapping for $id. Install dependencies manually and use --no-deps." ;;
     esac
-    run sudo "${installer[@]}" "${packages[@]}" ca-certificates xdg-utils xdg-dbus-proxy bubblewrap "${rust[@]}"
+    run sudo "${installer[@]}" "${packages[@]}" ca-certificates xdg-utils "${rust[@]}"
     if [[ ${#rust[@]} != 0 ]] || command -v rustup >/dev/null; then
         if ((dry)) || ! rustup run stable rustc -V >/dev/null 2>&1; then
             run rustup toolchain install stable --profile minimal

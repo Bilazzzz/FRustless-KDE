@@ -28,9 +28,9 @@ jobs:
       - name: Install Linux dependencies
         run: |
           sudo apt-get update
-          # frame-web and frame-ui need WebKitGTK 4.1 (wry: 2.38 or newer) and GTK 3 (3.22 or newer).
+          # The music text test compiles a small Qt Gui helper.
           sudo apt-get install -y build-essential pkg-config libavcodec-dev libavformat-dev libavutil-dev libasound2-dev libwayland-dev libvulkan1 mesa-vulkan-drivers libegl-mesa0 libgl1-mesa-dri fonts-dejavu-core \
-            libwebkit2gtk-4.1-dev libgtk-3-dev dbus qt6-wayland-dev qt6-declarative-dev imagemagick
+            cmake qt6-base-dev libqt6sql6-sqlite qt6-webengine-dev dbus qt6-wayland-dev qt6-declarative-dev imagemagick
           install -d -m 700 "$RUNNER_TEMP/frustless-kde-runtime"
           echo "XDG_RUNTIME_DIR=$RUNNER_TEMP/frustless-kde-runtime" >> "$GITHUB_ENV"
           # Mesa's ICD filename varies between distribution releases.
@@ -66,11 +66,10 @@ jobs:
           cargo run --locked --package xtask -- ci
 
       - name: Check the shell scripts
-        run: shellcheck -x -P SCRIPTDIR install.sh linux/scripts/*.sh linux/packaging/*.sh linux/plasma/tests/pause.sh
+        run: shellcheck -x -P SCRIPTDIR install.sh linux/scripts/*.sh linux/qt/*.sh linux/packaging/*.sh linux/plasma/tests/pause.sh
 
       - name: Run the D-Bus tests against mock services
         run: |
-          sudo apt-get install -y python3-gi gir1.2-glib-2.0
           env -u WAYLAND_DISPLAY -u DISPLAY dbus-run-session -- linux/scripts/run-dbus-tests.sh
 
   fedora-check-and-test:
@@ -98,7 +97,7 @@ jobs:
           dnf install -y gcc gcc-c++ make pkgconf-pkg-config \
             'pkgconfig(libavformat)' 'pkgconfig(libavcodec)' 'pkgconfig(libavutil)' \
             alsa-lib-devel wayland-devel vulkan-loader mesa-vulkan-drivers mesa-libEGL mesa-dri-drivers dejavu-sans-fonts \
-            webkit2gtk4.1-devel gtk3-devel dbus-daemon ShellCheck python3 python3-gobject
+            cmake qt6-qtdeclarative-devel qt6-qtwebengine-devel kf6-kio-devel kf6-kwindowsystem-devel dbus-daemon ShellCheck python3
           install -d -m 700 "$RUNNER_TEMP/frustless-kde-runtime"
           echo "XDG_RUNTIME_DIR=$RUNNER_TEMP/frustless-kde-runtime" >> "$GITHUB_ENV"
           # Mesa's ICD filename varies between distribution releases.
@@ -120,7 +119,7 @@ jobs:
           cargo run --locked --package xtask -- ci
 
       - name: Check the shell scripts
-        run: shellcheck -x -P SCRIPTDIR install.sh linux/scripts/*.sh linux/packaging/*.sh linux/plasma/tests/pause.sh
+        run: shellcheck -x -P SCRIPTDIR install.sh linux/scripts/*.sh linux/qt/*.sh linux/packaging/*.sh linux/plasma/tests/pause.sh
 
       - name: Run the D-Bus tests against mock services
         run: env -u WAYLAND_DISPLAY -u DISPLAY dbus-run-session -- linux/scripts/run-dbus-tests.sh

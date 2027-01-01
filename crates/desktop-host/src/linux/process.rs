@@ -74,7 +74,7 @@ pub fn lower_process_priority_below_normal() {
 }
 
 /// Like [`lower_process_priority_below_normal`], including all descendant processes (the
-/// WebKitGTK web and network helpers of a web wallpaper).
+/// Qt WebEngine children of a web wallpaper).
 pub fn lower_process_tree_priority_below_normal() {
     let own = std::process::id();
     lower_tasks(own);

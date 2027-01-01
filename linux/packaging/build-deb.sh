@@ -58,10 +58,9 @@ else
     echo "packaging: dpkg-shlibdeps not found; listing only the fixed dependencies" >&2
 fi
 # Libraries loaded at run time (dlopen) and helper programs, which dpkg-shlibdeps cannot see.
-# Web wallpapers refuse to run without the WebKit sandbox helpers (bubblewrap, xdg-dbus-proxy).
-for dep in libc6 libmpv2 libwebkit2gtk-4.1-0 libasound2t64 libvulkan1 \
-    libegl1 libwayland-client0 libwayland-egl1 qml6-module-qtwayland-compositor qml6-module-qtquick ca-certificates \
-    bubblewrap xdg-dbus-proxy xdg-utils; do
+for dep in libc6 libmpv2 libqt6webenginewidgets6 libqt6sql6-sqlite qt6-wayland libasound2t64 libvulkan1 \
+    libegl1 libwayland-client0 libwayland-egl1 qml6-module-qtwayland-compositor qml6-module-qtquick qml6-module-qtquick-controls qml6-module-qtquick-layouts qml6-module-qtquick-window qml6-module-qtquick-templates qml6-module-qtqml-workerscript ca-certificates \
+    xdg-utils; do
     [[ ", $depends" == *", ${dep} "* || ", $depends," == *", ${dep},"* ]] && continue
     depends="${depends:+$depends, }$dep"
 done
@@ -75,7 +74,7 @@ Architecture: amd64
 Maintainer: $MAINTAINER
 Installed-Size: $(du -sk --exclude=DEBIAN "$ROOT" | cut -f1)
 Depends: $depends
-Recommends: mesa-vulkan-drivers | vulkan-icd, va-driver-all, mesa-va-drivers, yt-dlp, ffmpeg, libpulse0, gstreamer1.0-plugins-good, gstreamer1.0-plugins-bad, gstreamer1.0-libav
+Recommends: mesa-vulkan-drivers | vulkan-icd, va-driver-all, mesa-va-drivers, yt-dlp, ffmpeg, libpulse0
 Section: utils
 Priority: optional
 Homepage: https://github.com/Bilazzzz/FRustless-KDE

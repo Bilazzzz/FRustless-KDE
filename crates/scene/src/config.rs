@@ -28,7 +28,7 @@ pub struct WallpaperAudioOverride {
     pub music_path: Option<PathBuf>,
 }
 
-/// Action to take when a specific Windows application (`.exe`) is in the foreground.
+/// Action to take when a specific application is in the foreground.
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum AppRuleAction {
@@ -41,10 +41,10 @@ pub enum AppRuleAction {
     Mute,
 }
 
-/// Per-application playback/audio rule (matched case-insensitively by `.exe` filename).
+/// Per-application playback/audio rule (matched case-insensitively by executable name).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AppRule {
-    /// Executable basename (e.g. `"chrome.exe"`, `"obs64.exe"`, `"vlc.exe"`).
+    /// Executable basename (e.g. `"firefox"`, `"obs"`, `"vlc"`).
     pub exe_name: String,
     /// Rule behavior when this application is in the foreground.
     #[serde(default)]
@@ -451,10 +451,6 @@ impl MusicWallpaperConfig {
     }
 }
 
-fn yes() -> bool {
-    true
-}
-
 /// Preferred Linux renderer. Vulkan falls back to hardware OpenGL at startup.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -522,7 +518,7 @@ pub struct AppSettings {
     pub ssao_enabled: bool,
     /// Preferred graphics API for Linux scene, Music and Live2D workers.
     pub graphics_api: GraphicsApi,
-    /// Scene antialiasing; does not filter WebKit or video output.
+    /// Scene antialiasing; does not filter Qt WebEngine or video output.
     pub scene_aa: SceneAa,
     /// Master volume percentage (`0..=100`, default `100`).
     pub master_volume: u8,
@@ -532,30 +528,20 @@ pub struct AppSettings {
     pub pause_on_fullscreen: bool,
     /// Pause rendering and sound when a maximized window covers a monitor.
     pub pause_on_maximized: bool,
-    /// Pause when Windows Battery Saver is active.
+    /// Pause when power saving is active.
     pub pause_on_battery_saver: bool,
-    /// Pause while Windows 11's Energy Saver is on (Windows only, off by default).
-    #[serde(default)]
-    pub pause_on_energy_saver: bool,
     /// Pause whenever running on laptop battery power (`ACLineStatus == 0`), even without Battery Saver.
     pub pause_on_battery: bool,
     /// Unload scene GPU resources (`wgpu` textures, render targets, swapchain) after 2s of pause
     /// to return VRAM to idle for fullscreen games ("Stop (free memory)" mode, issue #27).
     #[serde(default)]
     pub pause_free_memory: bool,
-    /// Keep the last picture of the wallpapers in use, to show it while they load again after a
-    /// pause that freed their memory. Does nothing without `pause_free_memory`.
-    #[serde(default)]
-    pub wallpaper_cache: bool,
-    /// Fade from the previous wallpaper to the new one instead of cutting (Windows only).
-    #[serde(default = "yes")]
-    pub smooth_transition: bool,
     /// Automatically mute wallpaper audio whenever another application is actively playing sound.
     pub mute_on_other_audio: bool,
     /// Multi-monitor layout mode (`"per_monitor"`, `"clone"`, or `"span"`).
     pub display_mode: String,
-    /// Persistent default target monitor scope (`"default"` for All Displays, or a Windows
-    /// display device name such as `\\.\DISPLAY1`).
+    /// Persistent default target monitor scope (`"default"` for All Displays, or a KWin
+    /// output name such as `\\.\DISPLAY1`).
     pub default_monitor: String,
     /// Enable system-wide global hotkeys (`Ctrl+Alt+P` pause, `Ctrl+Alt+M` mute, `Ctrl+Alt+N` next).
     pub global_hotkeys_enabled: bool,
@@ -568,37 +554,24 @@ pub struct AppSettings {
     /// Linux web host reads this; it is omitted from the settings file while `false`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub allow_web_redirects: bool,
-    /// Permit native mouse input on exposed layer-shell web wallpaper windows.
+    /// Permit native mouse input on exposed web wallpapers.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub allow_web_pointer_input: bool,
     /// Minimize UI window to system tray instead of exiting when clicking Close (`X`, default `true`).
     pub close_to_tray: bool,
-    /// Decode a video once when every display shows it (experimental, Windows only).
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub single_decode_clone: bool,
     /// Set by Stop: the assignments are kept, but nothing starts by itself until a wallpaper
     /// is chosen again.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub wallpapers_stopped: bool,
-    /// Hide the desktop icons after this many idle minutes (`0` = never, the default).
-    #[serde(default)]
-    pub hide_desktop_icons_minutes: u32,
     /// Override camera parallax, including changes requested by SceneScript.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub parallax_off: bool,
     /// Never start a spectrum capture for wallpaper visualizers.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub sound_reaction_off: bool,
-    /// Launch `frame-ui --minimized` automatically when signing into Windows (default `false`).
-    pub start_with_windows: bool,
-    /// Match the static Windows desktop wallpaper to a still of the active live wallpaper
-    /// (per-monitor via `IDesktopWallpaper`, restoring the original when disabled; default `false`).
-    #[serde(default)]
-    pub sync_windows_wallpaper: bool,
-    /// Match the Windows lock screen image to a still of the active live wallpaper
-    /// (via `Windows.System.UserProfile.LockScreen`, restoring the original when disabled; default `false`).
-    #[serde(default)]
-    pub sync_windows_lockscreen: bool,
+    /// Launch the tray at Plasma login. Read the key used by earlier fork builds.
+    #[serde(alias = "start_with_windows")]
+    pub start_at_login: bool,
     /// Automatically check GitHub Releases for newer `frustless-kde` versions on startup (default `true`).
     pub check_for_updates: bool,
     /// Whether the user has completed or skipped the first-run setup wizard.
@@ -625,7 +598,7 @@ pub struct AppSettings {
     /// (`.mp4`, `.mkv`, `.webm`, `.gif`, `.png`, `.jpg`, `.html`, `.exe`, `scene.pkg`).
     #[serde(default)]
     pub imported_wallpapers: Vec<PathBuf>,
-    /// Per-monitor wallpaper assignments keyed by Windows display device name
+    /// Per-monitor wallpaper assignments keyed by KWin output name
     /// (e.g. `\\.\DISPLAY1`) or `"default"` fallback.
     pub monitors: BTreeMap<String, MonitorWallpaperAssignment>,
     /// What a monitor without an entry in `monitors` shows: the all-displays wallpaper from
@@ -696,11 +669,8 @@ impl Default for AppSettings {
             pause_on_fullscreen: true,
             pause_on_maximized: true,
             pause_on_battery_saver: true,
-            pause_on_energy_saver: false,
             pause_on_battery: false,
             pause_free_memory: false,
-            wallpaper_cache: false,
-            smooth_transition: true,
             mute_on_other_audio: false,
             display_mode: "per_monitor".to_string(),
             default_monitor: "default".to_string(),
@@ -710,14 +680,10 @@ impl Default for AppSettings {
             allow_web_redirects: false,
             allow_web_pointer_input: false,
             close_to_tray: true,
-            single_decode_clone: false,
             wallpapers_stopped: false,
-            hide_desktop_icons_minutes: 0,
             parallax_off: false,
             sound_reaction_off: false,
-            start_with_windows: false,
-            sync_windows_wallpaper: true,
-            sync_windows_lockscreen: false,
+            start_at_login: false,
             check_for_updates: true,
             onboarding_completed: false,
             workshop_notice_dismissed: false,
@@ -749,12 +715,6 @@ impl Default for AppSettings {
 }
 
 impl AppSettings {
-    /// Whether wallpapers keep a cache: without freeing their memory there is nothing to reload.
-    #[must_use]
-    pub const fn uses_wallpaper_cache(&self) -> bool {
-        self.wallpaper_cache && self.pause_free_memory
-    }
-
     #[must_use]
     pub fn default_path() -> PathBuf {
         crate::linux_paths::config_home()
@@ -836,7 +796,7 @@ impl AppSettings {
     }
 
     /// Resolves the persistent global default monitor scope (`"default"` for All Displays,
-    /// or a specific Windows display device name like `\\.\DISPLAY1`).
+    /// or a specific KWin output name like `\\.\DISPLAY1`).
     #[must_use]
     pub fn resolved_default_monitor(&self) -> &str {
         let trimmed = self.default_monitor.trim();
@@ -1375,6 +1335,23 @@ fn sanitize_lists(lists: &mut Vec<NamedPlaylist>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn old_login_setting_migrates_without_desktop_sync() {
+        let old = r#"{"start_with_windows":true,"sync_windows_wallpaper":true,"target_fps":24}"#;
+        let settings: AppSettings = serde_json::from_str(old).unwrap();
+        assert!(settings.start_at_login);
+        let saved = serde_json::to_value(settings).unwrap();
+        assert_eq!(saved["target_fps"], 24);
+        assert_eq!(saved["start_at_login"], true);
+        assert!(
+            saved
+                .as_object()
+                .unwrap()
+                .keys()
+                .all(|k| !k.contains("windows"))
+        );
+    }
 
     #[test]
     fn library_folders_are_cleaned_and_persist() {

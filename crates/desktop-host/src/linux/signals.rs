@@ -139,7 +139,7 @@ pub(crate) fn app_names(app: &AppIdentity) -> Vec<String> {
 /// Combines the reports into the signals of the shared pause evaluator.
 ///
 /// `exclusive_fullscreen` has no Wayland counterpart and is always `false`. A fullscreen window
-/// also counts as maximized, as it covers the work area on Windows too.
+/// also counts as maximized, as it covers the work area of the output.
 #[must_use]
 pub(crate) fn pause_signals(
     monitors: &[MonitorInfo],
@@ -160,10 +160,8 @@ pub(crate) fn pause_signals(
     });
     PauseSignals {
         session_locked: system.session_locked || shell.is_some_and(|s| s.locked),
-        // Windows' Battery Saver only engages on battery power; the `power-saver` profile is a
-        // lasting choice that also exists on desktops.
+        // A power-saver profile may be permanent on desktops. Require battery power.
         battery_saver_active: system.power_saver && system.on_battery,
-        energy_saver_active: false,
         on_battery_power: system.on_battery,
         exclusive_fullscreen: false,
         foreground_window,

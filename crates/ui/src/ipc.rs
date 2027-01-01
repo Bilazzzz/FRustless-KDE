@@ -1,5 +1,5 @@
 //! Typed JSON IPC protocol and ViewModel serializers bridging the Rust backend
-//! (`frame-scene`, `frame-desktop-host`, `WallpaperSupervisor`) and the WebKitGTK UI.
+//! (`frame-scene`, `frame-desktop-host`, `WallpaperSupervisor`) and the Qt WebEngine UI.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -18,11 +18,11 @@ use crate::protocol::UI_ORIGIN;
 use crate::sources::{ExternalSourceQuery, ExternalWallpaperItem};
 use crate::supervisor::SupervisorStatus;
 use crate::updater::UpdateCheckResult;
-use crate::window::WindowsAccentPalette;
+use crate::window::AccentPalette;
 use crate::workshop::WorkshopQuery;
 use crate::workshop::detect_workshop_dir;
 
-/// Incoming JSON message sent from `app.js` via `window.ipc.postMessage(...)`.
+/// Incoming JSON message sent from the native Qt Quick manager.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "cmd", rename_all = "camelCase")]
 pub enum UiRequest {
@@ -45,7 +45,7 @@ pub enum UiRequest {
         path: String,
         /// Display title for status display.
         title: Option<String>,
-        /// Target monitor key (`"default"` or `\\.\DISPLAY1`).
+        /// Target monitor key (`"default"` or `DP-1`).
         monitor_key: Option<String>,
         /// Persist this assignment into `settings.json`.
         save_default: Option<bool>,
@@ -144,7 +144,7 @@ pub enum UiRequest {
         /// Target display layout mode.
         mode: String,
     },
-    /// Persist global default monitor scope (`"default"` for All Displays, or e.g. `\\.\DISPLAY1`).
+    /// Persist global default monitor scope (`"default"` for All Displays, or e.g. `DP-1`).
     SetDefaultMonitor {
         /// Target monitor scope key.
         monitor_key: String,
@@ -190,13 +190,13 @@ pub enum UiRequest {
     NextWallpaper,
     /// Advance only a single display to the next wallpaper from its assigned playlist (#78).
     NextWallpaperForMonitor {
-        /// Display device name (e.g. `\\.\DISPLAY1`) or `"default"`.
+        /// Display device name (e.g. `DP-1`) or `"default"`.
         #[serde(rename = "monitorKey", alias = "monitor_key")]
         monitor_key: String,
     },
     /// Assign or clear a per-display playlist and/or rotation interval override (#78).
     SetMonitorPlaylist {
-        /// Display device name (e.g. `\\.\DISPLAY1`).
+        /// Display device name (e.g. `DP-1`).
         #[serde(rename = "monitorKey", alias = "monitor_key")]
         monitor_key: String,
         /// Named playlist ID, `"__all__"`, `"__off__"`, or `None` to inherit global.
@@ -206,7 +206,7 @@ pub enum UiRequest {
         #[serde(default, rename = "intervalMinutes", alias = "interval_minutes")]
         interval_minutes: Option<u32>,
     },
-    /// Safely delete a downloaded external or catalog wallpaper from `%LOCALAPPDATA%\frustless-kde\{downloads,catalog}\`.
+    /// Safely delete a downloaded external or catalog wallpaper from XDG data directories.
     DeleteDownloadedWallpaper {
         /// Managed wallpaper directory path on disk.
         path: String,
@@ -227,8 +227,15 @@ pub enum UiRequest {
     ImportWallpaperEngine,
     /// Import one or more files or folders dropped onto the `frame-ui` window via Drag & Drop.
     ImportDroppedPaths {
-        /// Absolute Windows paths dropped by the user.
+        /// Absolute local paths dropped by the user.
         paths: Vec<String>,
+    },
+    /// Add a picture pasted from the clipboard to the library.
+    ImportPastedImage {
+        /// The picture file, base64.
+        data: String,
+        /// Title to show in the library.
+        title: String,
     },
     /// Update global `AppSettings` and reload active wallpaper if needed.
     SaveSettings {
@@ -269,30 +276,21 @@ pub enum UiRequest {
         pause_on_fullscreen: bool,
         /// Pause on maximized windows.
         pause_on_maximized: bool,
-        /// Pause on Windows Battery Saver.
+        /// Pause on battery saver.
         pause_on_battery_saver: bool,
         /// Pause whenever running on laptop battery power.
         #[serde(default)]
         pause_on_battery: Option<bool>,
-        /// Pause while Windows 11's Energy Saver is on.
-        #[serde(default)]
-        pause_on_energy_saver: Option<bool>,
         /// Unload scene GPU textures and swapchains while paused to free VRAM (#27).
         #[serde(default)]
         pause_free_memory: Option<bool>,
-        /// Show the last picture of the wallpaper while it loads again.
-        #[serde(default)]
-        wallpaper_cache: Option<bool>,
-        /// Fade from one wallpaper to the next.
-        #[serde(default)]
-        smooth_transition: Option<bool>,
         /// Automatically mute wallpaper audio when another application plays audio.
         #[serde(default)]
         mute_on_other_audio: Option<bool>,
         /// Multi-monitor layout mode (`"per_monitor"`, `"clone"`, or `"span"`).
         #[serde(default)]
         display_mode: Option<String>,
-        /// Persistent default target monitor scope (`"default"` or e.g. `\\.\DISPLAY1`).
+        /// Persistent default target monitor scope (`"default"` or e.g. `DP-1`).
         #[serde(default)]
         default_monitor: Option<String>,
         /// Enable system-wide global hotkeys (`Ctrl+Alt+P/M/N`).
@@ -300,20 +298,14 @@ pub enum UiRequest {
         global_hotkeys_enabled: Option<bool>,
         /// Prefer discrete/high-performance GPU.
         high_perf_gpu: bool,
-        /// Clone mode: decode a video once for all displays.
-        #[serde(default)]
-        single_decode_clone: Option<bool>,
         /// Close window to system tray instead of exiting (`default: true`).
         close_to_tray: Option<bool>,
-        /// Hide the desktop icons after this many idle minutes (`0` = never).
-        #[serde(default)]
-        hide_desktop_icons_minutes: Option<u32>,
         #[serde(default)]
         parallax_off: Option<bool>,
         #[serde(default)]
         sound_reaction_off: Option<bool>,
-        /// Start `frame-ui --minimized` automatically when signing into Windows.
-        start_with_windows: Option<bool>,
+        /// Start `frame-ui --minimized` automatically at Plasma login.
+        start_at_login: Option<bool>,
         /// Let web wallpapers redirect to `https://` websites (Linux only; absent elsewhere).
         #[serde(default)]
         allow_web_redirects: Option<bool>,
@@ -371,7 +363,7 @@ pub enum UiRequest {
         /// Pause on maximized windows.
         #[serde(default)]
         pause_on_maximized: Option<bool>,
-        /// Pause on Windows Battery Saver.
+        /// Pause on battery saver.
         #[serde(default)]
         pause_on_battery_saver: Option<bool>,
         /// Prefer discrete/high-performance GPU.
@@ -380,11 +372,11 @@ pub enum UiRequest {
         /// Close window to system tray instead of exiting.
         #[serde(default)]
         close_to_tray: Option<bool>,
-        /// Start `frame-ui --minimized` automatically when signing into Windows.
+        /// Start `frame-ui --minimized` automatically at Plasma login.
         #[serde(default)]
-        start_with_windows: Option<bool>,
+        start_at_login: Option<bool>,
     },
-    /// Immediately toggle Windows startup (`HKCU\...\Run`) and persist `start_with_windows`.
+    /// Immediately toggle XDG autostart and persist `start_at_login`.
     SetAutostart {
         /// Desired auto-start state.
         enabled: bool,
@@ -438,12 +430,12 @@ pub enum UiRequest {
         /// Wallpaper folder path.
         path: String,
     },
-    /// Open native Windows Folder Picker dialog (`IFileOpenDialog`) for Settings paths.
+    /// Open native folder picker for Settings paths.
     BrowseFolder {
         /// `"weAssets"` or `"extraDir"`.
         target: String,
     },
-    /// Open native Windows File Picker to import an external video, image, web, app, or scene file.
+    /// Open native file picker to import an external video, image, web, app, or scene file.
     ImportWallpaperFile,
     /// Open native Windows Folder Picker to import a local wallpaper project folder.
     ImportWallpaperFolder,
@@ -540,7 +532,7 @@ pub enum UiRequest {
     },
     /// Create/refresh the managed Music wallpaper manifest and apply it to the target display.
     ApplyMusicWallpaper {
-        /// Target monitor key (`"default"` or `\\.\DISPLAY1`).
+        /// Target monitor key (`"default"` or `DP-1`).
         #[serde(default, rename = "monitorKey", alias = "monitor_key")]
         monitor_key: Option<String>,
         /// Optional updated toggles saved before launch.
@@ -598,7 +590,7 @@ pub struct UiStateSnapshot {
     /// Live wallpaper worker playback state.
     pub status: SupervisorStatus,
     /// User's real Windows 10/11 system accent palette adapted for dark mode.
-    pub accent: WindowsAccentPalette,
+    pub accent: AccentPalette,
     /// Path to `settings.json` on disk.
     pub config_path: String,
     /// Compiled `frustless-kde` semantic version (e.g. `"1.0.0"`).
@@ -627,7 +619,7 @@ pub struct UiToast {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UiMonitorItem {
-    /// Windows device name (e.g. `\\.\DISPLAY1`).
+    /// Windows device name (e.g. `DP-1`).
     pub device_name: String,
     /// Friendly monitor number label (`Display 1`).
     pub label: String,
@@ -690,7 +682,7 @@ pub struct UiWallpaperItem {
     pub is_favorite: bool,
     /// Whether this wallpaper was manually imported by the user (can be removed from library).
     pub is_imported: bool,
-    /// Whether this wallpaper resides inside `%LOCALAPPDATA%\frustless-kde\{downloads,catalog}\`
+    /// Whether this wallpaper resides inside XDG data directories
     /// and can be safely deleted from disk.
     pub is_deletable: bool,
     /// Wallpaper `project.json` tags (e.g. `Anime`, `Landscape`, `Relaxing`).
@@ -864,7 +856,7 @@ impl UiMusicSettingsDto {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UiSettingsDto {
-    /// Host operating system (`"windows"` or `"linux"`), used by the UI for platform wording.
+    /// Host operating system (`"linux"`), used by the UI for platform wording.
     pub platform: &'static str,
     /// UI language code (`"en"`, `"zh-CN"`, `"tr"`, `"es"`, `"ar"`, `"fa"`, or `"ru"`).
     pub language: String,
@@ -896,23 +888,17 @@ pub struct UiSettingsDto {
     pub pause_on_fullscreen: bool,
     /// Pause on maximized window.
     pub pause_on_maximized: bool,
-    /// Pause on Windows Battery Saver.
+    /// Pause on battery saver.
     pub pause_on_battery_saver: bool,
     /// Pause whenever running on laptop battery power.
     pub pause_on_battery: bool,
-    /// Pause while Windows 11's Energy Saver is on.
-    pub pause_on_energy_saver: bool,
     /// Unload scene GPU memory while paused ("Stop (free memory)").
     pub pause_free_memory: bool,
-    /// Show the last picture of the wallpaper while it loads again.
-    pub wallpaper_cache: bool,
-    /// Fade from one wallpaper to the next.
-    pub smooth_transition: bool,
     /// Automatically mute wallpaper audio when another app is playing sound.
     pub mute_on_other_audio: bool,
     /// Multi-monitor layout mode (`"per_monitor"`, `"clone"`, `"span"`).
     pub display_mode: String,
-    /// Persistent default target monitor scope (`"default"` or e.g. `\\.\DISPLAY1`).
+    /// Persistent default target monitor scope (`"default"` or e.g. `DP-1`).
     pub default_monitor: String,
     /// Enable system-wide global hotkeys (`Ctrl+Alt+P/M/N`).
     pub global_hotkeys_enabled: bool,
@@ -936,18 +922,15 @@ pub struct UiSettingsDto {
     pub hidden_count: usize,
     /// Prefer discrete/high-performance GPU.
     pub high_perf_gpu: bool,
-    /// Decode a cloned video once for all displays.
-    pub single_decode_clone: bool,
     /// Web wallpapers may redirect to `https://` websites (read by the Linux web host only).
     pub allow_web_redirects: bool,
     pub allow_web_pointer_input: bool,
     /// Minimize UI window to system tray on close (`X`).
     pub close_to_tray: bool,
-    pub hide_desktop_icons_minutes: u32,
     pub parallax_off: bool,
     pub sound_reaction_off: bool,
-    /// Launch minimized in tray when signing into Windows.
-    pub start_with_windows: bool,
+    /// Launch minimized in tray at Plasma login.
+    pub start_at_login: bool,
     /// Automatically check GitHub Releases for newer versions on startup.
     pub check_for_updates: bool,
     /// Whether the user has completed or skipped the first-run setup wizard.
@@ -993,10 +976,7 @@ impl From<&AppSettings> for UiSettingsDto {
             pause_on_maximized: s.pause_on_maximized,
             pause_on_battery_saver: s.pause_on_battery_saver,
             pause_on_battery: s.pause_on_battery,
-            pause_on_energy_saver: s.pause_on_energy_saver,
             pause_free_memory: s.pause_free_memory,
-            wallpaper_cache: s.wallpaper_cache,
-            smooth_transition: s.smooth_transition,
             mute_on_other_audio: s.mute_on_other_audio,
             display_mode: s.display_mode.clone(),
             default_monitor: s.resolved_default_monitor().to_string(),
@@ -1011,14 +991,12 @@ impl From<&AppSettings> for UiSettingsDto {
             monitor_playlists: s.monitor_playlists.clone(),
             hidden_count: s.hidden_wallpapers.len(),
             high_perf_gpu: s.high_perf_gpu,
-            single_decode_clone: s.single_decode_clone,
             allow_web_redirects: s.allow_web_redirects,
             allow_web_pointer_input: s.allow_web_pointer_input,
             close_to_tray: s.close_to_tray,
-            hide_desktop_icons_minutes: s.hide_desktop_icons_minutes,
             parallax_off: s.parallax_off,
             sound_reaction_off: s.sound_reaction_off,
-            start_with_windows: s.start_with_windows,
+            start_at_login: s.start_at_login,
             check_for_updates: s.check_for_updates,
             onboarding_completed: s.onboarding_completed,
             workshop_notice_dismissed: s.workshop_notice_dismissed,
@@ -1113,7 +1091,7 @@ pub fn build_library_items(
 }
 
 /// Formats cache-busted `(full_url, thumb_url, is_animated)` preview URLs using file length +
-/// modified timestamp so unchanged thumbnails hit WebKitGTK's immutable cache cleanly.
+/// modified timestamp so unchanged thumbnails hit Qt WebEngine's immutable cache cleanly.
 fn format_preview_urls(key: &str, path: &Path) -> (String, String, bool) {
     let stamp = std::fs::metadata(path).ok().map(|m| {
         let mtime = m
@@ -1142,7 +1120,7 @@ fn format_preview_urls(key: &str, path: &Path) -> (String, String, bool) {
 }
 
 /// Deterministic 64-bit FNV-1a key derived from the normalized wallpaper path so adding or
-/// reordering wallpapers never shifts keys or causes WebKitGTK to mix up cached thumbnails.
+/// reordering wallpapers never shifts keys or causes Qt WebEngine to mix up cached thumbnails.
 fn stable_wallpaper_key(norm_path: &str) -> String {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for b in norm_path.as_bytes() {

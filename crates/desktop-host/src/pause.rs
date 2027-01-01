@@ -1,5 +1,5 @@
 //! Power-efficiency pause/throttle detection: per-monitor fullscreen apps,
-//! Windows Battery Saver, and locked desktop sessions.
+//! power saving, and locked desktop sessions.
 
 use crate::monitor::{MonitorInfo, PixelRect};
 
@@ -42,12 +42,9 @@ pub struct PausePolicy {
     pub pause_on_maximized: bool,
     /// Fullscreen / maximized pause scope.
     pub fullscreen_scope: FullscreenPauseScope,
-    /// Pause rendering when Windows Battery Saver is active.
+    /// Pause rendering when power saving is active.
     pub pause_on_battery_saver: bool,
-    /// Pause rendering while Windows 11's Energy Saver is on. Off unless asked for: Windows turns
-    /// it on by itself on a low battery, and many people leave it on (#244).
-    pub pause_on_energy_saver: bool,
-    /// Pause rendering whenever running on laptop battery (`ACLineStatus == 0`).
+    /// Pause rendering whenever running on laptop battery.
     pub pause_on_battery: bool,
     /// Pause rendering when the user session is locked (`Win+L`).
     pub pause_on_session_lock: bool,
@@ -64,7 +61,6 @@ impl Default for PausePolicy {
             pause_on_maximized: true,
             fullscreen_scope: FullscreenPauseScope::PerMonitor,
             pause_on_battery_saver: true,
-            pause_on_energy_saver: false,
             pause_on_battery: false,
             pause_on_session_lock: true,
             fullscreen_tolerance_px: 2,
@@ -82,7 +78,6 @@ impl PausePolicy {
             pause_on_maximized: false,
             fullscreen_scope: FullscreenPauseScope::PerMonitor,
             pause_on_battery_saver: false,
-            pause_on_energy_saver: false,
             pause_on_battery: false,
             pause_on_session_lock: false,
             fullscreen_tolerance_px: 2,
@@ -96,11 +91,11 @@ impl PausePolicy {
 pub enum PauseReason {
     /// Not paused; actively rendering.
     Active,
-    /// Windows session is locked.
+    /// Plasma session is locked.
     SessionLocked,
-    /// Windows Battery Saver is enabled.
+    /// power saving is enabled.
     BatterySaver,
-    /// Laptop is running on battery power (`ACLineStatus == 0`).
+    /// Laptop is running on battery power.
     OnBattery,
     /// User-defined per-application rule requested pause for the foreground executable.
     AppRulePause,
@@ -123,15 +118,13 @@ impl PauseReason {
 /// Pure-logic evaluator of pause state given snapshots of system signals.
 #[derive(Debug, Clone)]
 pub struct PauseSignals {
-    /// Whether the Windows session is locked.
+    /// Whether the Plasma session is locked.
     pub session_locked: bool,
-    /// Whether Windows Battery Saver is active.
+    /// Whether power saving is active.
     pub battery_saver_active: bool,
-    /// Windows 11's Energy Saver is on (Windows only).
-    pub energy_saver_active: bool,
-    /// Whether the system is running on laptop battery power (`ACLineStatus == 0`).
+    /// Whether the system is running on laptop battery power.
     pub on_battery_power: bool,
-    /// Whether Windows reports global exclusive fullscreen (`QUNS_RUNNING_D3D_FULL_SCREEN` etc.).
+    /// Whether all outputs are covered by fullscreen windows.
     pub exclusive_fullscreen: bool,
     /// Optional foreground window `(HMONITOR as isize, window_rect)` if non-shell & uncloaked.
     pub foreground_window: Option<(isize, PixelRect)>,
@@ -184,9 +177,7 @@ pub(crate) fn evaluate_pause_states_with_fullscreen(
             .collect();
     }
 
-    if policy.pause_on_battery_saver && signals.battery_saver_active
-        || policy.pause_on_energy_saver && signals.energy_saver_active
-    {
+    if policy.pause_on_battery_saver && signals.battery_saver_active {
         return monitors
             .iter()
             .map(|m| (m.device_name.clone(), PauseReason::BatterySaver))
@@ -315,7 +306,6 @@ mod tests {
         let signals = PauseSignals {
             session_locked: false,
             battery_saver_active: false,
-            energy_saver_active: false,
             on_battery_power: false,
             exclusive_fullscreen: false,
             foreground_window: Some((1, PixelRect::new(0, 0, 1920, 1080))),
@@ -336,7 +326,6 @@ mod tests {
         let signals = PauseSignals {
             session_locked: false,
             battery_saver_active: false,
-            energy_saver_active: false,
             on_battery_power: false,
             exclusive_fullscreen: false,
             foreground_window: None,
@@ -360,29 +349,6 @@ mod tests {
     }
 
     #[test]
-    fn energy_saver_pauses_only_when_asked_for() {
-        let monitors = [mon("DISPLAY1", 1, PixelRect::new(0, 0, 1920, 1080))];
-        let signals = PauseSignals {
-            session_locked: false,
-            battery_saver_active: false,
-            energy_saver_active: true,
-            on_battery_power: false,
-            exclusive_fullscreen: false,
-            foreground_window: None,
-            foreground_exe: None,
-            maximized_monitors: vec![],
-        };
-        let states = evaluate_pause_states(&monitors, &signals, &PausePolicy::default());
-        assert!(states.iter().all(|(_, r)| *r == PauseReason::Active));
-        let asked = PausePolicy {
-            pause_on_energy_saver: true,
-            ..PausePolicy::default()
-        };
-        let states = evaluate_pause_states(&monitors, &signals, &asked);
-        assert!(states.iter().all(|(_, r)| *r == PauseReason::BatterySaver));
-    }
-
-    #[test]
     fn battery_saver_on_battery_and_session_lock_pause_all_monitors() {
         let monitors = vec![
             mon("DISPLAY1", 1, PixelRect::new(0, 0, 1920, 1080)),
@@ -391,7 +357,6 @@ mod tests {
         let battery = PauseSignals {
             session_locked: false,
             battery_saver_active: true,
-            energy_saver_active: false,
             on_battery_power: false,
             exclusive_fullscreen: false,
             foreground_window: None,
@@ -404,7 +369,6 @@ mod tests {
         let on_batt_signals = PauseSignals {
             session_locked: false,
             battery_saver_active: false,
-            energy_saver_active: false,
             on_battery_power: true,
             exclusive_fullscreen: false,
             foreground_window: None,
@@ -425,7 +389,6 @@ mod tests {
         let locked = PauseSignals {
             session_locked: true,
             battery_saver_active: false,
-            energy_saver_active: false,
             on_battery_power: false,
             exclusive_fullscreen: false,
             foreground_window: None,
@@ -460,7 +423,6 @@ mod tests {
         let obs = PauseSignals {
             session_locked: false,
             battery_saver_active: false,
-            energy_saver_active: false,
             on_battery_power: false,
             exclusive_fullscreen: false,
             foreground_window: Some((1, PixelRect::new(100, 100, 800, 600))),
@@ -476,7 +438,6 @@ mod tests {
         let chrome_max = PauseSignals {
             session_locked: false,
             battery_saver_active: false,
-            energy_saver_active: false,
             on_battery_power: false,
             exclusive_fullscreen: false,
             foreground_window: Some((1, PixelRect::new(0, 0, 1920, 1080))),
@@ -491,7 +452,6 @@ mod tests {
         let vlc = PauseSignals {
             session_locked: false,
             battery_saver_active: false,
-            energy_saver_active: false,
             on_battery_power: false,
             exclusive_fullscreen: false,
             foreground_window: Some((1, PixelRect::new(100, 100, 900, 600))),

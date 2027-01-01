@@ -1,4 +1,4 @@
-"""Observe real worker memory reads by the GTK manager in pause.sh's private KWin."""
+"""Observe real worker memory reads by the Qt manager in pause.sh's private KWin."""
 import ctypes
 import json
 import os
@@ -14,8 +14,10 @@ def bus(path, method, *args):
 
 
 def window(action):
+    peer = next(int(pid) for task in Path(f'/proc/{manager.pid}/task').glob('*/children')
+                for pid in task.read_text().split() if Path(f'/proc/{pid}/exe').resolve().name=='frustless-kde-quick')
     script = temp / 'metrics.js'
-    script.write_text(f'const w=workspace.windowList().find(x=>x.pid==={manager.pid});if(w){{{action}}}')
+    script.write_text(f'const w=workspace.windowList().find(x=>x.pid==={peer});if(w){{{action}}}')
     sid = bus('/Scripting', 'Scripting.loadScript', str(script), 'test-metrics')
     bus('/Scripting/Script' + sid, 'Script.run')
     bus('/Scripting', 'Scripting.unloadScript', 'test-metrics')
@@ -36,7 +38,7 @@ def worker_process():
 
 
 def measure(state, seconds, minimum, maximum):
-    time.sleep(.6)  # allow GTK focus notification to propagate
+    time.sleep(.6)  # allow Qt focus notification to propagate
     while select.select([watch], [], [], 0)[0]:
         os.read(watch, 4096)
     opens = 0

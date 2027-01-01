@@ -12,10 +12,10 @@ ExclusiveArch: x86_64
 # rpmbuild discovers the linked ELF libraries. These dependencies cover dlopen,
 # QML imports, helpers and the sandbox which ELF dependency generation misses.
 Requires: mpv-libs, vulkan-loader, libglvnd-egl, libwayland-client, libwayland-egl
-Requires: qt6-qtwayland, qt6-qtdeclarative, webkit2gtk4.1, alsa-lib
-Requires: bubblewrap, xdg-dbus-proxy, xdg-utils, ca-certificates
+Requires: qt6-qtwayland, qt6-qtdeclarative, qt6-qtwebengine, kf6-kio, kf6-kwindowsystem, alsa-lib
+Requires: xdg-utils, ca-certificates
 Recommends: mesa-vulkan-drivers, mesa-va-drivers, pulseaudio-libs
-Recommends: gstreamer1-plugins-good, yt-dlp
+Recommends: yt-dlp
 
 %description
 Play Workshop scenes, web and video wallpapers with a native Plasma 6 wallpaper

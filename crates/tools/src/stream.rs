@@ -22,9 +22,7 @@ use std::time::{Duration, Instant};
 
 use frame_audio::OtherAudioMonitor;
 
-use frame_desktop_host::{
-    DesktopHost, DesktopHostConfig, FullscreenPauseScope, PausePolicy, SurfaceCompositionHint,
-};
+use frame_desktop_host::{DesktopHost, DesktopHostConfig, FullscreenPauseScope, PausePolicy};
 use frame_scene::{
     AppSettings, STREAM_MANIFEST_FILE, STREAM_TELEMETRY_PREFIX, StreamManifest, StreamTelemetry,
     find_external_ytdlp, validate_stream_media_url, youtube_stream_format_selector_with_protocol,
@@ -171,15 +169,6 @@ pub(crate) fn cmd_run_stream(args: &[String]) -> Result<(), String> {
     let span_all = has_flag(flag_args, "--span");
     let target_monitor = parse_str_flag(flag_args, "--monitor").map(str::to_string);
 
-    let composition_hint = match parse_str_flag(flag_args, "--child-style").unwrap_or("dcomp") {
-        "dcomp" => SurfaceCompositionHint::DirectCompositionChild,
-        "layered" => SurfaceCompositionHint::LayeredChild,
-        other => {
-            return Err(format!(
-                "invalid --child-style `{other}` (use dcomp|layered)"
-            ));
-        }
-    };
     let fullscreen_scope = match parse_str_flag(flag_args, "--pause-mode").unwrap_or("per-monitor")
     {
         "per-monitor" => FullscreenPauseScope::PerMonitor,
@@ -244,12 +233,10 @@ pub(crate) fn cmd_run_stream(args: &[String]) -> Result<(), String> {
     let watch_other_audio = !base_muted && !synthetic && saved_settings.mute_on_other_audio;
 
     // Keep `libmpv` windows visible from creation so `d3d11-flip` never stalls on an initially
-    // hidden HWND (#91).
+    // hidden Wayland surface (#91).
     let mut host = DesktopHost::new(DesktopHostConfig {
-        composition_hint,
         pause_policy,
         enable_raw_mouse_input: false,
-        synthetic_host: synthetic,
         target_monitor,
         start_hidden: false,
         span_all_monitors: span_all,
@@ -291,7 +278,6 @@ pub(crate) fn cmd_run_stream(args: &[String]) -> Result<(), String> {
         d3d11_adapter,
         stream_mode: true,
         stream_include_audio: effective_include_audio,
-        composition_size: None,
         plasma_shm: None,
     };
 
@@ -309,12 +295,8 @@ pub(crate) fn cmd_run_stream(args: &[String]) -> Result<(), String> {
 
     let mut players: HashMap<String, VideoPlayer> = HashMap::new();
     let mut pending_audio: HashMap<String, bool> = HashMap::new();
-    // Single-decoder sharing across compatible displays (#85) so multi-monitor 4K streams
-    // download and decode only once.
-
-    let single_decode = false;
-
-    for win in host.windows().iter().filter(|_| !single_decode) {
+    // Plasma surfaces own independent players and can pause separately.
+    for win in host.windows() {
         let dev = win.monitor().device_name.clone();
         let player =
             crate::attach_video(&mpv_lib, win, player_cfg.clone()).map_err(|e| e.to_string())?;
@@ -384,7 +366,7 @@ pub(crate) fn cmd_run_stream(args: &[String]) -> Result<(), String> {
             break;
         }
 
-        if !events.topology_diff.is_empty() && !single_decode {
+        if !events.topology_diff.is_empty() {
             for removed in &events.topology_diff.removed {
                 players.remove(removed);
                 pending_audio.remove(removed);
@@ -449,13 +431,7 @@ pub(crate) fn cmd_run_stream(args: &[String]) -> Result<(), String> {
         }
 
         // Poll mpv lifecycle events on every monitor.
-        let is_paused = |name: &str| {
-            if single_decode {
-                events.all_monitors_paused()
-            } else {
-                events.pause_states.get(name).is_some_and(|r| r.is_paused())
-            }
-        };
+        let is_paused = |name: &str| events.pause_states.get(name).is_some_and(|r| r.is_paused());
         let audible = audio_owner.update(
             host.windows(),
             |name| players.contains_key(name),

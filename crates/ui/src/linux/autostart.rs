@@ -3,9 +3,7 @@
 //! Autostart Specification).
 //!
 //! Nothing is written unless the user toggles **Start at login**, except to repair an existing
-//! entry whose executable no longer exists. `Hidden=true` or
-//! `X-GNOME-Autostart-enabled=false` mean the user disabled it in their desktop, like Task
-//! Manager on Windows, and are preserved.
+//! entry whose executable no longer exists. `Hidden=true` is respected when repairing the entry.
 
 use std::fs;
 use std::io;
@@ -139,7 +137,6 @@ fn entry_value<'a>(text: &'a str, key: &str) -> Option<&'a str> {
 
 fn is_blocked(text: &str) -> bool {
     entry_value(text, "Hidden") == Some("true")
-        || entry_value(text, "X-GNOME-Autostart-enabled") == Some("false")
 }
 
 /// Renders the entry, keeping the user's disable markers from `previous`.
@@ -150,10 +147,8 @@ fn render_entry(exe: &Path, previous: Option<&str>) -> String {
         format_try_exec(exe),
         format_autostart_command(exe)
     );
-    for key in ["Hidden", "X-GNOME-Autostart-enabled"] {
-        if let Some(value) = previous.and_then(|p| entry_value(p, key)) {
-            text.push_str(&format!("{key}={value}\n"));
-        }
+    if let Some(value) = previous.and_then(|p| entry_value(p, "Hidden")) {
+        text.push_str(&format!("Hidden={value}\n"));
     }
     text
 }
@@ -191,11 +186,6 @@ fn target_exists(text: &str) -> bool {
     entry_value(text, "Exec")
         .and_then(extract_exe_path)
         .is_some_and(|p| p.is_file())
-}
-
-/// Returns `true` if the desktop's autostart settings disabled the entry.
-pub fn is_task_manager_startup_disabled() -> bool {
-    read_entry().is_some_and(|text| is_blocked(&text))
 }
 
 /// Returns `true` if the autostart entry exists, is not disabled and its executable exists.
@@ -280,9 +270,6 @@ mod tests {
         let disabled = format!("{text}Hidden=true\n");
         assert!(is_blocked(&disabled));
         assert!(is_blocked(&render_entry(exe, Some(&disabled))));
-        assert!(is_blocked(&format!(
-            "{text}X-GNOME-Autostart-enabled=false\n"
-        )));
         set_enabled_at(&path, false, exe).unwrap();
         set_enabled_at(&path, false, exe).unwrap();
         assert!(!path.exists());

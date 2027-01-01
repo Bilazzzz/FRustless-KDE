@@ -411,9 +411,9 @@ mod tests {
         assert!(cache.changed.swap(false, Ordering::AcqRel));
     }
 
-    /// Manual check against `dbus-mock-system.py`, which toggles its values on request.
+    /// Manual check against `mock-system.cpp`, which toggles its values on request.
     #[test]
-    #[ignore = "needs a private bus with dbus-mock-system.py (see linux/scripts/run-dbus-tests.sh)"]
+    #[ignore = "needs a private bus with mock-system.cpp (see linux/scripts/run-dbus-tests.sh)"]
     fn follows_lock_and_power_changes_of_the_mock() {
         let watch = SystemWatch::start();
         let set = |name: &str, on: bool| {
@@ -450,7 +450,7 @@ mod tests {
 
     /// Manual check: with UPower never answering (`FRAME_MOCK_STUCK=1`), the lock still arrives.
     #[test]
-    #[ignore = "needs a private bus with a stuck dbus-mock-system.py (see linux/scripts/run-dbus-tests.sh)"]
+    #[ignore = "needs a private bus with a stuck mock-system.cpp (see linux/scripts/run-dbus-tests.sh)"]
     fn a_stuck_service_does_not_delay_the_lock() {
         let watch = SystemWatch::start();
         let started = Instant::now();

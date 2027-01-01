@@ -422,7 +422,7 @@ pub struct MusicRenderer {
     font_regular: Option<Font>,
     #[cfg_attr(
         target_os = "linux",
-        expect(dead_code, reason = "Pango draws the track")
+        expect(dead_code, reason = "Qt Gui draws the track")
     )]
     font_bold: Option<Font>,
     media: MediaMetadataSnapshot,

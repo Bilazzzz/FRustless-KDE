@@ -112,7 +112,7 @@ fn total_cpu_ticks(mut stat: impl BufRead) -> Option<u64> {
     })
 }
 
-/// Only look below our workers. A WebKit helper may be spawned by a non-leader thread.
+/// Only look below our workers. A Qt WebEngine helper may be spawned by a non-leader thread.
 fn descendants(roots: &[u32]) -> Vec<u32> {
     let mut pids = Vec::new();
     for &pid in roots {

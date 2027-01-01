@@ -1,5 +1,4 @@
-//! Asynchronous Raw Input (`RIDEV_INPUTSINK`) mouse tracking and monitor-local
-//! coordinate projection for wallpapers sitting behind desktop icons.
+//! Map desktop cursor positions to monitor-local wallpaper coordinates.
 
 use crate::monitor::MonitorInfo;
 
@@ -46,15 +45,6 @@ pub fn project_cursor_to_monitors(
     })
 }
 
-/// Top-level windows that make up the desktop. The wallpaper's own, and its stand-in in tests, are
-/// part of it.
-#[cfg(test)]
-fn is_desktop_root(cls: &str) -> bool {
-    matches!(cls, "Progman" | "WorkerW")
-        || cls.starts_with("FRustlessKDEWallpaperWindow")
-        || cls.starts_with("FRustlessKDESynthetic24h2")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -94,16 +84,5 @@ mod tests {
             .expect("should hit primary monitor");
         assert_eq!(right_snap.monitor_device, "PRIMARY");
         assert!(!right_snap.over_desktop);
-    }
-
-    #[test]
-    fn only_the_desktop_itself_counts_as_desktop() {
-        assert!(is_desktop_root("Progman"));
-        assert!(is_desktop_root("WorkerW"));
-        assert!(is_desktop_root("FRustlessKDEWallpaperWindow_1"));
-        // File Explorer, whose list of files has the classes of the desktop icons.
-        assert!(!is_desktop_root("CabinetWClass"));
-        assert!(!is_desktop_root("Chrome_WidgetWin_1"));
-        assert!(!is_desktop_root("Shell_TrayWnd"));
     }
 }

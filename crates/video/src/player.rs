@@ -63,7 +63,7 @@ impl VideoScalingQuality {
     }
 }
 
-/// Configuration for creating a [`VideoPlayer`] bound to an embedded monitor `HWND`.
+/// Configuration for creating a [`VideoPlayer`] bound to an monitor surface.
 #[derive(Debug, Clone)]
 pub struct VideoPlayerConfig {
     /// Hardware decoding preference.
@@ -109,9 +109,7 @@ pub struct VideoPlayerConfig {
     pub stream_mode: bool,
     /// When `stream_mode` is true and this is `false`, disables audio track decoding (`aid=no`).
     pub stream_include_audio: bool,
-    /// Draw into a composition swapchain of this size instead of into a window, for the host to
-    /// show (Windows only, #85). See [`VideoPlayer::compose`].
-    pub composition_size: Option<(u32, u32)>,
+
     /// Nested Plasma compositor with shared-memory-only presentation.
     pub plasma_shm: Option<(
         wayland_client::protocol::wl_surface::WlSurface,
@@ -179,7 +177,7 @@ impl Default for VideoPlayerConfig {
             d3d11_adapter: None,
             stream_mode: false,
             stream_include_audio: false,
-            composition_size: None,
+
             plasma_shm: None,
         }
     }
@@ -216,7 +214,7 @@ pub struct VideoPlaybackStats {
     pub video_codec: Option<String>,
 }
 
-/// One hardware-accelerated `libmpv` video player attached to a monitor's embedded `HWND`.
+/// One hardware-accelerated `libmpv` video player attached to a monitor's Wayland surface.
 ///
 /// On Linux the player draws from its own thread into the Wayland window it was attached to
 /// (`VideoPlayer::attach_to_window`): that window must outlive the player, so always drop the
@@ -282,8 +280,7 @@ pub fn picture_size(video: (u32, u32), display: (u32, u32), mode: VideoScaleMode
 impl VideoPlayer {
     /// Creates a player drawing into `window`, sized `width` x `height` physical pixels.
     ///
-    /// On Windows the Win32 handle is forwarded to [`Self::attach_to_hwnd`] (the size is unused:
-    /// mpv follows the window). On Linux, Wayland handles select the libmpv render API on EGL:
+    /// Wayland handles select the libmpv render API on EGL:
     /// a render thread draws into the window's `wl_surface`.
     ///
     /// **Window lifetime (a documented contract, not enforced by the type system):** on Linux the
@@ -345,23 +342,12 @@ impl VideoPlayer {
 
     /// Resizes the drawing surface to `width` x `height` physical pixels.
     ///
-    /// No-op on Windows (mpv follows its window); on Linux the render thread resizes the
+    /// The render thread resizes the
     /// `wl_egl_window`.
     pub fn resize(&self, width: u32, height: u32) {
         if let Some(render) = &self.render {
             render.resize(width, height);
         }
-    }
-
-    /// Always returns `Err(Unsupported("window-id video embedding"))`: Wayland has no `wid`
-    /// embedding, use [`Self::attach_to_window`].
-    pub fn attach_to_hwnd(
-        lib: &Arc<MpvLibrary>,
-        hwnd: isize,
-        config: VideoPlayerConfig,
-    ) -> Result<Self> {
-        let _ = (lib, hwnd, config);
-        Err(VideoError::Unsupported("window-id video embedding"))
     }
 
     /// Loads and starts playing a local video file.
@@ -524,15 +510,6 @@ impl VideoPlayer {
             .contains(&MpvEventKind::Shutdown)
     }
 
-    /// The `IDXGISwapChain*` of a composing player, once its video output is up.
-    #[must_use]
-    pub fn display_swapchain(&self) -> Option<isize> {
-        self.handle
-            .get_property_i64("display-swapchain")
-            .filter(|&ptr| ptr != 0)
-            .map(|ptr| ptr as isize)
-    }
-
     /// Position in the file in seconds (`time-pos`), `None` before the first frame.
     #[must_use]
     pub fn position_secs(&self) -> Option<f64> {
@@ -658,19 +635,6 @@ mod tests {
                 .split(',')
                 .any(|name| name == DROPPED_FRAMES_PROPERTY)
         );
-    }
-
-    #[test]
-    fn linux_attach_to_hwnd_is_unsupported() {
-        // Without an installed libmpv there is nothing to call; with it, the stub must refuse
-        // `wid` embedding.
-        if let Ok(lib) = MpvLibrary::load(None) {
-            let result = VideoPlayer::attach_to_hwnd(&lib, 0, VideoPlayerConfig::default());
-            assert!(matches!(
-                result,
-                Err(VideoError::Unsupported("window-id video embedding"))
-            ));
-        }
     }
 
     #[test]

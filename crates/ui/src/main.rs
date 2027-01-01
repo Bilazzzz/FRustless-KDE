@@ -48,8 +48,8 @@ fn install_panic_logging() {
 }
 
 fn main() {
-    // SAFETY: process entry, before GTK, logging or worker threads.
-    unsafe { frame_desktop_host::prepare_webkit_process() };
+    // SAFETY: process entry, before Qt, logging or worker threads.
+    unsafe { frame_desktop_host::prepare_browser_process() };
     // First of all: the helper must not touch the window, the tray or the running instance.
 
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -136,13 +136,11 @@ fn main() {
         return;
     }
     if args.iter().any(|a| a == "--help" || a == "-h") {
-        let devtools = "Enable web developer tools";
         println!(
             "FRustless-KDE — Live Wallpaper Manager\n\
-             Usage: frustless-kde [--minimized] [--devtools] [--no-resume] [--seconds N] [--config <path>]\n\n\
+             Usage: frustless-kde [--minimized] [--no-resume] [--seconds N] [--config <path>]\n\n\
              Flags:\n\
-               --minimized      Start directly in the system tray (0 MB UI RAM)\n\
-               --devtools       {devtools}\n\
+               --minimized      Start directly in the system tray (no UI process)\n\
                --no-resume      Do not auto-launch the saved default wallpaper on startup\n\
                --seconds N      Auto-exit after N seconds (for smoke testing)\n\
                --config <path>  Override settings.json path"
@@ -152,7 +150,6 @@ fn main() {
 
     let config = UiAppConfig {
         start_minimized: args.iter().any(|a| a == "--minimized"),
-        devtools: args.iter().any(|a| a == "--devtools"),
         auto_resume: !args.iter().any(|a| a == "--no-resume"),
         max_seconds: parse_u64_flag(&args, "--seconds"),
         config_path: parse_str_flag(&args, "--config").map(PathBuf::from),

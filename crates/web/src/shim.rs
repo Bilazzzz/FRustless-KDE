@@ -1,7 +1,7 @@
 //! Wallpaper Engine Web Wallpaper JavaScript API compatibility shim
 //! (`docs.wallpaperengine.io/en/web/api/`).
 //!
-//! Injected synchronously before page scripts execute by WebKitGTK.
+//! Injected synchronously before page scripts execute by Qt WebEngine.
 
 use std::collections::BTreeMap;
 
@@ -363,7 +363,7 @@ pub fn build_preload_shim_js_with_options(
   for (const type of ["mousemove", "pointermove", "mousedown", "pointerdown"]) {{
     __rawAddListener.call(window, type, () => {{ pointerSeen = true; }}, {{ capture: true, once: true }});
   }}
-  // WebKit can repaint both full-window backgrounds on every canvas update.
+  // Qt WebEngine can repaint both full-window backgrounds on every canvas update.
   // Give a single positioned, leaf canvas between fixed image overlays its
   // own backing. Don't transform the page, alter z-index or touch WebGL/2D
   // state. An existing author hint, blend or transform takes precedence.

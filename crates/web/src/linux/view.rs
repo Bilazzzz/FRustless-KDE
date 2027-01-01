@@ -1,27 +1,16 @@
-//! One WebKitGTK web view in its own GTK3 Wayland window: the Linux [`WebWallpaperView`].
+//! One Qt WebEngine web view in its own Qt Wayland window: the Linux [`WebWallpaperView`].
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::rc::Rc;
+
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use gtk::prelude::*;
-use raw_window_handle::HasWindowHandle;
-use serde_json::Value;
-use webkit2gtk::{
-    HardwareAccelerationPolicy, LoadEvent, PermissionRequestExt, PolicyDecisionExt,
-    PolicyDecisionType, ResponsePolicyDecision, ResponsePolicyDecisionExt, SettingsExt,
-    SnapshotOptions, SnapshotRegion, URIResponseExt, WebViewExt,
-};
-use wry::{WebView, WebViewBuilder, WebViewBuilderExtUnix, WebViewExtUnix};
-
-use super::context::seed_view;
 use super::server::{AssetServer, random_token};
 use super::store::{self, Store};
-use super::{init_gtk, pump_events_for, require_isolated_audio};
+use super::{pump_events_for, require_isolated_audio};
 use crate::error::{Result, WebError};
 use crate::host::{WebIpcMessage, WebWallpaperConfig};
 use crate::shim::{
@@ -31,9 +20,8 @@ use crate::shim::{
     build_preload_shim_js_with_options, build_resolve_random_file_js, build_set_paused_js,
     project_properties_to_js_map,
 };
-
-/// How many times a crashed web process is reloaded before the view is left blank.
-const MAX_CRASH_RELOADS: u32 = 3;
+use raw_window_handle::HasWindowHandle;
+use serde_json::Value;
 
 /// Runs before the shim: reports the `devicePixelRatio` the shim is about to capture, keeps the
 /// unpaced `requestAnimationFrame`, and pauses media that starts while the host has paused.
@@ -72,6 +60,7 @@ struct PageState {
     /// Native `devicePixelRatio` of the current document, times 1000; 0 until reported.
     dpr_milli: AtomicU32,
     presented: AtomicBool,
+    closed: AtomicBool,
 }
 
 impl PageState {
@@ -122,107 +111,6 @@ fn remote_media_js(paused: bool) -> String {
     format!("document.querySelectorAll(\"video,audio\").forEach(function(m) {{ {action} }});")
 }
 
-/// Pauses pages the shim does not reach (after a redirect to a website), from the host side: the
-/// web view is hidden, so WebKit stops animating it, and its window shows a still of it instead.
-#[derive(Clone)]
-struct Freezer {
-    view: webkit2gtk::WebView,
-    window: gtk::Window,
-    still: Rc<RefCell<Option<gtk::cairo::ImageSurface>>>,
-    /// Whether the host wants the page paused.
-    paused: Rc<Cell<bool>>,
-    muted: Rc<Cell<bool>>,
-}
-
-impl Freezer {
-    fn new(view: webkit2gtk::WebView, window: gtk::Window, muted: bool) -> Self {
-        let still: Rc<RefCell<Option<gtk::cairo::ImageSurface>>> = Rc::default();
-        // Lets the handler below paint where the theme would draw the window background.
-        window.set_app_paintable(true);
-        let painted = Rc::clone(&still);
-        window.connect_draw(move |window, cr| {
-            if let Some(still) = painted.borrow().as_ref() {
-                let (scale_x, scale_y) = still.device_scale();
-                let allocation = window.allocation();
-                cr.scale(
-                    f64::from(allocation.width()) * scale_x / f64::from(still.width().max(1)),
-                    f64::from(allocation.height()) * scale_y / f64::from(still.height().max(1)),
-                );
-                if cr.set_source_surface(still, 0.0, 0.0).is_ok() {
-                    let _ = cr.paint();
-                }
-            }
-            gtk::glib::Propagation::Proceed
-        });
-        Self {
-            view,
-            window,
-            still,
-            paused: Rc::default(),
-            muted: Rc::new(Cell::new(muted)),
-        }
-    }
-
-    /// Returns whether the page is a website, out of the shim's reach.
-    fn is_remote(&self) -> bool {
-        self.view.uri().is_some_and(|u| u.starts_with("https://"))
-    }
-
-    /// Freezes a remote page if the host wants it paused; does nothing for the wallpaper's own.
-    fn freeze(&self) {
-        if !self.paused.get() || !self.is_remote() {
-            return;
-        }
-        self.view.set_is_muted(true);
-        run_unguarded(&self.view, &remote_media_js(true));
-        let this = self.clone();
-        self.view.snapshot(
-            SnapshotRegion::Visible,
-            SnapshotOptions::NONE,
-            gtk::gio::Cancellable::NONE,
-            move |result| {
-                if !this.paused.get() {
-                    return;
-                }
-                let still = result
-                    .ok()
-                    .and_then(|s| gtk::cairo::ImageSurface::try_from(s).ok());
-                // A view that is already hidden has nothing to snapshot; keep the older still.
-                if still.is_some() {
-                    *this.still.borrow_mut() = still;
-                }
-                this.view.hide();
-                this.window.queue_draw();
-            },
-        );
-    }
-
-    fn set_paused(&self, paused: bool) {
-        self.paused.set(paused);
-        if paused {
-            self.freeze();
-        } else {
-            if !self.view.is_visible() {
-                self.view.show();
-                self.still.borrow_mut().take();
-            }
-            self.view.set_is_muted(self.muted.get());
-            run_unguarded(&self.view, &remote_media_js(false));
-        }
-    }
-
-    fn set_muted(&self, muted: bool) {
-        self.muted.set(muted);
-        self.view
-            .set_is_muted(muted || (self.paused.get() && self.is_remote()));
-    }
-}
-
-/// Runs `js` in whatever page `view` shows; for scripts that carry no host data.
-fn run_unguarded(view: &webkit2gtk::WebView, js: &str) {
-    view.evaluate_javascript(js, None, None, gtk::gio::Cancellable::NONE, |_| {});
-}
-
 /// The monitor a Linux web wallpaper window is placed on.
 #[derive(Debug, Clone)]
 pub struct LinuxMonitorTarget {
@@ -250,8 +138,7 @@ fn shim_coordinate(physical: i32, physical_extent: u32, css_extent: i32, page_dp
     (fraction * f64::from(css_extent) * page_dpr).round() as i32
 }
 
-/// Assembles the preload script of a view. Every frame of a page can post to WebKit's message
-/// handler, so what our scripts send starts with `secret`, which only this closure holds: they get
+/// Authenticate messages with a top-level-only secret. Our scripts get
 /// a private `__frameIpc` in place of `window.ipc`. `shim_js` must not contain `window.ipc` in
 /// its data (see [`hide_ipc_name`]).
 fn guarded_preload(secret: &str, shim_js: &str) -> String {
@@ -259,8 +146,7 @@ fn guarded_preload(secret: &str, shim_js: &str) -> String {
         .replace("window.ipc", "__frameIpc");
     format!(
         r#"const __frameIpc = (function() {{
-  const handler = window.webkit.messageHandlers.ipc;
-  const post = handler.postMessage.bind(handler);
+  const post = __framePost;
   return {{ postMessage: function(body) {{ post("{secret}" + body); }} }};
 }})();
 {scripts}"#
@@ -357,16 +243,14 @@ fn navigation_allowed(uri: &str, origin: &str, allow_redirects: bool) -> bool {
         || (allow_redirects && uri.starts_with("https://"))
 }
 
-/// Hosted WebKitGTK view rendering a Wallpaper Engine HTML/JS wallpaper on one monitor.
+/// Hosted Qt WebEngine view rendering a Wallpaper Engine HTML/JS wallpaper on one monitor.
 pub struct WebWallpaperView {
-    // Field declaration order matters: drop `webview` before `window`.
-    webview: WebView,
-    _seed: webkit2gtk::WebView,
+    webview: frame_qt::Host,
     _assets: Arc<AssetServer>,
-    window: gtk::Window,
-    freezer: Freezer,
     native_pointer_input: bool,
-    native_pointer_down: Rc<Cell<bool>>,
+    pointer: Arc<AtomicBool>,
+    #[cfg(test)]
+    answers: std::sync::mpsc::Receiver<String>,
     /// Physical size of the monitor, the space cursor positions are in.
     width: Cell<u32>,
     height: Cell<u32>,
@@ -408,22 +292,6 @@ impl WebWallpaperView {
             return Err(WebError::EntryNotFound(entry_disk));
         }
         require_isolated_audio()?;
-        init_gtk()?;
-        // GTK uses a separate connection from the host. A toplevel on the session
-        // display here would cover Plasma's icons even with the native host embedded.
-        if let Some(name) = target.private_display.as_deref() {
-            let display = gtk::gdk::DisplayManager::get()
-                .list_displays()
-                .into_iter()
-                .find(|d| !d.is_closed() && d.name() == name)
-                .or_else(|| gtk::gdk::Display::open(name))
-                .ok_or_else(|| {
-                    WebError::WebView(format!("cannot open wallpaper display {name}"))
-                })?;
-            // Set the worker display before WebKit creates its shared context.
-            gtk::gdk::DisplayManager::get().set_default_display(&display);
-        }
-
         let user_props = config
             .project
             .as_ref()
@@ -447,23 +315,18 @@ impl WebWallpaperView {
             shim_js.push_str(&color_filter_js(filter));
         }
 
-        // Fails, before any window exists, when the sandbox cannot start.
-        let assets = AssetServer::shared(&config.root_dir)?;
-        let seed = seed_view(assets.id())?;
-
+        let assets = if let (Some(dir), Some(project)) = (&config.preset_dir, &config.project) {
+            let images = project
+                .general
+                .properties
+                .values()
+                .filter(|p| p.property_type.eq_ignore_ascii_case("file"))
+                .filter_map(|p| p.value.as_str());
+            AssetServer::with_images(&config.root_dir, dir, images)?
+        } else {
+            AssetServer::shared(&config.root_dir)?
+        };
         let dpi_scale = config.dpi_scale.max(0.5);
-        let window = gtk::Window::new(gtk::WindowType::Toplevel);
-        window.set_title(&format!("frustless-kde-wallpaper@{}", target.connector));
-        window.set_decorated(false);
-        window.set_accept_focus(false);
-        window.set_focus_on_map(false);
-        window.set_default_size(
-            logical_extent(config.width, dpi_scale),
-            logical_extent(config.height, dpi_scale),
-        );
-        // The window goes away only with the view.
-        window.connect_delete_event(|_, _| gtk::glib::Propagation::Stop);
-
         let origin = assets.origin();
         let secret = random_token()
             .map_err(|e| WebError::WebView(format!("cannot read random bytes: {e}")))?;
@@ -473,104 +336,83 @@ impl WebWallpaperView {
         );
         let page: Arc<PageState> = Arc::default();
         let page_sink = Arc::clone(&page);
+        let on_close = Arc::clone(&page);
         let ipc_origin = origin.clone();
         let store = assets.store().cloned();
 
         let ipc_inbox: Arc<Mutex<Vec<WebIpcMessage>>> = Arc::default();
         let ipc_sink = Arc::clone(&ipc_inbox);
-        let webview = WebViewBuilder::new()
-            // Replaces wry's own context with the folder's sandboxed one.
-            .with_incognito(true)
-            .with_related_view(seed.clone())
-            .with_background_color((0, 0, 0, 255))
-            .with_autoplay(true)
-            .with_focused(false)
-            .with_devtools(config.devtools)
-            .with_initialization_script(&preload_js)
-            .with_new_window_req_handler(|_url, _features| wry::NewWindowResponse::Deny)
-            .with_ipc_handler(move |req| {
-                // The request URI is the page's current address.
-                if !req.uri().to_string().starts_with(&ipc_origin) {
-                    return;
-                }
-                let Some(body) = authentic_body(req.body(), &secret) else {
-                    return;
-                };
-                if page_sink.record(body) || save_storage(store.as_ref(), body) {
-                    return;
-                }
-                if let Ok(mut guard) = ipc_sink.lock() {
-                    guard.extend(parse_ipc_message(body));
-                }
-            })
-            .build_gtk(&window)
-            .map_err(|e| WebError::WebView(e.to_string()))?;
-
-        let freezer = Freezer::new(webview.webview(), window.clone(), config.muted);
-        harden(
-            &webview.webview(),
-            &config,
-            origin,
-            assets.entry_url(&config.entry_file),
-            target.allow_web_redirects,
-            Arc::clone(&page),
-            freezer.clone(),
-        );
-        webview
-            .load_url(&assets.entry_url(&config.entry_file))
-            .map_err(|e| WebError::WebView(e.to_string()))?;
-
         let native_pointer_input = target.private_display.is_some() && target.interactive;
-        let native_pointer_down = Rc::new(Cell::new(false));
-        if native_pointer_input {
-            let button_state = Rc::clone(&native_pointer_down);
-            webview
-                .webview()
-                .connect_button_press_event(move |_, event| {
-                    if event.button() == 1 {
-                        button_state.set(true);
-                    }
-                    gtk::glib::Propagation::Proceed
-                });
-            let button_state = Rc::clone(&native_pointer_down);
-            webview
-                .webview()
-                .connect_button_release_event(move |_, event| {
-                    if event.button() == 1 {
-                        button_state.set(false);
-                    }
-                    gtk::glib::Propagation::Proceed
-                });
-            let button_state = Rc::clone(&native_pointer_down);
-            webview.webview().connect_grab_broken_event(move |_, _| {
-                button_state.set(false);
-                gtk::glib::Propagation::Proceed
-            });
-        }
-        window.show_all();
-        // Opt-in Plasma views and DevTools receive native input.
-        if !native_pointer_input && !config.devtools {
-            window.input_shape_combine_region(Some(&gtk::cairo::Region::create()));
-        }
-        pump_events_for(Duration::ZERO);
+        let pointer = Arc::new(AtomicBool::new(false));
+        let entered = Arc::clone(&pointer);
+        #[cfg(test)]
+        let (answer_tx, answers) = std::sync::mpsc::channel();
+        let target_redirects = target.allow_web_redirects;
+        let initial = serde_json::json!({
+            "url":assets.entry_url(&config.entry_file),"origin":origin,"preload":preload_js,
+            "title":format!("frustless-kde-wallpaper@{}",target.connector),"interactive":native_pointer_input,
+            "width": logical_extent(config.width,dpi_scale), "height":logical_extent(config.height,dpi_scale),
+            "muted":config.muted, "redirects":target.allow_web_redirects,"devtools":config.devtools
+        });
+        let incoming = move |req: Value, _: &frame_qt::Sender| {
+            #[cfg(test)]
+            if let Some(value) = req["answer"].as_str() {
+                let _ = answer_tx.send(value.to_string());
+                return;
+            }
+            if let Some(inside) = req["pointer"].as_bool() {
+                entered.store(inside, Ordering::Release);
+                return;
+            }
+            if req["remote"]
+                .as_str()
+                .is_some_and(|url| navigation_allowed(url, &ipc_origin, target_redirects))
+            {
+                page_sink.presented.store(true, Ordering::Release);
+                return;
+            }
+            if req["origin"].as_str() != Some(ipc_origin.as_str()) {
+                return;
+            }
+            let Some(body) = req["ipc"]
+                .as_str()
+                .and_then(|raw| authentic_body(raw, &secret))
+            else {
+                return;
+            };
+            if page_sink.record(body) || save_storage(store.as_ref(), body) {
+                return;
+            }
+            if let Ok(mut guard) = ipc_sink.lock() {
+                guard.extend(parse_ipc_message(body));
+            }
+        };
+        let webview = frame_qt::Host::launch(
+            target.private_display.as_deref(),
+            None,
+            initial,
+            incoming,
+            move || on_close.closed.store(true, Ordering::Release),
+        )
+        .map_err(|e| WebError::WebView(e.to_string()))?;
 
         tracing::info!(
-            origin = %assets.origin(),
+            origin = %assets.origin(), folder = %assets.id(),
             entry = %config.entry_file,
             connector = %target.connector,
             width = config.width,
             height = config.height,
-            "initialized WebKitGTK wallpaper"
+            "initialized Qt WebEngine wallpaper"
         );
 
         Ok(Self {
             webview,
-            _seed: seed,
+            #[cfg(test)]
+            answers,
             _assets: assets,
-            window,
-            freezer,
+
             native_pointer_input,
-            native_pointer_down,
+            pointer,
             width: Cell::new(config.width.max(1)),
             height: Cell::new(config.height.max(1)),
             dpi_scale,
@@ -592,11 +434,13 @@ impl WebWallpaperView {
     pub fn resize(&self, width: u32, height: u32) -> Result<()> {
         self.width.set(width.max(1));
         self.height.set(height.max(1));
-        self.window.resize(
-            logical_extent(width, self.dpi_scale),
-            logical_extent(height, self.dpi_scale),
-        );
-        Ok(())
+        let size = serde_json::json!({
+            "width": logical_extent(width, self.dpi_scale),
+            "height": logical_extent(height, self.dpi_scale),
+        });
+        self.webview
+            .send(size)
+            .map_err(|e| WebError::WebView(e.to_string()))
     }
 
     /// Updates the monitor DPI scale factor after a display scaling change.
@@ -611,16 +455,16 @@ impl WebWallpaperView {
             return Ok(());
         }
         // Carries no host data, so it may also reach a redirected page to pause its audio.
-        self.run_script(&pause_js(paused))?;
-        self.freezer.set_paused(paused);
-        if self.native_pointer_input {
-            self.native_pointer_down.set(false);
-            if paused {
-                self.window
-                    .input_shape_combine_region(Some(&gtk::cairo::Region::create()));
-            } else {
-                self.window.input_shape_combine_region(None);
-            }
+        if paused {
+            self.run_script(&pause_js(true))?;
+            self.run_script(&remote_media_js(true))?;
+        }
+        self.webview
+            .send(serde_json::json!({"paused":paused}))
+            .map_err(|e| WebError::WebView(e.to_string()))?;
+        if !paused {
+            self.run_script(&pause_js(false))?;
+            self.run_script(&remote_media_js(false))?;
         }
         self.paused = paused;
         if !paused {
@@ -654,13 +498,13 @@ impl WebWallpaperView {
         flag
     }
 
-    /// Mutes or unmutes the whole view (`WebKitWebView:is-muted`) and the page's media.
+    /// Mutes or unmutes the whole view (Qt audio mute) and the page's media.
     pub fn set_muted(&mut self, muted: bool) {
         if self.muted == muted {
             return;
         }
         self.muted = muted;
-        self.freezer.set_muted(muted);
+        let _ = self.webview.send(serde_json::json!({"muted":muted}));
         let _ = self.eval(&format!(
             "window.__frameBridge && window.__frameBridge.setMuted({muted});"
         ));
@@ -706,6 +550,13 @@ impl WebWallpaperView {
         messages
     }
 
+    /// A terminated host cannot reattach its surface. Do not report a running
+    /// wallpaper or keep audio capture alive when its window no longer exists.
+    #[must_use]
+    pub fn is_closed(&self) -> bool {
+        self.page.closed.load(Ordering::Acquire)
+    }
+
     /// Returns `true` once a page has loaded and drawn a frame (never while hidden).
     #[must_use]
     pub fn is_presented(&self) -> bool {
@@ -729,6 +580,7 @@ impl WebWallpaperView {
             self.eval(PRESENTED_PROBE_JS)?;
             if self.paused {
                 self.run_script(&pause_js(true))?;
+                self.run_script(&remote_media_js(true))?;
             }
             Ok::<(), WebError>(())
         })();
@@ -861,137 +713,20 @@ impl WebWallpaperView {
     }
 
     fn native_pointer_owns_motion(&self) -> bool {
-        if self.native_pointer_down.get() {
-            return true;
-        }
-        let Some(window) = self.window.window() else {
-            return false;
-        };
-        let Some(pointer) = self
-            .window
-            .display()
-            .default_seat()
-            .and_then(|seat| seat.pointer())
-        else {
-            return false;
-        };
-        let (focused, _, _) = pointer.window_at_position();
-        focused.is_some_and(|focus| focus.toplevel() == window)
+        self.pointer.load(Ordering::Acquire)
     }
 
     fn shim_position(&self, local_x: i32, local_y: i32) -> (i32, i32) {
         let dpr = match self.page.dpr_milli.load(Ordering::Acquire) {
-            0 => f64::from(self.window.scale_factor()),
+            0 => f64::from(self.dpi_scale),
             milli => f64::from(milli) / 1000.0,
         };
-        let allocation = self.window.allocation();
+        let axis = |x, size| shim_coordinate(x, size, logical_extent(size, self.dpi_scale), dpr);
         (
-            shim_coordinate(local_x, self.width.get(), allocation.width(), dpr),
-            shim_coordinate(local_y, self.height.get(), allocation.height(), dpr),
+            axis(local_x, self.width.get()),
+            axis(local_y, self.height.get()),
         )
     }
-}
-
-impl Drop for WebWallpaperView {
-    /// Stops the page and destroys the window. The web process is shared with the folder's other
-    /// views and ends with the last of them.
-    fn drop(&mut self) {
-        let view = self.webview.webview();
-        view.stop_loading();
-        // SAFETY: `self.window` is owned by this view and never used after this point; the web
-        // view it contains is kept alive by `self.webview`'s own reference.
-        unsafe { self.window.destroy() };
-        pump_events_for(Duration::ZERO);
-    }
-}
-
-/// Applies the wallpaper security policy and rendering settings to a new web view.
-fn harden(
-    view: &webkit2gtk::WebView,
-    config: &WebWallpaperConfig,
-    origin: String,
-    entry_url: String,
-    allow_redirects: bool,
-    page: Arc<PageState>,
-    freezer: Freezer,
-) {
-    if let Some(settings) = WebViewExt::settings(view) {
-        settings.set_allow_file_access_from_file_urls(false);
-        settings.set_allow_universal_access_from_file_urls(false);
-        settings.set_javascript_can_open_windows_automatically(false);
-        settings.set_media_playback_requires_user_gesture(false);
-        // `--devtools` also mirrors the page console to stdout.
-        settings.set_enable_write_console_messages_to_stdout(config.devtools);
-        if config.high_perf_gpu {
-            settings.set_hardware_acceleration_policy(HardwareAccelerationPolicy::Always);
-        }
-    }
-    view.set_is_muted(config.muted);
-    view.connect_permission_request(|_, request| {
-        request.deny();
-        true
-    });
-    view.connect_script_dialog(|_, _| true);
-    if !config.devtools {
-        view.connect_context_menu(|_, _, _, _| true);
-    }
-    // Only the top-level page is restricted; iframes stay free to load. The response decision is
-    // the one hook that says which frame it is for, and it precedes the commit.
-    let policy_origin = origin.clone();
-    view.connect_decide_policy(move |_, decision, kind| {
-        let Some(response) = decision.downcast_ref::<ResponsePolicyDecision>() else {
-            return false;
-        };
-        if kind != PolicyDecisionType::Response || !response.is_main_frame_main_resource() {
-            return false;
-        }
-        let uri = response
-            .response()
-            .and_then(|r| r.uri())
-            .unwrap_or_default();
-        if navigation_allowed(&uri, &policy_origin, allow_redirects) {
-            return false;
-        }
-        tracing::warn!(
-            uri = %uri,
-            allow_redirects,
-            "blocked a web wallpaper from leaving its own pages"
-        );
-        decision.ignore();
-        true
-    });
-    // Keeps the current page instead of WebKit's error page when a load is refused.
-    view.connect_load_failed(|_, _, _uri, error| {
-        // The URI is not logged: the entry URL carries the server's token.
-        tracing::debug!(error = %error, "web wallpaper load failed");
-        true
-    });
-    let home = entry_url.clone();
-    view.connect_load_changed(move |view, event| {
-        let Some(uri) = view.uri() else {
-            return;
-        };
-        // Backstop for documents that have no response to decide on.
-        if event == LoadEvent::Committed && !navigation_allowed(&uri, &origin, allow_redirects) {
-            tracing::warn!(uri = %uri, "a disallowed page was committed; going back");
-            view.load_uri(&home);
-        } else if event == LoadEvent::Finished && uri.starts_with("https://") {
-            // A remote page cannot report over IPC.
-            page.presented.store(true, Ordering::Release);
-            // A redirect that lands while the host has paused.
-            freezer.freeze();
-        }
-    });
-    let crashes = Rc::new(Cell::new(0u32));
-    view.connect_web_process_terminated(move |view, reason| {
-        use webkit2gtk::WebProcessTerminationReason as Reason;
-        if reason != Reason::TerminatedByApi && crashes.get() < MAX_CRASH_RELOADS {
-            crashes.set(crashes.get() + 1);
-            tracing::warn!(?reason, "web process ended; reloading the wallpaper");
-            // A plain reload of the crashed page comes back empty; authenticate afresh.
-            view.load_uri(&entry_url);
-        }
-    });
 }
 
 #[cfg(test)]
@@ -1024,10 +759,10 @@ mod tests {
     }
 
     #[test]
-    fn shim_coordinates_undo_gtk_integer_scaling() {
+    fn shim_coordinates_undo_integer_scaling() {
         // 100%: unchanged.
         assert_eq!(shim_coordinate(960, 1920, 1920, 1.0), 960);
-        // 150% on 2880 px: 1920 logical, GTK scale 2; the shim divides by 2 -> 960 CSS px.
+        // 150% on 2880 px: 1920 logical, window scale 2; the shim divides by 2 -> 960 CSS px.
         assert_eq!(shim_coordinate(1440, 2880, 1920, 2.0), 1920);
     }
 

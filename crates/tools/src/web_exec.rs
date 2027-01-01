@@ -11,7 +11,7 @@ fn replace(command: &str, args: &[String]) -> Result<(), String> {
         .with_file_name("frustless-kde-web");
     let err = Command::new(&runner).arg(command).args(args).exec();
     Err(format!(
-        "cannot start WebKit runner {}: {err}",
+        "cannot start web wallpaper runner {}: {err}",
         runner.display()
     ))
 }
