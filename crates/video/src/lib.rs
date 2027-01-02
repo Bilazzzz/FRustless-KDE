@@ -25,13 +25,31 @@ pub use player::{
 };
 pub use scaling::{MpvScalingOptions, VideoScaleMode};
 
-/// Says whether the user asked for the discrete GPU, for players created afterwards.
-///
-/// On Linux, video is otherwise decoded on the GPU that renders it, so that a hybrid laptop's
-/// NVIDIA GPU stays unused; with `true` NVDEC is preferred. No-op elsewhere (the Windows player
-/// takes its adapter from [`VideoPlayerConfig::d3d11_adapter`]).
+/// Whether to prefer a performance adapter. Preserve the default policy until
+/// the host has both the actual local media and the GPU inventory.
 pub fn set_high_performance(enabled: bool) {
-    linux::set_high_performance(enabled);
+    set_decoder_preference(if enabled {
+        DecoderPreference::Performance
+    } else {
+        DecoderPreference::Renderer
+    });
+}
+
+/// Worker-wide hardware decoding preference, independent of graphics adapter selection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum DecoderPreference {
+    /// Follow the rendering GPU without waking a discrete adapter.
+    Renderer,
+    /// Preserve the NVDEC-first list, including CUDA interop on hybrid systems.
+    Performance,
+    /// Performance requested, but the host verified one AMD/Intel GPU and no overrides.
+    MesaPerformance,
+}
+
+/// Sets the preference for players opened after this call.
+pub fn set_decoder_preference(preference: DecoderPreference) {
+    linux::set_decoder_preference(preference);
 }
 
 /// Returns the crate identifier for smoke testing the workspace layout.

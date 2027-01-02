@@ -1,7 +1,7 @@
 //! Plasma wallpaper surfaces, monitor lifecycle, pause policy and input forwarding.
 
 mod egl;
-pub use egl::{prepare_browser_process, prepare_egl_process};
+pub use egl::{only_mesa_video_device, prepare_browser_process, prepare_egl_process};
 
 /// A worker lost the Plasma wallpaper socket after a successful connection.
 /// Only this status permits the manager to retry outside its startup window.

@@ -85,6 +85,35 @@ fn single_mesa_manifest(dir: &Path, sys: &Path) -> Option<PathBuf> {
     {
         return None;
     }
+    single_mesa_gpu(sys).then_some(mesa)
+}
+
+/// mpv's high-performance decoder list probes CUDA *before* VA-API. A
+/// discrete Radeon can be the only GPU, even with NVIDIA userspace installed.
+/// Never infer this from a missing driver, only from a complete PCI/DRM match.
+#[must_use]
+pub fn only_mesa_video_device() -> bool {
+    [
+        "DRI_PRIME",
+        "__NV_PRIME_RENDER_OFFLOAD",
+        "__NV_PRIME_RENDER_OFFLOAD_PROVIDER",
+        "LIBVA_DRIVERS_PATH",
+        "LIBVA_DRIVER_NAME",
+        "VDPAU_DRIVER",
+        "CUDA_VISIBLE_DEVICES",
+        "NVIDIA_VISIBLE_DEVICES",
+    ]
+    .iter()
+    .all(|key| env::var_os(key).is_none())
+        && !Path::new("/dev/nvidia0").try_exists().unwrap_or(true)
+        && single_mesa_gpu(Path::new("/sys"))
+}
+
+fn single_mesa_gpu(sys: &Path) -> bool {
+    probe_single_mesa_gpu(sys).unwrap_or(false)
+}
+
+fn probe_single_mesa_gpu(sys: &Path) -> Option<bool> {
     let mut gpu = None;
     for entry in fs::read_dir(sys.join("class/drm")).ok()? {
         let entry = entry.ok()?;
@@ -111,7 +140,7 @@ fn single_mesa_manifest(dir: &Path, sys: &Path) -> Option<PathBuf> {
             found = true;
         }
     }
-    found.then_some(mesa)
+    Some(found)
 }
 
 #[cfg(test)]
@@ -139,11 +168,14 @@ mod tests {
         for (vendor, eligible) in [("0x10de", false), ("0x8086", true), ("0x1002", true)] {
             fs::write(gpu.join("vendor"), vendor).unwrap();
             assert_eq!(probe(), eligible.then(|| mesa.clone()));
+            assert_eq!(single_mesa_gpu(&sys), eligible);
         }
         let other = pci.join("other");
         fs::create_dir(&other).unwrap();
+        assert!(!single_mesa_gpu(&sys));
         assert_eq!(probe(), None);
         fs::write(other.join("class"), "0x030200").unwrap();
+        assert!(!single_mesa_gpu(&sys));
         assert_eq!(probe(), None);
         fs::write(other.join("class"), "0x040300").unwrap();
         assert_eq!(probe(), Some(mesa));

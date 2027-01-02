@@ -499,6 +499,39 @@ fn linux_video_backend_label(backend: MpvRenderBackend) -> &'static str {
     }
 }
 
+/// Called only for local MP4 on verified single-GPU Mesa performance profiles.
+/// One thread saves a UHD surface queue, but raised GPU time on cropped UHD.
+/// Limit that path to full 4K; preserve mpv's performance policy for unknown
+/// or larger formats. HD needs a second thread to avoid startup drops.
+fn mesa_video_preference(dimensions: Option<(u32, u32)>) -> frame_video::DecoderPreference {
+    use frame_video::DecoderPreference::{MesaPerformance, Performance, Renderer};
+    match dimensions {
+        Some((3840, 2160) | (2160, 3840)) => Renderer,
+        Some((w, h)) if w > 0 && h > 0 && w.max(h) <= 2560 && w.min(h) <= 1440 => MesaPerformance,
+        _ => Performance,
+    }
+}
+
+#[test]
+fn compact_video_queue_is_for_full_uhd_in_either_orientation_only() {
+    use frame_video::DecoderPreference::{MesaPerformance, Performance, Renderer};
+    for dimensions in [(3840, 2160), (2160, 3840)] {
+        assert_eq!(mesa_video_preference(Some(dimensions)), Renderer);
+    }
+    for dimensions in [(1920, 1080), (2560, 1440), (1440, 2560)] {
+        assert_eq!(mesa_video_preference(Some(dimensions)), MesaPerformance);
+    }
+    for dimensions in [
+        None,
+        Some((0, 0)),
+        Some((3840, 2158)),
+        Some((3840, 1080)),
+        Some((7680, 4320)),
+    ] {
+        assert_eq!(mesa_video_preference(dimensions), Performance);
+    }
+}
+
 fn cmd_run_video(args: &[String]) -> Result<(), String> {
     let input = args
         .first()
@@ -532,6 +565,17 @@ fn cmd_run_video(args: &[String]) -> Result<(), String> {
         let mut web_args = vec![page.to_string_lossy().into_owned()];
         web_args.extend_from_slice(flag_args);
         return phase3::cmd_run_web(&web_args);
+    }
+
+    if has_flag(flag_args, "--high-perf")
+        && media_path
+            .extension()
+            .is_some_and(|s| s.eq_ignore_ascii_case("mp4"))
+        && frame_desktop_host::only_mesa_video_device()
+    {
+        frame_video::set_decoder_preference(mesa_video_preference(frame_scene::video_dimensions(
+            &media_path,
+        )));
     }
 
     let backend_str = parse_str_flag(flag_args, "--backend").unwrap_or("auto");

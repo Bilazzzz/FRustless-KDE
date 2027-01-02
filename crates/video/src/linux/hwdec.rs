@@ -5,19 +5,18 @@
 //! (its DRM render node and the PCI vendor in `/sys/class/drm/<node>/device/vendor`), and CUDA
 //! is only offered when NVIDIA renders or high performance mode asks for it.
 
+use crate::DecoderPreference;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::time::Duration;
 
 use super::ao_watch::{Watch, wait};
 use crate::mpv_ffi::BorrowedHandle;
 
-/// The user asked for the discrete GPU ([`crate::set_high_performance`]).
-static HIGH_PERFORMANCE: AtomicBool = AtomicBool::new(false);
+static PREFERENCE: AtomicU8 = AtomicU8::new(DecoderPreference::Renderer as u8);
 
-/// Records the high performance setting for players created afterwards.
-pub(crate) fn set_high_performance(enabled: bool) {
-    HIGH_PERFORMANCE.store(enabled, Ordering::Relaxed);
+pub(crate) fn set_decoder_preference(value: DecoderPreference) {
+    PREFERENCE.store(value as u8, Ordering::Relaxed);
 }
 
 /// PCI vendor of a GPU.
@@ -119,19 +118,25 @@ pub(crate) struct Decoders {
     pub(crate) copy: &'static str,
     /// The `vaapi-device` of the `-copy` decoder.
     pub(crate) vaapi_device: Option<PathBuf>,
+    /// FFmpeg retains picture side data per thread. One suffices in normal mode;
+    /// keep two in Mesa performance mode for 60 Hz startup and loop headroom.
+    pub(crate) vaapi_threads: &'static str,
 }
 
 /// Chooses the decoders for a wallpaper rendered by `render`.
-fn choose(render: Option<&Gpu>, high_performance: bool) -> Decoders {
+fn choose(render: Option<&Gpu>, preference: DecoderPreference) -> Decoders {
+    let mesa_performance = preference == DecoderPreference::MesaPerformance
+        && render.is_some_and(|gpu| matches!(gpu.vendor, Vendor::Intel | Vendor::Amd));
     let any = |window, interop, copy, vaapi_device| Decoders {
         window,
         interop,
         copy,
         vaapi_device,
+        vaapi_threads: if mesa_performance { "2" } else { "1" },
     };
     match render {
         // NVDEC first, also when another GPU composites the frames.
-        _ if high_performance => any(
+        _ if preference != DecoderPreference::Renderer && !mesa_performance => any(
             "nvdec,nvdec-copy,auto-safe",
             "auto",
             "nvdec-copy,auto-copy-safe",
@@ -149,11 +154,16 @@ fn choose(render: Option<&Gpu>, high_performance: bool) -> Decoders {
 
 /// The decoders for a window whose GL context lives on `render_node`, when EGL told.
 pub(crate) fn for_window(render_node: Option<PathBuf>) -> (Option<Gpu>, Decoders) {
-    let high = HIGH_PERFORMANCE.load(Ordering::Relaxed);
+    let preference = match PREFERENCE.load(Ordering::Relaxed) {
+        v if v == DecoderPreference::Performance as u8 => DecoderPreference::Performance,
+        v if v == DecoderPreference::MesaPerformance as u8 => DecoderPreference::MesaPerformance,
+        _ => DecoderPreference::Renderer,
+    };
+    let high = preference != DecoderPreference::Renderer;
     let gpu = render_node
         .and_then(Gpu::from_node)
         .or_else(|| expected(&gpus(), high).cloned());
-    let decoders = choose(gpu.as_ref(), high);
+    let decoders = choose(gpu.as_ref(), preference);
     (gpu, decoders)
 }
 
@@ -255,7 +265,7 @@ mod tests {
         ];
         let render = expected(&gpus, false).unwrap();
         assert_eq!(render.vendor, Vendor::Intel);
-        let decoders = choose(Some(render), false);
+        let decoders = choose(Some(render), DecoderPreference::Renderer);
         assert_eq!(decoders.window, "vaapi,vaapi-copy");
         assert_eq!(decoders.interop, "vaapi");
         assert_eq!(decoders.copy, "vaapi-copy");
@@ -279,14 +289,39 @@ mod tests {
     #[test]
     fn nvidia_alone_and_high_performance_use_nvdec() {
         let alone = [gpu("/dev/dri/renderD128", Vendor::Nvidia)];
-        assert_eq!(choose(expected(&alone, false), false).window, "auto-safe");
+        assert_eq!(
+            choose(expected(&alone, false), DecoderPreference::Renderer).window,
+            "auto-safe"
+        );
 
         let hybrid = [
             gpu("/dev/dri/renderD128", Vendor::Intel),
             gpu("/dev/dri/renderD129", Vendor::Nvidia),
         ];
         assert_eq!(expected(&hybrid, true).unwrap().vendor, Vendor::Nvidia);
-        assert!(choose(Some(&hybrid[0]), true).window.starts_with("nvdec,"));
+        assert!(
+            choose(Some(&hybrid[0]), DecoderPreference::Performance)
+                .window
+                .starts_with("nvdec,")
+        );
+    }
+
+    #[test]
+    fn verified_single_gpu_keeps_vaapi_and_a_small_decode_queue() {
+        for vendor in [Vendor::Intel, Vendor::Amd] {
+            let card = gpu("/dev/dri/renderD128", vendor);
+            let selection = choose(Some(&card), DecoderPreference::MesaPerformance);
+            assert_eq!(selection.interop, "vaapi");
+            assert_eq!(selection.vaapi_threads, "2");
+            assert_eq!(
+                choose(Some(&card), DecoderPreference::Renderer).vaapi_threads,
+                "1"
+            );
+        }
+        assert_eq!(
+            choose(None, DecoderPreference::MesaPerformance),
+            choose(None, DecoderPreference::Performance)
+        );
     }
 
     #[test]

@@ -989,6 +989,9 @@ mod tests {
         let red = [255, 0, 0, 255];
         let blue = [0, 0, 255, 255];
         assert!(color(red));
+        // Initial upload goes through write_texture. Compare all channels of
+        // the first frame after wrapping, not only one color sample.
+        let initial = read_back(&gpu, &texture);
         frame(&gpu, &player, &texture, 1.25);
         assert!(color(blue), "offline seek did not produce the second color");
         let wait = |time, expected| {
@@ -1005,6 +1008,10 @@ mod tests {
         wait(2.999, red);
         wait(3.0, blue);
         wait(4.0, red);
+        assert!(
+            read_back(&gpu, &texture) == initial,
+            "loop changed RGBA data"
+        );
         player.stop_clock();
         thread::sleep(IDLE_DECODER + Duration::from_millis(500));
         assert!(player.shared.lock().closed);

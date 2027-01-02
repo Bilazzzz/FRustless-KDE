@@ -24,7 +24,7 @@ use std::sync::Arc;
 
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
 
-pub(crate) use hwdec::set_high_performance;
+pub(crate) use hwdec::set_decoder_preference;
 pub(crate) use render::RenderThread;
 pub use shm::{ShmBuffers, Target as ShmTarget};
 pub use software::{SoftwareFrame, SoftwareVideo};
@@ -34,7 +34,7 @@ use crate::error::{Result, VideoError};
 use crate::mpv_ffi::{MpvHandle, MpvLibrary};
 use crate::player::{MpvRenderBackend, VideoPlayerConfig};
 
-/// Pre-init mpv options shared with the Windows player (minimal RAM, CPU and startup latency).
+/// Pre-init mpv options (minimal RAM, CPU and startup latency).
 /// Each is non-fatal if an older libmpv rejects it.
 const TUNING_OPTIONS: [(&str, &str); 20] = [
     ("config", "no"),
@@ -81,11 +81,6 @@ const BACKEND_OPTIONS: [(&str, &str); 2] = [("vo", "libmpv"), ("hwdec", "no")];
 /// thread holds frames: a 4K HEVC player took 612 MiB with 16 and 339 MiB with 6, which still
 /// decodes it at about 180 frames a second on an i7-12650H.
 const MAX_DECODER_THREADS: usize = 6;
-
-/// Frame threads of a VA-API decoder. mpv's default is 4, and FFmpeg keeps side data for one
-/// more picture per thread (6 MB each for 4K HEVC). The GPU decodes, so the threads add no
-/// speed: a 4K60 clip played at full rate with one.
-const VAAPI_DECODER_THREADS: &str = "1";
 
 /// The `vd-lavc-threads` value on a machine with `cores` logical processors.
 fn decoder_threads(cores: usize) -> String {
@@ -254,7 +249,7 @@ where
         tracing::debug!(?gpu, hwdec = decoders.window, "video decoders");
         if let Some(node) = &decoders.vaapi_device {
             let _ = core.set_property_string("vaapi-device", &node.to_string_lossy());
-            if let Err(error) = core.set_property_string("hwdec-threads", VAAPI_DECODER_THREADS) {
+            if let Err(error) = core.set_property_string("hwdec-threads", decoders.vaapi_threads) {
                 tracing::debug!(%error, "keeping mpv's hardware decoder thread count");
             }
         }
