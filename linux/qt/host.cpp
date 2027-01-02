@@ -1,5 +1,6 @@
 // Isolated, off-the-record Qt WebEngine host for web wallpapers only.
 #include "common.h"
+#include "digitalclock.h"
 #include <QAuthenticator>
 #include <QWebEngineCertificateError>
 #include <QWebEngineDownloadRequest>
@@ -217,11 +218,19 @@ class Window final : public QWidget {
 class Input final : public PipeInput {
     std::unique_ptr<QWebEngineProfile> profile;
     std::unique_ptr<Window> window;
+    std::unique_ptr<DigitalClock> clock;
     void received(const Object &msg, const QByteArray &) override {
+        if (clock)
+            return clock->command(msg);
         if (!window) {
             const Object init = msg["init"].toObject();
             if (init["manager"].toBool() || init["origin"].toString().isEmpty()) {
                 qApp->exit(2);
+                return;
+            }
+            if (init["clockFps"].toInt() > 0 && DigitalClock::supported()) {
+                clock = std::make_unique<DigitalClock>(init);
+                clock->show();
                 return;
             }
             profile = std::make_unique<QWebEngineProfile>();

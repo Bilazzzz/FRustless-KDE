@@ -58,7 +58,7 @@ else
     echo "packaging: dpkg-shlibdeps not found; listing only the fixed dependencies" >&2
 fi
 # Libraries loaded at run time (dlopen) and helper programs, which dpkg-shlibdeps cannot see.
-for dep in libc6 libmpv2 libqt6webenginewidgets6 libqt6sql6-sqlite qt6-wayland libasound2t64 libvulkan1 \
+for dep in libc6 libmpv2 libqt6opengl6 libqt6webenginewidgets6 libqt6sql6-sqlite qt6-wayland libasound2t64 libvulkan1 \
     libegl1 libwayland-client0 libwayland-egl1 qml6-module-qtwayland-compositor qml6-module-qtquick qml6-module-qtquick-controls qml6-module-qtquick-layouts qml6-module-qtquick-window qml6-module-qtquick-templates qml6-module-qtqml-workerscript ca-certificates \
     xdg-utils; do
     [[ ", $depends" == *", ${dep} "* || ", $depends," == *", ${dep},"* ]] && continue

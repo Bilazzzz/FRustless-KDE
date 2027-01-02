@@ -153,19 +153,33 @@ fn guarded_preload(secret: &str, shim_js: &str) -> String {
     )
 }
 
-/// Sets `filter`, the CSS form of the color controls (#11), on the page's root element.
-fn color_filter_js(filter: &str) -> String {
+/// Apply only the requested overrides. The root's box can be shorter than the
+/// viewport (e.g. fixed-position canvas), so mirror about the viewport centre.
+fn display_style_js(filter: Option<&str>, transform: Option<&str>) -> String {
+    if filter.is_none() && transform.is_none() {
+        return String::new();
+    }
     format!(
         r#"
-(function() {{
+(function(filter, transform) {{
   const apply = function() {{
-    if (document.documentElement) document.documentElement.style.filter = {};
+    if (!document.documentElement) return;
+    const style = document.documentElement.style;
+    if (filter) style.filter = filter;
+    if (transform) {{
+      style.transformOrigin = '50vw 50vh';
+      // Keep author transforms on Chromium versions with individual scale.
+      const scale = {{'scaleX(-1)': '-1 1', 'scaleY(-1)': '1 -1', 'scale(-1, -1)': '-1 -1'}}[transform];
+      if (scale && 'scale' in style) style.scale = scale;
+      else style.transform = transform;
+    }}
   }};
   apply();
   document.addEventListener("DOMContentLoaded", apply, {{ once: true }});
-}})();
+}})({}, {});
 "#,
-        Value::from(filter)
+        Value::from(filter),
+        Value::from(transform)
     )
 }
 
@@ -269,6 +283,52 @@ pub struct WebWallpaperView {
     general_properties: RefCell<Option<(u32, String)>>,
 }
 
+// Only an unmodified, stateless clock with no custom filters. Never select a
+// fast path from an untrusted project's title, workshop ID or supplied digest.
+fn digital_clock(config: &WebWallpaperConfig) -> bool {
+    if config.devtools
+        || config.css_filter.is_some()
+        || config.css_transform.is_some()
+        || config.preset_dir.is_some()
+        || config.entry_file != "index.html"
+        || config.render_scale_percent != 100
+        || std::env::var_os("FRUSTLESS_FORCE_WEBENGINE").is_some()
+    {
+        return false;
+    }
+    let files = [
+        (
+            "index.html",
+            "a9c354070917b0a9160342ea785563fb5cd843688798cbda7f113f85aad6cf21",
+        ),
+        (
+            "style.css",
+            "d2d3c2f5b4ce80a9ad3c511fdc2eff263a43d31168836e81ec742fd08c01a51f",
+        ),
+        (
+            "script.js",
+            "d9181fce60c7abe7058f9f229ca4c946d1c93bf6685e4dcf90b0e3c1f5b6f257",
+        ),
+    ];
+    matches_template(&config.root_dir, &files)
+}
+
+fn matches_template(root: &std::path::Path, files: &[(&str, &str)]) -> bool {
+    use sha2::{Digest, Sha256};
+    files.iter().all(|(name, expected)| {
+        let file = root.join(name);
+        !file.is_symlink()
+            && file.is_file()
+            && frame_scene::read_file(&file, 1024).is_ok_and(|data| {
+                const HEX: &[u8; 16] = b"0123456789abcdef";
+                Sha256::digest(data)
+                    .iter()
+                    .flat_map(|&b| [HEX[usize::from(b >> 4)], HEX[usize::from(b & 15)]])
+                    .eq(expected.bytes())
+            })
+    })
+}
+
 impl WebWallpaperView {
     /// Always fails on Linux: a Wayland surface cannot parent the web view. Use
     /// [`Self::build_for_monitor`].
@@ -311,9 +371,10 @@ impl WebWallpaperView {
             f32::from(config.render_scale_percent.clamp(50, 100)) / 100.0,
             !config.high_perf_gpu,
         );
-        if let Some(filter) = &config.css_filter {
-            shim_js.push_str(&color_filter_js(filter));
-        }
+        shim_js.push_str(&display_style_js(
+            config.css_filter.as_deref(),
+            config.css_transform.as_deref(),
+        ));
 
         let assets = if let (Some(dir), Some(project)) = (&config.preset_dir, &config.project) {
             let images = project
@@ -348,7 +409,9 @@ impl WebWallpaperView {
         #[cfg(test)]
         let (answer_tx, answers) = std::sync::mpsc::channel();
         let target_redirects = target.allow_web_redirects;
+        let clock = digital_clock(&config);
         let initial = serde_json::json!({
+            "clockFps": if clock {config.target_fps.max(1)} else {0},
             "url":assets.entry_url(&config.entry_file),"origin":origin,"preload":preload_js,
             "title":format!("frustless-kde-wallpaper@{}",target.connector),"interactive":native_pointer_input,
             "width": logical_extent(config.width,dpi_scale), "height":logical_extent(config.height,dpi_scale),
@@ -358,6 +421,11 @@ impl WebWallpaperView {
             #[cfg(test)]
             if let Some(value) = req["answer"].as_str() {
                 let _ = answer_tx.send(value.to_string());
+                return;
+            }
+            if clock && req["clockPresented"] == true {
+                page_sink.presented.store(true, Ordering::Release);
+                tracing::info!("presented native Qt digital clock");
                 return;
             }
             if let Some(inside) = req["pointer"].as_bool() {
@@ -402,7 +470,7 @@ impl WebWallpaperView {
             connector = %target.connector,
             width = config.width,
             height = config.height,
-            "initialized Qt WebEngine wallpaper"
+            clock, "initialized Qt web wallpaper"
         );
 
         Ok(Self {
@@ -732,6 +800,28 @@ impl WebWallpaperView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clock_requires_every_regular_template_file_unchanged() {
+        use std::fs;
+        use std::os::unix::fs::symlink;
+        let root = std::env::temp_dir().join(format!("frustless-clock-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let hash = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+        let files = [("page", hash), ("style", hash), ("code", hash)];
+        fs::write(root.join("page"), b"").unwrap();
+        fs::write(root.join("style"), b"").unwrap();
+        assert!(!matches_template(&root, &files));
+        let code = root.join("code");
+        fs::write(&code, b"").unwrap();
+        assert!(matches_template(&root, &files));
+        fs::write(&code, b" ").unwrap();
+        assert!(!matches_template(&root, &files));
+        fs::remove_file(&code).unwrap();
+        symlink(root.join("page"), code).unwrap();
+        assert!(!matches_template(&root, &files));
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn only_messages_with_the_secret_count() {

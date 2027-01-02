@@ -61,6 +61,14 @@ fn wallpaper(dir: &Path, video: &Path) {
 }
 
 fn view(root: &Path, allow_web_redirects: bool) -> WebWallpaperView {
+    configured_view(root, allow_web_redirects, None)
+}
+
+fn configured_view(
+    root: &Path,
+    allow_web_redirects: bool,
+    transform: Option<&str>,
+) -> WebWallpaperView {
     let target = LinuxMonitorTarget {
         connector: "Meta-0".to_string(),
         private_display: None,
@@ -81,8 +89,8 @@ fn view(root: &Path, allow_web_redirects: bool) -> WebWallpaperView {
         render_scale_percent: 100,
         high_perf_gpu: false,
         dpi_scale: 1.0,
-        css_filter: None,
-        css_transform: None,
+        css_filter: transform.map(|_| "brightness(0.8)".to_string()),
+        css_transform: transform.map(str::to_owned),
     };
     WebWallpaperView::build_for_monitor(&target, config).expect("view")
 }
@@ -382,12 +390,33 @@ fn web_view_against_a_live_compositor() {
     query(&mut a, "localStorage.setItem('secret', 'from-a'); 0");
     run(&mut a, 200);
     storage_behaves(&mut a);
-    let mut a2 = view(&root_a, false);
+    let mut a2 = configured_view(&root_a, false, Some("scale(-1, -1)"));
     run(&mut a2, 1500);
     assert_eq!(
         query(&mut a2, "localStorage.getItem('secret')"),
         "\"from-a\""
     );
+    query(
+        &mut a2,
+        "document.body.insertAdjacentHTML('beforeend', '<div id=marker style=\"position:absolute;left:20px;top:10px;width:30px;height:15px;z-index:10\"></div>');0",
+    );
+    for (w, h) in [(1920, 1080), (760, 520)] {
+        a2.resize(w, h).expect("mirrored resize");
+        run(&mut a2, 350);
+        assert_eq!(
+            query(
+                &mut a2,
+                r#"(() => {
+            const box = document.getElementById('marker').getBoundingClientRect();
+            return [innerWidth-box.right, innerHeight-box.bottom,
+                document.elementFromPoint(innerWidth-25,innerHeight-15)?.id,
+                getComputedStyle(document.documentElement).filter];
+        })()"#
+            ),
+            r#"[20,10,"marker","brightness(0.8)"]"#
+        );
+    }
+    println!("web mirror: both axes, colour and hit testing across resize OK");
     drop(a2);
     let mut b = view(&root_b, false);
     run(&mut b, 1500);

@@ -98,7 +98,7 @@ install_deps() {
             installer=(apt-get install --no-install-recommends)
             packages=(build-essential git python3 pkg-config imagemagick qt6-wayland-dev qt6-declarative-dev
                 qml6-module-qtwayland-compositor qml6-module-qtquick qml6-module-qtquick-controls qml6-module-qtquick-layouts qml6-module-qtquick-window qml6-module-qtquick-templates qml6-module-qtqml-workerscript qt6-wayland libasound2-dev libwayland-dev
-                cmake qt6-base-dev libqt6sql6-sqlite qt6-webengine-dev libavformat-dev libavcodec-dev libavutil-dev libmpv2 libvulkan1 libegl1 libpulse0 fonts-dejavu-core)
+                cmake qt6-base-dev libqt6opengl6-dev libqt6sql6-sqlite qt6-webengine-dev libavformat-dev libavcodec-dev libavutil-dev libmpv2 libvulkan1 libegl1 libpulse0 fonts-dejavu-core)
             run sudo apt-get update
             # Noble / Mint 22 lack KF6 in the base archive. Use Qt platform
             # dialogs there; the actual wallpaper plugin still needs Plasma 6.

@@ -135,7 +135,11 @@ in the distribution's common license directory.
 THIRD_PARTY_NOTICES.txt.gz holds the notices of earlier releases (MIT OR Apache-2.0) and
 describes third-party components; on Linux libmpv is not bundled, it comes from the
 distribution's own package.
+
+Files: linux/qt/fonts/iceland/Iceland-Regular.ttf
+License: OFL-1.1
 COPYRIGHT
+    cat "$REPO_DIR/linux/qt/fonts/iceland/OFL.txt" >>"$doc/copyright"
     gzip -9n <"$REPO_DIR/THIRD_PARTY_NOTICES.txt" >"$doc/THIRD_PARTY_NOTICES.txt.gz"
     find "$usr" -type d -exec chmod 755 {} +
     find "$doc" "$usr/share/metainfo" -type f -exec chmod 644 {} +
