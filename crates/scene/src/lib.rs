@@ -2,6 +2,7 @@
 //! particle systems, puppet rigs, and Steam library resolution.
 
 pub mod config;
+mod dimensions;
 pub mod files;
 pub mod flex;
 pub mod jsonc;
@@ -12,6 +13,7 @@ pub mod music;
 pub mod particle;
 pub mod project;
 pub mod scene;
+mod sound;
 pub mod steam;
 pub mod stream;
 pub mod youtube;
@@ -22,6 +24,7 @@ pub use config::{
     SETTINGS_SCHEMA_VERSION, Shortcut, ShortcutKeys, WallpaperAudioOverride,
     WallpaperDisplayOverride, normalize_wallpaper_key, parse_shortcut,
 };
+pub use dimensions::{scene_dimensions, video_dimensions};
 pub use files::{
     MAX_ASSET_BYTES, MAX_MANIFEST_BYTES, MAX_PACKAGE_BYTES, read_file, read_text_file,
 };
@@ -30,6 +33,7 @@ pub use library::{
     is_inside_relative, is_single_wallpaper_project_dir, is_supported_media_wallpaper_file,
     parallel_map, scan_wallpaper_library,
 };
+pub use sound::has_sound;
 
 pub use material::{
     EffectDefinition, EffectFboSpec, EffectPassBind, EffectPassSpec, MaterialDefinition,
