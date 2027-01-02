@@ -237,6 +237,18 @@ class Manager final : public PipeInput {
         if (!paths.isEmpty())
             report({{"drop", paths}});
     }
+    Q_INVOKABLE bool copyId(const QString &id) {
+        if (id.isEmpty() || id.size() > 256 || id.contains(QChar::Null) || id.contains('\n'))
+            return false;
+#ifdef FRUSTLESS_LIVE_TESTS
+        if (qEnvironmentVariableIsSet("FRUSTLESS_TEST_COPY")) {
+            report({{"copied",id}});
+            return true;
+        }
+#endif
+        QGuiApplication::clipboard()->setText(id, QClipboard::Clipboard);
+        return QGuiApplication::clipboard()->text(QClipboard::Clipboard) == id;
+    }
     Q_INVOKABLE QString paste() {
         const auto *mime = QGuiApplication::clipboard()->mimeData();
         if (!mime || !mime->hasImage())

@@ -7,13 +7,24 @@ Tile {
     radius: 14
     color: '#bb181b29'
     property var prefs: bridge.choices('FRustless-KDE.discover')
-    property string provider: prefs.source || 'workshop'
+    readonly property var sources: ['workshop', 'wallhaven', 'nasa', 'wikimedia', 'motionbgs', 'wallsflow', 'free']
+    readonly property var labels: ['Steam Workshop', 'Wallhaven', 'NASA', 'Wikimedia', 'MotionBGs', 'Wallsflow', win.tr('common.free', 'Free')]
+    property string provider: sources.includes(prefs.source) ? prefs.source : 'workshop'
+    function switchTo(value) {
+        if (provider === value)
+            return;
+        provider = value;
+        extra = false;
+        ++win.request;
+        win.discovery = {};
+        run(1);
+    }
     property string order: prefs.selects?.['ws-sort'] || 'trend'
     property string rating: prefs.filters?.rating || 'Everyone'
     property string type: prefs.filters?.types?.[0] || ''
     property bool extra: false
     property bool hideAnime: !!prefs.filters?.hideAnime
-    property var results: provider === 'free' ? win.snapshot.catalog || [] : win.discovery.items || []
+    property var results: provider === 'free' ? (win.snapshot.catalog || []).filter(item => item.title.toLowerCase().includes(query.text.trim().toLowerCase())) : win.discovery.items || []
     property var entry: results[list.currentIndex] || ({})
     function run(page) {
         const steam = provider === 'workshop';
@@ -53,24 +64,38 @@ Tile {
         spacing: 10
         RowLayout {
             Layout.fillWidth: true
-            Choice {
-                values: ['workshop', 'free', 'wallhaven', 'nasa', 'wikimedia']
-                names: ['Steam Workshop', win.tr('common.free', 'Free'), 'Wallhaven', 'NASA', 'Wikimedia']
-                chosen: box.provider
-                onPicked: v => {
-                    box.provider = v;
-                    box.run(1);
+            visible: box.width >= 1000
+            Repeater {
+                model: box.sources
+                ActionButton {
+                    required property int index
+                    required property string modelData
+                    Layout.fillWidth: true
+                    selected: modelData === box.provider
+                    text: box.labels[index]
+                    onClicked: box.switchTo(modelData)
                 }
+            }
+        }
+        RowLayout {
+            Layout.fillWidth: true
+            Choice {
+                visible: box.width < 1000
+                values: box.sources
+                names: box.labels
+                chosen: box.provider
+                onPicked: v => box.switchTo(v)
             }
             Field {
                 id: query
                 Layout.fillWidth: true
-                placeholderText: win.tr('discover.searchWorkshopPlaceholder', 'Search Workshop or paste ID')
+                placeholderText: box.provider === 'workshop' ? win.tr('discover.searchWorkshopPlaceholder', 'Search Workshop or paste ID') : win.local('Search', 'Поиск')
                 onAccepted: box.run(1)
             }
             Choice {
                 visible: box.provider === 'workshop'
                 values: ['trend', 'toprated', 'mostrecent', 'totaluniquesubscribers']
+                names: [win.local('Trending', 'В тренде'), win.local('Top rated', 'По оценке'), win.local('Newest', 'Новые'), win.local('Most subscribed', 'По подпискам')]
                 chosen: box.order
                 onPicked: v => {
                     box.order = v;
@@ -173,7 +198,7 @@ Tile {
                 }
                 ActionButton {
                     anchors.centerIn: parent
-                    visible: list.count === 0
+                    visible: list.count === 0 && box.provider !== 'free'
                     text: win.discovery.error || win.local('Load results', 'Загрузить результаты')
                     onClicked: box.run(1)
                 }
@@ -195,6 +220,11 @@ Tile {
                     text: box.entry.title || ''
                     Layout.fillWidth: true
                 }
+                ActionButton {
+                    visible: box.provider === 'workshop' && !!box.entry.id
+                    text: 'ID  ' + (box.entry.id || '') + '  ⧉'
+                    onClicked: win.copyId(box.entry.id)
+                }
                 Caption {
                     subtle: true
                     text: box.entry.description || ''
@@ -205,13 +235,18 @@ Tile {
                 ActionButton {
                     Layout.fillWidth: true
                     primary: true
-                    text: box.provider === 'workshop' ? 'Steam Workshop' : win.tr('common.add', 'Add')
+                    text: box.provider === 'workshop' ? 'Steam Workshop' : box.provider === 'wallsflow' ? 'Wallsflow ↗' : win.tr('common.add', 'Add')
                     onClicked: {
                         if (box.provider === 'workshop')
                             win.cmd('openSteamWorkshop', {
                                 id: box.entry.id
                             });
-                        else if (box.provider === 'free')
+                        else if (box.provider === 'wallsflow') {
+                            if (/^https:\/\/(www\.)?wallsflow\.com\//i.test(box.entry.sourceUrl))
+                                win.cmd('openExternalUrl', {
+                                    url: box.entry.sourceUrl
+                                });
+                        } else if (box.provider === 'free')
                             win.cmd('installCatalogItem', {
                                 id: box.entry.id,
                                 apply: false
@@ -225,6 +260,7 @@ Tile {
                 }
                 ActionButton {
                     Layout.fillWidth: true
+                    visible: box.provider !== 'wallsflow'
                     text: box.provider === 'workshop' ? win.local('Open in browser', 'Открыть в браузере') : win.local('Try on desktop', 'Попробовать')
                     onClicked: {
                         if (box.provider === 'workshop')

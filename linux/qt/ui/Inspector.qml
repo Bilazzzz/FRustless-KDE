@@ -6,6 +6,9 @@ Tile {
     id: panel
     property var wp: win.current
     property var marked: []
+    function testCopy() {
+        copyButton.clicked();
+    }
     property alias menu: context
     property var props: ({})
     property var tone: ({})
@@ -131,10 +134,24 @@ Tile {
                 width: parent.width
                 text: panel.wp.title || ''
             }
-            Caption {
-                subtle: true
+            RowLayout {
                 width: parent.width
-                text: [panel.wp.wallpaperType, panel.wp.id, panel.wp.audioReactive ? '♫' : ''].filter(x => x).join('   ·   ')
+                Caption {
+                    Layout.fillWidth: true
+                    text: [panel.wp.wallpaperType, panel.wp.audioReactive ? '♫' : ''].filter(Boolean).join('  ·  ')
+                    subtle: true
+                    font.pixelSize: 12
+                }
+                ActionButton {
+                    id: copyButton
+                    visible: !!panel.wp.id
+                    Layout.maximumWidth: panel.width * .72
+                    text: 'ID  ' + (panel.wp.id || '') + '  ⧉'
+                    font.pixelSize: 12
+                    ToolTip.visible: hovered
+                    ToolTip.text: win.local('Copy ID · Ctrl+C', 'Копировать ID · Ctrl+C')
+                    onClicked: win.copyId(panel.wp.id)
+                }
             }
             RowLayout {
                 width: parent.width
@@ -319,6 +336,11 @@ Tile {
     }
     Menu {
         id: context
+        MenuItem {
+            enabled: !!panel.wp.id
+            text: win.local('Copy ID', 'Копировать ID') + '     Ctrl+C'
+            onTriggered: win.copyId(panel.wp.id)
+        }
         width: 250
         MenuItem {
             text: win.tr('inspector.openFolderTitle', 'Open folder')

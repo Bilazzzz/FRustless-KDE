@@ -88,6 +88,8 @@ RowLayout {
             search.forceActiveFocus();
         else if (v === 'filter')
             searchTerm = 'Tile 501';
+        else if (v === 'copy')
+            inspector.testCopy();
         else if (v === 'apply')
             apply(win.current);
         else

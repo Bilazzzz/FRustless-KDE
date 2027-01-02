@@ -8,11 +8,19 @@ Tile {
     radius: 14
     property string pane: 'quality'
     property var table: ({
-            quality: [['qualityPreset', 'Quality preset', ['low', 'medium', 'high', 'ultra', 'custom']], ['graphicsApi', 'Graphics API', ['vulkan', 'opengl'], ['Vulkan', 'OpenGL']], ['sceneAa', 'Anti-aliasing', ['off', 'fxaa', 'msaa2x', 'msaa4x', 'msaa8x'], ['Off', 'FXAA', 'MSAA 2×', 'MSAA 4×', 'MSAA 8×']], ['targetFps', 'Frame rate', 1, 240], ['renderScalePercent', 'Resolution', [50, 75, 100], ['50%', '75%', '100%'], 'renderResolution'], ['particleDensityPercent', 'Particle density', [50, 75, 100], ['50%', '75%', '100%'], 'particleDensity'], ['shadowQuality', 'Shadow quality', ['off', 'medium', 'high']], ['bloomEnabled', 'Bloom', null, null, 'bloom'], ['reflectionsEnabled', 'Reflections', null, null, 'reflections'], ['ssaoEnabled', 'SSAO', null, null, 'ssao'], ['highPerfGpu', 'High performance GPU', null, null, 'gpuDedicated'], ['parallaxOff', 'Parallax', null, null, 'parallax', true], ['soundReactionOff', 'Audio response', null, null, 'soundReaction', true]],
+            quality: [['qualityPreset', 'Quality preset', ['low', 'medium', 'high', 'ultra', 'custom']], ['graphicsApi', 'Graphics API', ['vulkan', 'opengl'], ['Vulkan', 'OpenGL']], ['sceneAa', 'Anti-aliasing', ['off', 'fxaa', 'msaa2x', 'msaa4x', 'msaa8x'], [win.local('Off', 'Выкл.'), 'FXAA', 'MSAA 2×', 'MSAA 4×', 'MSAA 8×']], ['targetFps', 'Frame rate', 1, 240], ['renderScalePercent', 'Resolution', [50, 75, 100], ['50%', '75%', '100%'], 'renderResolution'], ['particleDensityPercent', 'Particle density', [50, 75, 100], ['50%', '75%', '100%'], 'particleDensity'], ['shadowQuality', 'Shadow quality', ['off', 'medium', 'high']], ['bloomEnabled', 'Bloom', null, null, 'bloom'], ['reflectionsEnabled', 'Reflections', null, null, 'reflections'], ['ssaoEnabled', 'SSAO', null, null, 'ssao'], ['highPerfGpu', 'High performance GPU', null, null, 'gpuDedicated'], ['parallaxOff', 'Parallax', null, null, 'parallax', true], ['soundReactionOff', 'Audio response', null, null, 'soundReaction', true]],
             playback: [['masterVolume', 'Master volume', 0, 100], ['muted', 'Mute all', null, null, 'muteAll'], ['muteOnOtherAudio', 'Mute when other audio is playing', null, null, 'muteOtherAudio'], ['pauseOnFullscreen', 'Pause on fullscreen', null, null, 'pauseFullscreen'], ['pauseOnMaximized', 'Pause on maximized windows', null, null, 'pauseMaximized'], ['pauseOnBattery', 'Pause on battery', null, null, 'pauseBattery'], ['pauseOnBatterySaver', 'Pause on battery saver', null, null, 'pauseBatterySaver'], ['pauseFreeMemory', 'Release memory when paused']],
             playlists: [['playlistIntervalMinutes', 'Rotate (minutes)', 0, 1440, 'rotateAuto'], ['playlistFavoritesOnly', 'Favorites only', null, null, 'favoritesOnly'], ['playlistShuffle', 'Shuffle', null, null, 'shuffleOrder'], ['playlistChangeOnStart', 'Change on start', null, null, 'changeOnStart']],
             system: [['language', 'Language', ['en', 'ru', 'tr', 'es', 'ar', 'fa', 'zh-CN'], ['English', 'Русский', 'Türkçe', 'Español', 'العربية', 'فارسی', '简体中文']], ['closeToTray', 'Close to tray', null, null, 'minimizeTray'], ['startAtLogin', 'Start at login'], ['checkForUpdates', 'Check for updates', null, null, 'checkUpdates'], ['allowWebRedirects', 'Allow HTTPS redirects in web wallpapers'], ['allowWebPointerInput', 'Allow clicks on web wallpapers'], ['globalHotkeysEnabled', 'Global shortcuts', null, null, 'enableHotkeys'], ['youtubeProxy', 'YouTube proxy'], ['weAssetsOverride', 'Wallpaper Engine assets', null, null, 'weAssetsFolder']]
         })
+    function testPress(key, value) {
+        for (let i = 0; i < controls.count; ++i) {
+            const field = controls.itemAt(i).field;
+            if (field.key === key)
+                return field.testPress(value);
+        }
+        return false;
+    }
     function saveGroups(folder, items, active) {
         if (folder)
             win.cmd('saveFolders', {
@@ -30,22 +38,33 @@ Tile {
         anchors.fill: parent
         anchors.margins: 18
         spacing: 12
-        RowLayout {
-            Caption {
-                heading: true
-                text: win.tr('settings.title', 'Settings')
-                Layout.fillWidth: true
-            }
-            Repeater {
-                model: ['quality', 'playback', 'playlists', 'system']
-                ActionButton {
-                    required property string modelData
-                    required property int index
-                    text: win.tr(modelData === 'playlists' ? 'settings.playlists' : 'settings.tab.' + modelData, ['Quality', 'Playback', 'Playlists', 'System'][index])
-                    selected: box.pane === modelData
-                    onClicked: {
-                        box.pane = modelData;
-                        scroll.contentItem.contentY = 0;
+        Caption {
+            heading: true
+            text: win.tr('settings.title', 'Settings')
+            font.pixelSize: 17
+        }
+        Tile {
+            Layout.fillWidth: true
+            Layout.preferredHeight: 52
+            RowLayout {
+                anchors.fill: parent
+                anchors.margins: 5
+                spacing: 6
+                Repeater {
+                    model: ['quality', 'playback', 'playlists', 'system']
+                    ActionButton {
+                        required property string modelData
+                        required property int index
+                        Layout.fillWidth: true
+                        Layout.preferredWidth: 1
+                        Layout.fillHeight: true
+                        font.pixelSize: 13
+                        text: win.tr(modelData === 'playlists' ? 'settings.playlists' : 'settings.tab.' + modelData, ['Quality', 'Playback', 'Playlists', 'System'][index])
+                        selected: box.pane === modelData
+                        onClicked: {
+                            box.pane = modelData;
+                            scroll.contentItem.contentY = 0;
+                        }
                     }
                 }
             }
@@ -57,21 +76,67 @@ Tile {
             clip: true
             contentWidth: availableWidth
             Column {
-                width: Math.min(scroll.availableWidth - 12, 960)
+                width: Math.min(scroll.availableWidth - 16, 1120)
                 x: (scroll.availableWidth - width) / 2
                 spacing: 5
                 Repeater {
+                    id: controls
                     model: box.table[box.pane]
-                    Setting {
+                    Column {
+                        id: entry
+                        property alias field: control
                         required property var modelData
-                        property string key: modelData[0]
-                        title: win.tr(key === 'startAtLogin' ? 'linux.settings.startAtLogin' : 'settings.' + (modelData[4] || key), modelData[1])
-                        current: modelData[5] ? !win.effective[key] : win.effective[key]
-                        values: Array.isArray(modelData[2]) ? modelData[2] : []
-                        names: key === 'qualityPreset' ? values.map(v => win.tr('preset.' + v, v)) : values.length ? (modelData[3] || values) : []
-                        low: typeof modelData[2] === 'number' ? modelData[2] : 0
-                        high: typeof modelData[3] === 'number' ? modelData[3] : 100
-                        onEdited: v => win.edit(key, modelData[5] ? !v : v)
+                        width: parent.width
+                        spacing: 6
+                        readonly property var group: ({
+                                qualityPreset: 'graphics',
+                                highPerfGpu: 'display',
+                                masterVolume: 'audio',
+                                pauseOnFullscreen: 'pausePower',
+                                playlistIntervalMinutes: 'autoCycle',
+                                language: 'language',
+                                closeToTray: 'windowStartup',
+                                checkForUpdates: 'updates',
+                                globalHotkeysEnabled: 'hotkeys',
+                                weAssetsOverride: 'library'
+                            })[modelData[0]]
+                        Caption {
+                            visible: !!entry.group
+                            topPadding: 9
+                            bottomPadding: 2
+                            font.weight: Font.DemiBold
+                            text: entry.group ? win.tr('settings.group.' + entry.group, entry.group) : ''
+                        }
+                        Setting {
+                            id: control
+                            property var modelData: entry.modelData
+                            glyph: ({
+                                    qualityPreset: '◫',
+                                    targetFps: '◴',
+                                    graphicsApi: '◇',
+                                    pauseOnFullscreen: '⛶',
+                                    sceneAa: '◩',
+                                    masterVolume: '♫',
+                                    language: '◎',
+                                    playlistShuffle: '⤨',
+                                    highPerfGpu: '▣',
+                                    startAtLogin: '◷',
+                                    bloomEnabled: '☼',
+                                    playlistIntervalMinutes: '◷'
+                                })[key] || (box.pane === 'playback' ? '◫' : '◇')
+                            pivot: ['qualityPreset', 'renderScalePercent', 'particleDensityPercent', 'shadowQuality', 'graphicsApi', 'sceneAa'].includes(key)
+                            fps: key === 'targetFps'
+                            hint: win.tr('settings.' + (modelData[4] || key) + 'Hint', key === 'playlistShuffle' ? win.local('Play each wallpaper once before repeating.', 'Каждые обои показываются один раз за круг.') : key === 'graphicsApi' ? win.local('Vulkan by default. Falls back to OpenGL.', 'По умолчанию Vulkan, резервный API — OpenGL.') : '').replace(/<[^>]+>/g, '')
+                            property string key: modelData[0]
+                            title: win.tr(key === 'startAtLogin' ? 'linux.settings.startAtLogin' : 'settings.' + (modelData[4] || key), modelData[1])
+                            current: modelData[5] ? !win.effective[key] : win.effective[key]
+                            // Nested lists exposed by a Repeater are Qt sequences, not always JS arrays.
+                            values: modelData[2]?.length ? Array.from(modelData[2]) : []
+                            names: key === 'shadowQuality' ? [win.local('Off', 'Выкл.'), win.tr('preset.medium', 'Medium'), win.tr('preset.high', 'High')] : key === 'qualityPreset' ? values.map(v => win.tr('preset.' + v, v)) : values.length ? (modelData[3] || values) : []
+                            low: typeof modelData[2] === 'number' ? modelData[2] : 0
+                            high: typeof modelData[3] === 'number' ? modelData[3] : 100
+                            onEdited: v => win.edit(key, modelData[5] ? !v : v)
+                        }
                     }
                 }
                 Column {

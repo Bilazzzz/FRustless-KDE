@@ -4,6 +4,10 @@ import QtQuick.Controls.Basic
 
 Tile {
     id: row
+    property string hint: ''
+    property string glyph: ''
+    property bool pivot: false
+    property bool fps: false
     property string title
     property var current
     property var values: []
@@ -14,21 +18,76 @@ Tile {
     property string kind: values.length ? 'choice' : typeof current === 'boolean' ? 'bool' : typeof current === 'number' ? 'number' : 'text'
     signal edited(var value)
     width: parent.width
-    height: Math.max(45, cap.implicitHeight + 16)
+    readonly property bool wide: width >= 815
+    readonly property bool segmented: wide && pivot && values.length > 0
+    function testPress(value) {
+        for (let i = 0; i < segments.count; ++i) {
+            const button = segments.itemAt(i);
+            if (button?.visible && button.enabled && button.width > 0 && button.height > 0 && button.modelData === value) {
+                button.clicked();
+                return true;
+            }
+        }
+        return false;
+    }
+    height: Math.max(row.glyph || row.hint ? 62 : 45, lead.implicitHeight + 18)
+    color: rowHover.hovered ? '#14ffffff' : '#0bffffff'
+    HoverHandler {
+        id: rowHover
+    }
     RowLayout {
         anchors.fill: parent
-        anchors.margins: 8
-        spacing: 8
+        anchors.leftMargin: 16
+        anchors.rightMargin: 16
+        spacing: 14
         Caption {
-            id: cap
-            text: row.title
+            visible: !!row.glyph && row.width > 415
+            text: row.glyph
+            font.pixelSize: 19
+            subtle: true
+            Layout.preferredWidth: 22
+            horizontalAlignment: Text.AlignHCenter
+        }
+        ColumnLayout {
+            id: lead
             Layout.fillWidth: true
-            Layout.minimumWidth: 45
-            wrapMode: Text.WordWrap
-            maximumLineCount: 3
+            spacing: 3
+            Caption {
+                text: row.title
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+                font.pixelSize: 14
+            }
+            Caption {
+                visible: !!row.hint && row.hint !== row.title
+                text: row.hint
+                subtle: true
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+                font.pixelSize: 12
+            }
+        }
+        Row {
+            spacing: 3
+            visible: row.segmented || (row.fps && row.wide)
+            Repeater {
+                id: segments
+                model: row.fps ? [15, 24, 30, 60, 120] : row.pivot ? row.values : []
+                ActionButton {
+                    required property var modelData
+                    required property int index
+                    font.pixelSize: 12
+                    text: row.fps ? String(modelData) : String(row.names[index] ?? modelData)
+                    selected: modelData === row.current
+                    enabled: modelData !== 'custom'
+                    onClicked: row.edited(modelData)
+                }
+            }
         }
         Loader {
-            Layout.preferredWidth: row.kind === 'bool' ? 44 : Math.min(270, row.width * 0.54)
+            visible: !row.segmented
+            active: visible
+            Layout.preferredWidth: row.fps && row.wide ? 64 : row.kind === 'bool' ? 44 : Math.min(270, row.width * 0.54)
             sourceComponent: row.kind === 'choice' ? choice : row.kind === 'number' ? slider : row.kind === 'bool' ? toggle : row.kind === 'color' ? colorBox : editor
         }
     }
@@ -81,6 +140,7 @@ Tile {
         RowLayout {
             Slider {
                 id: s
+                visible: !(row.fps && row.wide)
                 Layout.fillWidth: true
                 Layout.minimumWidth: 26
                 from: row.low

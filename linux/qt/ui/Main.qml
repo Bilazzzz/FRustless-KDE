@@ -71,6 +71,15 @@ ApplicationWindow {
         notice = text || '';
         noticeTimer.restart();
     }
+    function copyId(id) {
+        if (id !== undefined && id !== null && String(id).length)
+            notify(bridge.copyId(String(id)) ? (local('Copied ID: ', 'Скопирован ID: ') + id) : local('Cannot copy ID', 'Не удалось скопировать ID'));
+    }
+    Shortcut {
+        sequences: [StandardKey.Copy]
+        enabled: library.visible && !!win.current.id && !win.activeFocusItem?.hasOwnProperty('selectedText') && !wizard.visible
+        onActivated: win.copyId(win.current.id)
+    }
     function pasteImage() {
         const error = bridge.paste();
         if (error)
@@ -200,11 +209,14 @@ ApplicationWindow {
             else if (action === 'dismiss')
                 wizard.close();
             else if (action === 'testSave') {
-                win.edit('sceneAa', 'msaa4x');
-                win.edit('graphicsApi', 'opengl');
-                win.edit('targetFps', 60);
+                settingsPage.item.testPress('qualityPreset', 'medium');
+                settingsPage.item.testPress('sceneAa', 'msaa4x');
+                settingsPage.item.testPress('graphicsApi', 'opengl');
+                settingsPage.item.testPress('targetFps', 60);
                 win.edit('playlistShuffle', true);
                 win.save();
+            } else if (action.startsWith('yt:')) {
+                otherPage.item.test(action.slice(3));
             } else if (action.startsWith('pane:')) {
                 win.page = 'settings';
                 settingsPage.item.pane = action.slice(5);
@@ -223,7 +235,9 @@ ApplicationWindow {
             pane: settingsPage.item?.pane || '',
             library: library.stats(),
             lang: win.settings.language,
-            ready: win.started,
+            ready: win.started && (library.visible || (win.page === 'settings' ? settingsPage.status : otherPage.status) === Loader.Ready),
+            notice: win.notice,
+            yt: win.page === 'youtube' ? [otherPage.item?.installed, otherPage.item?.canSave, otherPage.item?.video?.title] : [],
             renderer: library.GraphicsInfo.api,
             metrics: win.resourceSummary()
         })
@@ -234,7 +248,7 @@ ApplicationWindow {
         onTriggered: win.notice = ''
     }
     Shortcut {
-        sequence: StandardKey.Paste
+        sequences: [StandardKey.Paste]
         enabled: library.visible && !win.activeFocusItem?.hasOwnProperty('selectedText')
         onActivated: win.pasteImage()
     }
@@ -395,6 +409,7 @@ ApplicationWindow {
                 source: 'SettingsPage.qml'
             }
             Loader {
+                id: otherPage
                 anchors.fill: parent
                 active: !library.visible && win.page !== 'settings'
                 source: win.page === 'discover' ? 'Discover.qml' : win.page === 'music' ? 'Music.qml' : win.page === 'youtube' ? 'YouTube.qml' : 'Displays.qml'

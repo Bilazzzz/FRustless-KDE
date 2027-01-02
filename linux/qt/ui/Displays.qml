@@ -6,10 +6,10 @@ Tile {
     id: panel
     radius: 14
     color: '#bc191c2b'
-    property real left: Math.min(0, ...win.monitors.map(m => m.x))
-    property real top: Math.min(0, ...win.monitors.map(m => m.y))
-    property real span: Math.max(1, ...win.monitors.map(m => m.x + m.mapWidth)) - left
-    property real rise: Math.max(1, ...win.monitors.map(m => m.y + m.mapHeight)) - top
+    property real originX: Math.min(0, ...win.monitors.map(m => m.x))
+    property real originY: Math.min(0, ...win.monitors.map(m => m.y))
+    property real span: Math.max(1, ...win.monitors.map(m => m.x + m.mapWidth)) - originX
+    property real rise: Math.max(1, ...win.monitors.map(m => m.y + m.mapHeight)) - originY
     ColumnLayout {
         anchors.fill: parent
         anchors.margins: 18
@@ -48,8 +48,8 @@ Tile {
                     id: screenBox
                     required property var modelData
                     property var mon: modelData
-                    x: (map.width - panel.span * map.ratio) / 2 + (mon.x - panel.left) * map.ratio
-                    y: (map.height - panel.rise * map.ratio) / 2 + (mon.y - panel.top) * map.ratio
+                    x: (map.width - panel.span * map.ratio) / 2 + (mon.x - panel.originX) * map.ratio
+                    y: (map.height - panel.rise * map.ratio) / 2 + (mon.y - panel.originY) * map.ratio
                     width: mon.mapWidth * map.ratio - 3
                     height: mon.mapHeight * map.ratio - 3
                     clip: true
