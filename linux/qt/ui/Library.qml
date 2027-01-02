@@ -7,6 +7,34 @@ RowLayout {
     spacing: 10
     property var prefs: bridge.choices('frustless-kde.library')
     property var selectedSet: []
+    property string anchorKey: ''
+    readonly property var markedKeys: new Set(selectedSet)
+    readonly property var folderKeys: group ? new Set(group.items) : null
+    readonly property var hiddenKeys: {
+        if (!win.settings.hideFolderedInAll || group)
+            return null;
+        const keys = new Set();
+        for (const f of folders)
+            for (const k of f.items)
+                keys.add(k);
+        return keys;
+    }
+    readonly property var genres: {
+        const tags = new Set();
+        for (const w of win.entries)
+            for (const tag of w.tags || [])
+                tags.add(tag);
+        return [''].concat(Array.from(tags).sort());
+    }
+    // Pasted Workshop links are exact local lookups, not network requests.
+    function workshopId(q) {
+        const page = q.match(/^steam:\/\/url\/communityfilepage\/(\d{6,15})(?:[/?#]|$)/i);
+        if (page)
+            return page[1];
+        if (!/^(?:https?:\/\/)?(?:www\.)?steamcommunity\.com\/(?:sharedfiles|workshop)\/filedetails\/?\?/i.test(q))
+            return '';
+        return q.match(/[?&]id=(\d{6,15})(?:[&#]|$)/i)?.[1] || '';
+    }
     property var folders: win.settings.libraryFolders || []
     property string folder: prefs.folder || ''
     property var group: folders.find(f => f.id === folder)
@@ -14,24 +42,47 @@ RowLayout {
     property string sortBy: prefs.sortBy || 'title'
     property bool filters: false
     property string searchTerm: ''
+    readonly property alias details: details
+    LibraryMetadata {
+        id: details
+        entries: win.entries
+        enabled: library.visible && win.active && win.visibility !== Window.Minimized
+        fields: [library.prefs.resolutions?.length && 'resolution', library.prefs.withSound && 'sound', library.sortBy === 'size' && 'size'].filter(Boolean)
+    }
+    function refresh() {
+        details.refresh();
+        win.cmd('refreshLibrary');
+    }
     property var filtered: {
         const q = searchTerm.toLowerCase().trim();
+        const workshop = workshopId(q);
         const fav = win.page === 'favorites';
         const rows = win.entries.filter(w => {
             if (fav && !w.isFavorite)
                 return false;
-            if (group && !group.items.includes(w.normKey))
+            if (folderKeys && !folderKeys.has(w.normKey))
                 return false;
-            if (!group && win.settings.hideFolderedInAll && folders.some(f => f.items.includes(w.normKey)))
+            if (!q && !fav && hiddenKeys?.has(w.normKey))
+                return false;
+            if (workshop && String(w.id) !== workshop)
                 return false;
             if ((prefs.typesOff || []).includes(w.wallpaperType) || (prefs.ratingsOff || []).includes(w.contentRating))
                 return false;
+            if (prefs.withSound && details.value(w, 'sound') === false)
+                return false;
+            if (prefs.resolutions?.length) {
+                const group = details.resolution(w);
+                if (group && !prefs.resolutions.includes(group))
+                    return false;
+            }
             if (prefs.audioOnly && !w.audioReactive || prefs.mediaOnly && !w.mediaIntegration || prefs.customizableOnly && !w.properties?.length)
                 return false;
             if (prefs.hideAnime && w.tags?.includes('Anime') || (prefs.tags || []).some(t => !w.tags?.includes(t)))
                 return false;
-            return !q || [w.title, w.id, w.wallpaperType].concat(w.tags || []).join(' ').toLowerCase().includes(q);
+            return !q || !!workshop || [w.title, w.id, w.wallpaperType].concat(w.tags || []).join(' ').toLowerCase().includes(q);
         });
+        if (sortBy === 'size')
+            return rows.sort((a, b) => (details.value(b, 'size') || 0) - (details.value(a, 'size') || 0));
         const key = {
             type: 'wallpaperType',
             added: 'addedAt',
@@ -39,8 +90,18 @@ RowLayout {
         }[sortBy] || sortBy;
         return rows.sort((a, b) => typeof a[key] === 'number' ? b[key] - a[key] : String(a[key] || '').localeCompare(String(b[key] || '')));
     }
-    onFilteredChanged: if (win.started && !filtered.some(w => w.key === win.selected))
-        win.selected = filtered[0]?.key || ''
+    onFilteredChanged: {
+        if (!win.started)
+            return;
+        if (selectedSet.length) {
+            const visibleKeys = new Set(filtered.map(w => w.key));
+            selectedSet = selectedSet.filter(k => visibleKeys.has(k));
+            if (!visibleKeys.has(anchorKey))
+                anchorKey = '';
+        }
+        if (!filtered.some(w => w.key === win.selected))
+            win.selected = selectedSet[0] || filtered[0]?.key || '';
+    }
     function setPref(key, v) {
         let next = Object.assign({}, prefs);
         next[key] = v;
@@ -58,13 +119,33 @@ RowLayout {
         const a = prefs[key] || [];
         setPref(key, a.includes(v) ? a.filter(t => t !== v) : a.concat(v));
     }
-    function choose(item, multi) {
-        if (multi) {
-            let list = selectedSet.length ? selectedSet : [win.selected];
-            selectedSet = list.includes(item.key) ? list.filter(k => k !== item.key) : list.concat(item.key);
-        } else
+    function choose(item, modifiers, context) {
+        const key = item.key;
+        if (context && markedKeys.has(key)) {
+            win.selected = key;
+            return;
+        }
+        if (!context && (modifiers & Qt.ShiftModifier)) {
+            let from = filtered.findIndex(w => w.key === anchorKey);
+            if (from === -1)
+                from = filtered.findIndex(w => w.key === win.selected);
+            const to = filtered.findIndex(w => w.key === key);
+            if (from >= 0 && to >= 0) {
+                anchorKey = filtered[from].key;
+                selectedSet = filtered.slice(Math.min(from, to), Math.max(from, to) + 1).map(w => w.key);
+                win.selected = key;
+                return;
+            }
+        }
+        if (!context && (modifiers & Qt.ControlModifier)) {
+            const list = selectedSet.length ? selectedSet : [win.selected];
+            selectedSet = list.includes(key) ? list.filter(k => k !== key) : list.concat(key);
+            win.selected = markedKeys.has(key) ? key : selectedSet[selectedSet.length - 1] || key;
+        } else {
             selectedSet = [];
-        win.selected = item.key;
+            win.selected = key;
+        }
+        anchorKey = win.selected;
     }
     function apply(w) {
         if (w?.path && !['Application', 'Unknown'].includes(w.wallpaperType))
@@ -77,7 +158,7 @@ RowLayout {
     }
     function stats() {
         const t = grid.itemAtIndex(grid.indexAt(grid.contentX + 10, grid.contentY + 10));
-        return [grid.count, t?.ready || false, grid.cellWidth, grid.cellHeight, grid.width, grid.height];
+        return [grid.count, t?.ready || false, grid.cellWidth, grid.cellHeight, grid.width, grid.height, selectedSet.length, win.selected];
     }
     function test(v) {
         if (v === 'end')
@@ -88,6 +169,25 @@ RowLayout {
             search.forceActiveFocus();
         else if (v === 'filter')
             searchTerm = 'Tile 501';
+        else if (v === 'workshop')
+            searchTerm = 'https://steamcommunity.com/sharedfiles/filedetails/?id=90001234&l=english';
+        else if (v === 'details') {
+            filters = true;
+            setPref('withSound', true);
+            toggle('resolutions', '4k');
+            sortBy = 'size';
+        } else if (v === 'detailsReset') {
+            filters = false;
+            sortBy = 'title';
+            prefs = {};
+            store();
+        } else if (v === 'range') {
+            choose(filtered[6], 0, false);
+            choose(filtered[2], Qt.ShiftModifier, false);
+            choose(filtered[4], 0, true);
+            inspector.membership(0, true);
+        } else if (v === 'hide')
+            hideFiled.clicked();
         else if (v === 'copy')
             inspector.testCopy();
         else if (v === 'apply')
@@ -140,8 +240,8 @@ RowLayout {
                 }
                 Choice {
                     Layout.preferredWidth: win.width < 1190 ? 98 : 148
-                    values: ['title', 'type', 'source', 'added', 'updated']
-                    names: ['Name', 'Type', 'Source', 'Recently added', 'Recently updated'].map((t, i) => win.tr('sort.' + (i ? values[i] : 'name'), t))
+                    values: ['title', 'type', 'source', 'added', 'updated', 'size']
+                    names: ['Name', 'Type', 'Source', 'Recently added', 'Recently updated', 'Size on disk'].map((t, i) => win.tr('sort.' + (i ? values[i] : 'name'), t))
                     chosen: library.sortBy
                     onPicked: v => {
                         library.sortBy = v;
@@ -168,7 +268,7 @@ RowLayout {
                 ActionButton {
                     text: '↻'
                     tip: win.tr('common.refresh', 'Refresh')
-                    onClicked: win.cmd('refreshLibrary')
+                    onClicked: library.refresh()
                 }
             }
             Flow {
@@ -187,6 +287,13 @@ RowLayout {
                         library.store();
                     }
                 }
+                ActionButton {
+                    id: hideFiled
+                    visible: library.folders.length > 0
+                    text: win.tr('folders.hideInAll', 'Hide filed wallpapers in All')
+                    selected: !!win.settings.hideFolderedInAll
+                    onClicked: win.cmd('saveFolders', { folders: library.folders, hide_in_all: !selected })
+                }
                 Repeater {
                     model: ['Scene', 'Video', 'Web', 'Live2D', 'Image', 'GIF', 'Application']
                     ActionButton {
@@ -197,11 +304,11 @@ RowLayout {
                     }
                 }
                 Repeater {
-                    model: ['audioOnly', 'mediaOnly', 'customizableOnly', 'hideAnime']
+                    model: ['audioOnly', 'mediaOnly', 'customizableOnly', 'hideAnime', 'withSound']
                     ActionButton {
                         required property string modelData
                         required property int index
-                        text: win.tr('filter.' + ['audioResponsive', 'mediaIntegration', 'customizable', 'hideAnime'][index], modelData)
+                        text: win.tr('filter.' + ['audioResponsive', 'mediaIntegration', 'customizable', 'hideAnime', 'withSound'][index], modelData)
                         selected: !!library.prefs[modelData]
                         onClicked: library.setPref(modelData, !selected)
                     }
@@ -216,7 +323,15 @@ RowLayout {
                     }
                 }
                 Choice {
-                    values: [''].concat(Array.from(new Set(win.entries.reduce((a, b) => a.concat(b.tags || []), []))).sort())
+                    implicitWidth: 194
+                    values: ['', 'low', '1080p', '1440p', '4k', 'ultrawide', 'portrait', 'none']
+                    names: [win.tr('filter.resolution', 'Resolution'), win.tr('resolution.below1080', 'Below 1080p'), '1080p', '1440p', win.tr('resolution.4kUp', '4K and higher'), win.tr('resolution.ultrawide', 'Ultrawide'), win.tr('resolution.portrait', 'Portrait'), win.tr('resolution.none', 'No fixed resolution')].map((label, i) => (library.prefs.resolutions?.includes(values[i]) ? '✓ ' : '') + label)
+                    chosen: ''
+                    displayText: library.prefs.resolutions?.length ? names[0] + ' · ' + library.prefs.resolutions.length : names[0]
+                    onPicked: v => v ? library.toggle('resolutions', v) : library.setPref('resolutions', [])
+                }
+                Choice {
+                    values: library.genres
                     names: values.map(t => t ? ((library.prefs.tags || []).includes(t) ? '✓ ' : '') + t : win.tr('filter.genre', 'Genre'))
                     chosen: ''
                     onPicked: v => {
@@ -262,7 +377,7 @@ RowLayout {
                     width: grid.cellWidth
                     height: grid.cellHeight
                     property bool ready: thumb.status === Image.Ready
-                    property bool marked: modelData.key === win.selected || library.selectedSet.includes(modelData.key)
+                    property bool marked: modelData.key === win.selected || library.markedKeys.has(modelData.key)
                     Rectangle {
                         anchors.fill: parent
                         anchors.margins: 6
@@ -330,7 +445,7 @@ RowLayout {
                             hoverEnabled: true
                             acceptedButtons: Qt.LeftButton | Qt.RightButton
                             onClicked: e => {
-                                library.choose(card.modelData, !!(e.modifiers & Qt.ControlModifier));
+                                library.choose(card.modelData, e.modifiers, e.button === Qt.RightButton);
                                 if (e.button === Qt.RightButton)
                                     inspector.menu.popup();
                             }

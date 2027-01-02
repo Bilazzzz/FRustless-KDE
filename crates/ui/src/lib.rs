@@ -16,6 +16,7 @@ pub mod i18n;
 pub mod instance;
 pub mod ipc;
 mod linux;
+mod measure;
 mod paste;
 pub mod protocol;
 mod recents;

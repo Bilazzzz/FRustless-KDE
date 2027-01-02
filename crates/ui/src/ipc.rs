@@ -22,6 +22,18 @@ use crate::window::AccentPalette;
 use crate::workshop::WorkshopQuery;
 use crate::workshop::detect_workshop_dir;
 
+/// Metadata read only when the corresponding library control is used.
+#[derive(Debug, Copy, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LibraryField {
+    /// Sum of regular file lengths, not the cost of individual filesystem blocks.
+    Size,
+    /// Canvas or media dimensions, not the size of the preview.
+    Resolution,
+    /// Audio content (distinct from audio reactivity).
+    Sound,
+}
+
 /// Incoming JSON message sent from the native Qt Quick manager.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "cmd", rename_all = "camelCase")]
@@ -35,6 +47,13 @@ pub enum UiRequest {
     },
     /// Re-scan Steam Workshop, WE default presets, and custom directories.
     RefreshLibrary,
+    /// Read one bounded page of the current library. No client file paths.
+    InspectLibrary {
+        /// Only this field is read.
+        field: LibraryField,
+        /// Positions in the active library snapshot.
+        indices: Vec<usize>,
+    },
     /// Open the system's display settings, where monitors are arranged.
     OpenDisplaySettings,
     /// Settings' **Quit** button; a panel without tray icons offers no other way to quit.

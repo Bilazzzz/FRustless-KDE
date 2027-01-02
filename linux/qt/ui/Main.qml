@@ -142,6 +142,9 @@ ApplicationWindow {
         case 'ReceiveStatus':
             status = v;
             break;
+        case 'LibraryDetails':
+            library.details.receive(v);
+            break;
         case 'ReceiveTrial':
             trial = v;
             break;
@@ -259,7 +262,7 @@ ApplicationWindow {
     }
     Shortcut {
         sequence: 'F5'
-        onActivated: win.cmd('refreshLibrary')
+        onActivated: library.refresh()
     }
     background: Rectangle {
         color: '#131831'

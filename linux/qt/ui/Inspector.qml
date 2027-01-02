@@ -6,6 +6,14 @@ Tile {
     id: panel
     property var wp: win.current
     property var marked: []
+    readonly property var markedKeys: new Set(marked)
+    readonly property var memberKeys: markedKeys.has(wp.key) ? win.entries.filter(w => markedKeys.has(w.key)).map(w => w.normKey) : [wp.normKey]
+    function containsSelection(items) {
+        if (memberKeys.length === 1)
+            return items.includes(memberKeys[0]);
+        const members = new Set(items);
+        return memberKeys.length > 0 && memberKeys.every(key => members.has(key));
+    }
     function testCopy() {
         copyButton.clicked();
     }
@@ -50,7 +58,7 @@ Tile {
             }, win.snake(tone)));
             if (tone.alignment && marked.length > 1)
                 for (const other of win.entries)
-                    if (marked.includes(other.key) && other.path !== path)
+                    if (markedKeys.has(other.key) && other.path !== path)
                         win.cmd('saveWallpaperDisplay', {
                             path: other.path,
                             alignment: tone.alignment,
@@ -66,14 +74,15 @@ Tile {
         const list = (isFolder ? folders : playlists).slice();
         const group = list[index];
         const members = new Set(group.items);
-        const remove = members.has(wp.normKey);
-        for (const item of win.entries)
-            if (item.key === wp.key || marked.includes(item.key)) {
-                if (remove)
-                    members.delete(item.normKey);
-                else
-                    members.add(item.normKey);
-            }
+        const keys = memberKeys;
+        // Only remove a group when every member is already in this list.
+        const remove = keys.every(key => members.has(key));
+        for (const key of keys) {
+            if (remove)
+                members.delete(key);
+            else
+                members.add(key);
+        }
         list[index] = Object.assign({}, group, {
             items: Array.from(members)
         });
@@ -152,6 +161,13 @@ Tile {
                     ToolTip.text: win.local('Copy ID · Ctrl+C', 'Копировать ID · Ctrl+C')
                     onClicked: win.copyId(panel.wp.id)
                 }
+            }
+            Caption {
+                width: parent.width
+                text: library.details.summary(panel.wp)
+                visible: !!text
+                subtle: true
+                font.pixelSize: 12
             }
             RowLayout {
                 width: parent.width
@@ -305,7 +321,7 @@ Tile {
                             required property var modelData
                             width: parent.width
                             text: (selected ? '✓  ' : '+  ') + modelData.name
-                            selected: (modelData.items || []).includes(panel.wp.normKey)
+                            selected: panel.containsSelection(modelData.items || [])
                             onClicked: panel.membership(index, parent.folder)
                         }
                     }

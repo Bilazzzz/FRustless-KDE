@@ -35,5 +35,5 @@ Button {
     }
     ToolTip.text: tip || text
     ToolTip.delay: 550
-    ToolTip.visible: hovered && (tip || contentItem.truncated)
+    ToolTip.visible: hovered && (tip.length > 0 || !!contentItem.truncated)
 }

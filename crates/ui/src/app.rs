@@ -95,6 +95,9 @@ impl Default for UiAppConfig {
 struct UiSession {
     window: UiWindow,
     resources: crate::linux::resources::Sampler,
+    // No persistent indexing thread. The next page is requested by a visible
+    // library only, and closing this session disconnects its sole receiver.
+    inspection: Option<Receiver<serde_json::Value>>,
 }
 
 impl UiSession {
@@ -124,7 +127,60 @@ impl UiSession {
         Ok(Self {
             window,
             resources: Default::default(),
+            inspection: None,
         })
+    }
+
+    fn inspect(
+        &mut self,
+        field: crate::ipc::LibraryField,
+        indices: Vec<usize>,
+        library: &[UiWallpaperItem],
+    ) {
+        if self.inspection.is_some() {
+            return;
+        }
+        let rows: Vec<_> = indices
+            .into_iter()
+            .take(32)
+            .filter_map(|i| library.get(i))
+            .map(|w| (w.path.clone(), w.updated_at))
+            .collect();
+        let (tx, rx) = mpsc::channel();
+        self.inspection = Some(rx);
+        if let Err(err) = std::thread::Builder::new()
+            .name("library-probe".into())
+            .spawn(move || {
+                let data: Vec<_> = rows
+                    .into_iter()
+                    .map(|(path, updated)| {
+                        let value = crate::measure::inspect(path.as_ref(), field);
+                        (path, updated, value)
+                    })
+                    .collect();
+                if tx
+                    .send(serde_json::json!({"field":field, "rows":data}))
+                    .is_ok()
+                {
+                    crate::window::wake_main_loop();
+                }
+            })
+        {
+            tracing::warn!(%err, "cannot start library metadata probe");
+        }
+    }
+
+    fn finish_inspection(&mut self) {
+        let Some(rx) = &self.inspection else {
+            return;
+        };
+        let result = match rx.try_recv() {
+            Ok(data) => data,
+            Err(mpsc::TryRecvError::Empty) => return,
+            Err(mpsc::TryRecvError::Disconnected) => serde_json::Value::Null,
+        };
+        self.inspection = None;
+        self.window.event("LibraryDetails", &result);
     }
 
     fn push_state(&self, snapshot: &UiStateSnapshot) {
@@ -549,6 +605,7 @@ impl UiApp {
 
             // 1. Pump UI window messages, reconcile minimize/restore/resize/Snap cleanly, or close-to-tray.
             if let Some(ref mut session) = self.session {
+                session.finish_inspection();
                 if !session.window.active_for_metrics() {
                     session.resources.reset();
                 }
@@ -1565,6 +1622,11 @@ impl UiApp {
                 self.sync_tray_language();
                 self.save_settings();
                 self.push_state_to_ui(None);
+            }
+            UiRequest::InspectLibrary { field, indices } => {
+                if let Some(session) = &mut self.session {
+                    session.inspect(field, indices, &self.library);
+                }
             }
             UiRequest::RefreshLibrary => {
                 self.rescan_library();
